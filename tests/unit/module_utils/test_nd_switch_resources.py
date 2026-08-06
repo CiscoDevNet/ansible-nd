@@ -1313,7 +1313,7 @@ def test_default_ibgp_preserve_config_keeps_poap_reload_observation():
 
 
 def test_fabric_ops_finalize_honors_switch_and_global_deploy_modes():
-    """Finalize chooses save, switch deploy, global deploy, and check-mode no-op correctly."""
+    """Finalize chooses save, switch deploy, global deploy, skipped deploy, and check-mode correctly."""
     calls = []
     fabric_utils = RecordingFinalizeFabricUtils(calls)
     results = Results()
@@ -1338,6 +1338,14 @@ def test_fabric_ops_finalize_honors_switch_and_global_deploy_modes():
     assert calls == [("save", None), ("deploy_config", None)]
     assert [entry["action"] for entry in results.metadata] == ["config_save", "deploy_config"]
     assert results.path == ["/config-save", "/config-deploy"]
+
+    calls.clear()
+    ctx.deploy_type = "switch"
+    SwitchFabricOps(ctx, fabric_utils).finalize([])
+    assert calls == [("save", None)]
+    assert ctx.results.metadata[-1]["action"] == "config_actions"
+    assert ctx.results.responses[-1]["DATA"]["actions"][-1]["status"] == "skipped"
+    assert ctx.results.responses[-1]["DATA"]["actions"][-1]["scope"] == "switch"
 
     calls.clear()
     ctx.nd.module.check_mode = True
