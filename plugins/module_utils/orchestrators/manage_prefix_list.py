@@ -221,12 +221,14 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
         state = self.rest_send.params.get("state")
         return state in {"merged", "replaced", "deleted"} and 0 < len(identifiers) <= _SCOPED_QUERY_MAX_IDENTIFIERS
 
-    def _query_one_existing(self, version: str, tenant_name: str | None, name: str) -> dict[str, Any] | None:
+    def _query_one_existing(self, version: str, tenant_name: str | None, name: str, *, strict: bool = False) -> dict[str, Any] | None:
         """Fetch one existing prefix list, returning ``None`` when it is absent."""
         config = self._config_for_version(version)
         api_endpoint = self._configure_endpoint(config["get"]())
         api_endpoint.set_identifiers((version, tenant_name, name))
         result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
+        if strict and self.rest_send.return_code != 404 and (not isinstance(result, dict) or not result.get("name")):
+            raise RuntimeError(f"Malformed prefix-list readback for {name}")
         if not result:
             return None
         result["ipVersion"] = version
@@ -257,25 +259,36 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
             return remaining > 0
         return page_count == _QUERY_PAGE_SIZE
 
-    def _query_all_for_version(self, version: str, expression: str | None = None) -> list[dict[str, Any]]:
+    def _query_all_for_version(self, version: str, expression: str | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
         """Fetch all prefix lists for one address family, optionally filtered by Lucene expression."""
         config = self._config_for_version(version)
         results: list[dict[str, Any]] = []
         offset = 0
+        expected_total = None
         for _page_number in range(self.query_all_max_pages):
             api_endpoint = self._configure_endpoint(config["list"](), max_records=_QUERY_PAGE_SIZE, offset=offset)
             if expression is not None:
                 lucene_params = getattr(api_endpoint, "lucene_params", None)
                 if lucene_params is not None:
                     lucene_params.filter = expression
-            raw = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
+            raw = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=not strict)
+            if strict and (not isinstance(raw, dict) or not isinstance(raw.get(config["list_key"]), list)):
+                raise RuntimeError(f"Malformed {version} prefix-list readback page at offset {offset}")
             if not raw:
                 break
             page = raw.get(config["list_key"], []) or []
             for item in page:
                 item["ipVersion"] = version
                 results.append(item)
-            if not self._has_next_page(raw, len(page), offset):
+            if strict:
+                expected_total = self._verification_page_total(raw, offset + len(page), expected_total)
+                if expected_total == offset + len(page):
+                    break
+                if not page:
+                    if expected_total is not None:
+                        raise RuntimeError(f"Incomplete {version} prefix-list readback at offset {offset}")
+                    break
+            elif not self._has_next_page(raw, len(page), offset):
                 break
             offset += len(page)
         else:
@@ -283,6 +296,23 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
                 f"Pagination limit reached ({self.query_all_max_pages} pages, " f"{len(results)} {version} prefix lists collected). Results may be incomplete."
             )
         return results
+
+    @staticmethod
+    def _verification_page_total(raw: dict, received: int, expected: int | None) -> int | None:
+        counts = (raw.get("meta") or {}).get("counts") or {}
+        total = counts.get("total")
+        remaining = counts.get("remaining")
+        if "total" in counts and (isinstance(total, bool) or not isinstance(total, int) or total < received):
+            raise RuntimeError("Invalid total in prefix-list readback pagination")
+        if "remaining" in counts:
+            if isinstance(remaining, bool) or not isinstance(remaining, int) or remaining < 0:
+                raise RuntimeError("Invalid remaining count in prefix-list readback pagination")
+            if total is not None and total != received + remaining:
+                raise RuntimeError("Inconsistent counts in prefix-list readback pagination")
+            total = received + remaining
+        if total is not None and expected is not None and total != expected:
+            raise RuntimeError("Prefix-list readback total changed between pages")
+        return total if total is not None else expected
 
     def _bulk_create_for_version(self, version: str, items: list[PrefixListModel]) -> ResponseType:
         """Send a single bulk-create request for all items of the given ip_version."""
@@ -369,6 +399,14 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
             return results
         except Exception as e:
             raise Exception(f"Query all failed: {e}") from e
+
+    def query_final_state(self) -> ResponseType:
+        """Read the same prefix-list scope while requiring an explicit inventory."""
+        identifiers = self._proposed_identifiers()
+        if self._should_use_scoped_query(identifiers):
+            records = (self._query_one_existing(*identifier, strict=True) for identifier in identifiers)
+            return [record for record in records if record is not None]
+        return [record for version in _VERSION_CONFIG for record in self._query_all_for_version(version, strict=True)]
 
     def _query_all_for_gathered(self, gathered_filters=None) -> ResponseType:
         """

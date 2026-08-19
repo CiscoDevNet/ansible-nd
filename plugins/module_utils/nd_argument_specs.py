@@ -86,6 +86,20 @@ def config_actions_spec(
     return _config_actions_spec(selected_policy, include=selected_include)
 
 
+def verify_spec() -> dict:
+    """Return the argument spec for modules that support optional final readback."""
+    return {
+        "verify": {
+            "type": "dict",
+            "options": {
+                "enabled": {"type": "bool", "default": False},
+                "attempts": {"type": "int", "default": 5},
+                "interval": {"type": "int", "default": 1},
+            },
+        }
+    }
+
+
 def ntp_server_spec():
     return dict(
         ntp_host=dict(type="str", required=True),

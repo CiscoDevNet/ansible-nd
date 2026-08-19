@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
-from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair import query
+from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair import query, resources
+from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.runner import run_vpc_module
 from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.exceptions import VpcPairResourceError
 
 from .vpc_query_scope_fakes import VpcController, config_for, make_machine, make_module, pair, patch_controller
@@ -133,11 +134,12 @@ def test_merged_update_keeps_affected_custom_details_and_refresh_scope(monkeypat
     module = make_module([config_for(pairs[0], mode=False)], check_mode=check_mode, verify=True)
     machine = make_machine(module)
 
-    machine.manage_state("merged", module.params["config"])
-    machine.add_logs_and_outputs()
+    monkeypatch.setattr(resources, "VpcPairStateMachine", lambda module: machine)
+    service = resources.VpcPairResourceService(module, run_vpc_module, lambda *_: {}, lambda *_: False)
+    result = service.execute(module.params["fabric_name"])
 
-    assert machine.result["changed"] is True
-    assert len(machine.result["before"]) == len(machine.result["after"]) == 1
+    assert result["changed"] is True
+    assert len(result["before"]) == len(result["after"]) == 1
     assert machine.proposed_config["vpcPairDetails"] == details
     assert machine.proposed_config["useVirtualPeerLink"] is False
     assert controller.detail_serials == [pairs[0]["switchId"]] * (1 if check_mode else 2)
@@ -155,10 +157,11 @@ def test_post_write_required_detail_failure_reports_accepted_change(monkeypatch)
     patch_controller(monkeypatch, controller)
     module = make_module([config_for(pairs[0], mode=False)], verify=True)
     machine = make_machine(module)
-    machine.manage_state("merged", module.params["config"])
+    monkeypatch.setattr(resources, "VpcPairStateMachine", lambda module: machine)
+    service = resources.VpcPairResourceService(module, run_vpc_module, lambda *_: {}, lambda *_: False)
 
     with pytest.raises(VpcPairResourceError, match="Failed to refresh final after-state") as caught:
-        machine.add_logs_and_outputs()
+        service.execute(module.params["fabric_name"])
 
     assert caught.value.details["changed"] is True
     assert len(controller.writes) == 1

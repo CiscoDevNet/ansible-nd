@@ -350,6 +350,15 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
                     sleep(delay)
         return self._switch_interfaces_cache[switch_id]
 
+    def query_final_state(self) -> ResponseType:
+        """Refetch the controller inventory for every switch in the output scope."""
+        switch_ids = set(self._switches_to_query().values())
+        self.state_snapshot.invalidate(switch_ids)
+        for switch_id in switch_ids:
+            self._switch_interfaces_cache.pop(switch_id, None)
+            self._switch_interfaces_cache_revisions.pop(switch_id, None)
+        return self.query_all()
+
     def _switches_to_query(self) -> dict[str, str]:
         """
         # Summary

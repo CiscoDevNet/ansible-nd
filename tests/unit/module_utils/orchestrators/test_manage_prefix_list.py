@@ -1251,3 +1251,21 @@ def test_manage_prefix_list_00340_pagination_limit_fails_closed(monkeypatch) -> 
     with pytest.raises(RuntimeError, match="Pagination limit reached"):
         instance._query_all_for_version("ipv4")
     assert call_count == 2
+
+
+def test_final_prefix_read_rejects_contradictory_pagination_counts():
+    responses = iter([{"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {"ipv4PrefixLists": [{"name": "A"}], "meta": {"counts": {"total": 1, "remaining": 1}}}}])
+    transport = _build_rest_send(ResponseGenerator(responses), state="overridden")
+    orchestrator = ManagePrefixListOrchestrator(rest_send=transport)
+
+    with pytest.raises(RuntimeError, match="Inconsistent counts"):
+        orchestrator.query_final_state()
+
+
+def test_final_prefix_read_distinguishes_missing_inventory_from_empty_inventory():
+    responses = iter([{"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {}}])
+    transport = _build_rest_send(ResponseGenerator(responses), state="overridden")
+    orchestrator = ManagePrefixListOrchestrator(rest_send=transport)
+
+    with pytest.raises(RuntimeError, match="Malformed ipv4 prefix-list readback"):
+        orchestrator.query_final_state()
