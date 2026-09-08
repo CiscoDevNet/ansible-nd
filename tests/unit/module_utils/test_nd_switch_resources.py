@@ -362,6 +362,7 @@ def _resource(state="merged", *, config=None, check_mode=False, existing=None, o
     resource.sent_adds = []
     resource.proposed_cfgs = []
     resource._plan = None
+    resource._check_mode_config_actions = []
     resource.nd_logs = []
     resource.msg = ""
     resource.output = NDOutput(output_level=output_level)
@@ -2036,6 +2037,49 @@ def test_check_mode_deleted_output_preserves_explicit_plan_and_no_config_scopes(
     assert [row["seed_ip"] for row in output["diff"]] == (["192.0.2.10"] if targeted else ["192.0.2.10", "192.0.2.11"])
     assert [row["seed_ip"] for row in output["after"]] == (["192.0.2.11"] if targeted else [])
     assert resource.nd.calls == []
+def test_check_mode_idempotent_out_of_sync_switch_reports_changed_for_config_actions():
+    """Check mode reports changed when an idempotent switch still needs config save/deploy."""
+    existing = [
+        _sw(
+            "192.0.2.10",
+            "SERIAL1",
+            additionalData={
+                "configSyncStatus": "outOfSync",
+                "discoveryStatus": "ok",
+                "systemMode": "normal",
+                "platformType": "nx-os",
+            },
+        )
+    ]
+    cfg = _cfg("192.0.2.10")
+    resource = _resource(
+        state="merged",
+        config=[{"seed_ip": "192.0.2.10", "username": "admin", "password": "password", "role": "leaf"}],
+        check_mode=True,
+        existing=existing,
+    )
+    resource.ctx.save_config = True
+    resource.ctx.deploy_config = True
+    resource.ctx.deploy_type = "switch"
+    resource.proposed_cfgs = [cfg]
+    resource._plan = _empty_plan(idempotent=[cfg])
+
+    resource._handle_merged_state(resource._plan, {})
+    resource.exit_json()
+
+    final = resource.module.exit_kwargs
+    assert final["changed"] is True
+    assert final["diff"] == [
+        {
+            "_action": "config_actions",
+            "save": True,
+            "deploy": True,
+            "deploy_type": "switch",
+            "serial_numbers": ["SERIAL1"],
+        }
+    ]
+    assert resource.results.diffs[0]["save_deploy_required"] is True
+    assert resource.results.diffs[0]["save_deploy_serial_numbers"] == ["SERIAL1"]
 
 
 def test_exit_json_normal_requeries_inventory_and_builds_delete_add_diff(monkeypatch):
