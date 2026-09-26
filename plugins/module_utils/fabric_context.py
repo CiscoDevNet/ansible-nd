@@ -300,6 +300,7 @@ class FabricContext:  # pylint: disable=too-many-instance-attributes
 
         - If the switches API query fails.
         - If the fabric does not exist (switches GET 404 confirmed by an absent `fabric_summary`).
+        - If the switches payload carries an embedded `code` error key instead of switch inventory.
         """
         if self._switch_map is not None:
             # Some injected/shared contexts predate the platform index and carry only the two identity maps. Treat their platform
@@ -363,6 +364,7 @@ class FabricContext:  # pylint: disable=too-many-instance-attributes
 
         - If the switches API query fails.
         - If the fabric does not exist.
+        - If the switches payload carries an embedded `code` error key instead of switch inventory.
         """
         self._load_switch_maps()
         if self._switches is None:
@@ -384,6 +386,7 @@ class FabricContext:  # pylint: disable=too-many-instance-attributes
 
         - If the switches API query fails.
         - If the fabric does not exist.
+        - If the switches payload carries an embedded `code` error key instead of switch inventory.
         """
         self._load_switch_maps()
         if self._switch_map is None:
@@ -405,6 +408,7 @@ class FabricContext:  # pylint: disable=too-many-instance-attributes
 
         - If the switches API query fails.
         - If the fabric does not exist.
+        - If the switches payload carries an embedded `code` error key instead of switch inventory.
         """
         self._load_switch_maps()
         if self._switch_map_by_id is None:
