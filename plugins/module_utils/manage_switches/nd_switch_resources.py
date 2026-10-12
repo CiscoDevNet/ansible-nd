@@ -289,6 +289,10 @@ class SwitchServiceContext:
 
         Mark that a successful controller mutation requires a fresh inventory
         snapshot before module exit.
+
+        ## Raises
+
+        None
         """
         self.inventory_refresh_needed = True
 
@@ -2865,7 +2869,7 @@ class NDSwitchResourceModule:
             log=log,
             config_actions=config_actions,
         )
-        self.fabric_context = FabricContext(self.nd._get_rest_send(), self.fabric)  # pylint: disable=protected-access
+        self.fabric_context = FabricContext(self.nd.get_rest_send(), self.fabric)
 
         # Switch collections
         try:

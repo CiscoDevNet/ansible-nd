@@ -73,6 +73,7 @@ class FabricContext:  # pylint: disable=too-many-instance-attributes
     - Via `fabric_summary` if the summary payload carries an embedded `code` error key.
     - Via `fabric_details` if the fabric details request fails or its payload carries an embedded `code` error key.
     - Via the `switches` / `switch_map` accessors if the fabric does not exist.
+    - Via the `switches` / `switch_map` accessors if the switches payload carries an embedded `code` error key.
     """
 
     def __init__(self, rest_send: RestSend, fabric_name: str):
