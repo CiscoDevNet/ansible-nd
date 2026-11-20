@@ -1,9 +1,12 @@
 ---
-# Nightly integration playbook for cisco.nd.nd_manage_l3out.
+# Nightly integration playbook for cisco.nd.nd_manage_l3out (eBGP variant).
 # Self-contained: pre-cleans, then creates its VRF prerequisites (VRF1 on fabric1
-# + VRF2 on the retained external fabric2), creates and deletes ANSIBLE_NIGHTLY_L3OUT,
-# then deletes the VRFs. The advanced + external fabrics are retained (orchestrated).
-- name: cisco.nd nightly - nd_manage_l3out
+# + VRF2 on the retained external fabric2), creates and deletes ANSIBLE_NIGHTLY_L3OUT_EBGP,
+# then deletes the VRFs. The eBGP + external fabrics are retained (orchestrated).
+#
+# FABRIC TYPE: eBGP (uses routed interfaces, not subinterface routing)
+# This is the SECOND round of L3Out testing (eBGP after iBGP).
+- name: cisco.nd nightly - nd_manage_l3out (eBGP variant)
   hosts: nd
   gather_facts: false
   vars:
@@ -18,65 +21,83 @@
       ansible.builtin.import_tasks: nd_prerequisite/nd_prerequisite_wrapper.yaml
       when: nd_prerequisite_enable | default(false) | bool
   tasks:
-    # --- Pre-clean leftovers from a previous failed run (ignore if absent) ---
-    - name: Pre-clean the L3Out
+    - name: Pre-clean the L3Out (eBGP)
       cisco.nd.nd_manage_l3out:
         fabric_name: "{{ nd_fabric_name }}"
         state: deleted
         config:
-          - name: ANSIBLE_NIGHTLY_L3OUT
+          - name: ANSIBLE_NIGHTLY_L3OUT_EBGP
       ignore_errors: true
 
-    - name: Pre-clean L3Out VRF1 on fabric1
+    - name: Pre-clean L3Out VRF1 on fabric1 (eBGP)
       cisco.nd.nd_manage_vrfs:
         fabric_name: VXLAN_EVPN_Fabric_eBGP
         state: deleted
         config:
-          - vrf_name: ANSIBLE_L3OUT_VRF1
+          - vrf_name: ANSIBLE_L3OUT_VRF1_EBGP
       ignore_errors: true
 
-    - name: Pre-clean L3Out VRF2 on fabric2
+    - name: Pre-clean L3Out VRF2 on fabric2 (eBGP)
       cisco.nd.nd_manage_vrfs:
         fabric_name: External_Connectivity_Fabric
         state: deleted
         config:
-          - vrf_name: ANSIBLE_L3OUT_VRF2
+          - vrf_name: ANSIBLE_L3OUT_VRF2_EBGP
       ignore_errors: true
 
     # --- Prerequisites: both VRFs the L3Out depends on (fabrics are retained) ---
-    - name: Create L3Out VRF1 on fabric1
+    - name: Create L3Out VRF1 on fabric1 (eBGP)
       cisco.nd.nd_manage_vrfs:
         fabric_name: VXLAN_EVPN_Fabric_eBGP
         state: merged
         config:
-          - vrf_name: ANSIBLE_L3OUT_VRF1
+          - vrf_name: ANSIBLE_L3OUT_VRF1_EBGP
             vrf_id: 51801
             vlan_id: 2801
-            vrf_vlan_name: ANSIBLE_L3OUT_VRF1_VLAN
-            vrf_description: "cisco.nd nightly L3Out VRF1"
+            vrf_vlan_name: ANSIBLE_L3OUT_VRF1_EBGP_VLAN
+            vrf_description: "cisco.nd nightly L3Out eBGP VRF1"
 
-    - name: Create L3Out VRF2 on fabric2
+    - name: Create L3Out VRF2 on fabric2 (eBGP)
       cisco.nd.nd_manage_vrfs:
         fabric_name: External_Connectivity_Fabric
         state: merged
         config:
-          - vrf_name: ANSIBLE_L3OUT_VRF2
+          - vrf_name: ANSIBLE_L3OUT_VRF2_EBGP
             vrf_id: 51802
             vlan_id: 2802
-            vrf_vlan_name: ANSIBLE_L3OUT_VRF2_VLAN
-            vrf_description: "cisco.nd nightly L3Out VRF2"
+            vrf_vlan_name: ANSIBLE_L3OUT_VRF2_EBGP_VLAN
+            vrf_description: "cisco.nd nightly L3Out eBGP VRF2"
 
-    # --- Test: create then delete the L3Out ---
-    - name: Create L3Out with routed interfaces and BGP
+    # --- DCI Link prerequisite: Create link between eBGP and External fabrics ---
+    - name: Create DCI link for L3Out (eBGP to External)
+      cisco.nd.nd_manage_links:
+        fabric_name: VXLAN_EVPN_Fabric_eBGP
+        state: merged
+        config:
+          - name: ANSIBLE_L3OUT_DCI_LINK
+            link_type: ext_l3_dci_link
+            link_template: ext_l3_dci_link
+            source_fabric: VXLAN_EVPN_Fabric_eBGP
+            dest_fabric: External_Connectivity_Fabric
+            source_switch:
+              switch_id: SERIAL00001
+              interface_name: Ethernet1/1
+            dest_switch:
+              switch_id: SERIAL00005
+              interface_name: Ethernet1/1
+      ignore_errors: true
+
+    # --- Test: create then delete the L3Out (eBGP with routed interfaces) ---
+    - name: Create L3Out with routed interfaces and BGP (eBGP)
       cisco.nd.nd_manage_l3out:
         fabric_name: "{{ nd_fabric_name }}"
         state: merged
         config:
-          - name: ANSIBLE_NIGHTLY_L3OUT
+          - name: ANSIBLE_NIGHTLY_L3OUT_EBGP
             fabric1_name: VXLAN_EVPN_Fabric_eBGP
             fabric2_name: External_Connectivity_Fabric
-            vrf1_name: ANSIBLE_L3OUT_VRF1
-            vrf2_name: ANSIBLE_L3OUT_VRF2
+            vrf1_name: ANSIBLE_L3OUT_VRF1_EBGP
+            vrf2_name: ANSIBLE_L3OUT_VRF2_EBGP
             configured_fabrics: both
             ip_version: ipv4
             connectivity_details:
@@ -95,29 +116,41 @@
             routing_details:
               routing_protocol: bgp
               bgp:
+                auth: false
+                bfd: true
+                hold_interval: 180
+                keep_alive_interval: 60
                 fabric1_details:
                   local_asn: "65001"
                 fabric2_details:
                   local_asn: "65099"
 
-    - name: Delete the L3Out
+    - name: Delete the L3Out (eBGP)
       cisco.nd.nd_manage_l3out:
         fabric_name: "{{ nd_fabric_name }}"
         state: deleted
         config:
-          - name: ANSIBLE_NIGHTLY_L3OUT
+          - name: ANSIBLE_NIGHTLY_L3OUT_EBGP
 
     # --- Cleanup prerequisites (reverse order, nothing left behind) ---
-    - name: Delete L3Out VRF1 on fabric1
+    - name: Delete DCI link for L3Out (cleanup)
+      cisco.nd.nd_manage_links:
+        fabric_name: VXLAN_EVPN_Fabric_eBGP
+        state: deleted
+        config:
+          - name: ANSIBLE_L3OUT_DCI_LINK
+      ignore_errors: true
+
+    - name: Delete L3Out VRF1 on fabric1 (eBGP)
       cisco.nd.nd_manage_vrfs:
         fabric_name: VXLAN_EVPN_Fabric_eBGP
         state: deleted
         config:
-          - vrf_name: ANSIBLE_L3OUT_VRF1
+          - vrf_name: ANSIBLE_L3OUT_VRF1_EBGP
 
-    - name: Delete L3Out VRF2 on fabric2
+    - name: Delete L3Out VRF2 on fabric2 (eBGP)
       cisco.nd.nd_manage_vrfs:
         fabric_name: External_Connectivity_Fabric
         state: deleted
         config:
-          - vrf_name: ANSIBLE_L3OUT_VRF2
+          - vrf_name: ANSIBLE_L3OUT_VRF2_EBGP
