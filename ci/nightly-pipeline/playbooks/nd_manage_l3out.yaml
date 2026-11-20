@@ -9,10 +9,10 @@
   vars:
     nd_prerequisite:
       profile: smoke.nd_manage_l3out
-      fabric_types: [vxlanIbgp, externalConnectivity]
+      fabric_types: [vxlanEbgp, externalConnectivity]
       switch_count: 3
       switch_roles: [preserve, edge_router, edge_router]
-    nd_fabric_name: VXLAN_EVPN_Fabric
+    nd_fabric_name: VXLAN_EVPN_Fabric_eBGP
   pre_tasks:
     - name: Prepare and confirm ND topology prerequisites
       ansible.builtin.import_tasks: nd_prerequisite/nd_prerequisite_wrapper.yaml
@@ -29,7 +29,7 @@
 
     - name: Pre-clean L3Out VRF1 on fabric1
       cisco.nd.nd_manage_vrfs:
-        fabric_name: VXLAN_EVPN_Fabric
+        fabric_name: VXLAN_EVPN_Fabric_eBGP
         state: deleted
         config:
           - vrf_name: ANSIBLE_L3OUT_VRF1
@@ -46,7 +46,7 @@
     # --- Prerequisites: both VRFs the L3Out depends on (fabrics are retained) ---
     - name: Create L3Out VRF1 on fabric1
       cisco.nd.nd_manage_vrfs:
-        fabric_name: VXLAN_EVPN_Fabric
+        fabric_name: VXLAN_EVPN_Fabric_eBGP
         state: merged
         config:
           - vrf_name: ANSIBLE_L3OUT_VRF1
@@ -73,7 +73,7 @@
         state: merged
         config:
           - name: ANSIBLE_NIGHTLY_L3OUT
-            fabric1_name: VXLAN_EVPN_Fabric
+            fabric1_name: VXLAN_EVPN_Fabric_eBGP
             fabric2_name: External_Connectivity_Fabric
             vrf1_name: ANSIBLE_L3OUT_VRF1
             vrf2_name: ANSIBLE_L3OUT_VRF2
@@ -110,7 +110,7 @@
     # --- Cleanup prerequisites (reverse order, nothing left behind) ---
     - name: Delete L3Out VRF1 on fabric1
       cisco.nd.nd_manage_vrfs:
-        fabric_name: VXLAN_EVPN_Fabric
+        fabric_name: VXLAN_EVPN_Fabric_eBGP
         state: deleted
         config:
           - vrf_name: ANSIBLE_L3OUT_VRF1

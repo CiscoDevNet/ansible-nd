@@ -98,6 +98,9 @@ RESET_PLAYBOOK="${RESET_PLAYBOOK:-reset_fabric.yaml}"
 # (role-neutral config first; fabric/membership-changing modules LAST). Comment a
 # line to drop it. vpc_pair is opt-in via ND_VPC_PAIR_ENABLE (below); the two
 # nd_interface_vpc_* targets belong to the ND_INTERFACE_ENABLE set (below).
+# NOTE: nd_manage_l3out moved to run after nd_manage_links (see ND_LINKS_ENABLE block below)
+# to ensure DCI links exist before L3Out BGP tests attempt to create them. This complements
+# runtime prerequisites (BFD enablement, DCI link creation) in run_integration_module.yaml.
 DEFAULT_MODULES=(
   nd_manage_policy
   nd_manage_policy_group
@@ -106,7 +109,6 @@ DEFAULT_MODULES=(
   nd_manage_acl
   nd_manage_community_list
   nd_manage_extended_community_list
-  nd_manage_l3out
   nd_manage_vrfs
   nd_manage_networks
   # nd_manage_tor runs the runner's REDUCED ToR test (vxlan_leaf_3 as ToR, paired with vxlan_leaf_4), not the upstream
@@ -131,10 +133,19 @@ DEFAULT_MODULES=(
 #   ND_LINKS_ENABLE=true ./run_all_integ.sh -e nd_test_fabric_numbered=VXLAN_EVPN_Fabric \
 #     -e nd_test_switch_a=<switchA> -e nd_test_switch_b=<switchB>
 # You can also always run it explicitly regardless of the toggle: ./run_all_integ.sh nd_manage_links
+# 
+# EXECUTION ORDER: nd_manage_l3out is added AFTER nd_manage_links (see below) to ensure
+# DCI links exist before L3Out BGP tests run. This complements runtime prerequisites
+# (BFD enablement, DCI link creation) in run_integration_module.yaml.
 ND_LINKS_ENABLE="${ND_LINKS_ENABLE:-false}"
 if [ "${ND_LINKS_ENABLE}" = "true" ]; then
   DEFAULT_MODULES+=(nd_manage_links)
 fi
+# Add nd_manage_l3out variants after links block (whether links is enabled or not)
+# so they always run but after links if links is enabled. Run iBGP variant first (uses subinterface),
+# then eBGP variant (uses routed interfaces requiring BFD + DCI links).
+DEFAULT_MODULES+=(nd_manage_l3out_ibgp)
+DEFAULT_MODULES+=(nd_manage_l3out_ebgp)
 
 # nd_interface_* (ND 4.2) role targets. Opt-in via ND_INTERFACE_ENABLE (mirrors the
 # nightly's ND_INTERFACE_ENABLE param, ON in Jenkins). Each needs only per-switch
@@ -247,7 +258,7 @@ module_extra_vars() {
       printf '%s' "-e ansible_it_fabric=${NETWORK_FABRIC_NAME} -e nd_network_standalone_fabric=${NETWORK_FABRIC_NAME}" ;;
     nd_manage_switches)
       printf '%s' "-e ansible_switch1=192.0.2.195 -e ansible_switch2=192.0.2.194 -e ansible_switch3=192.0.2.88" ;;
-    nd_manage_l3out)
+    nd_manage_l3out|nd_manage_l3out_ibgp|nd_manage_l3out_ebgp)
       # switch1 = vxlan_border_1 (SERIAL00004 / .88): the VXLAN-side L3Out
       # endpoint physically cabled to external_edge_1 (SERIAL00005 / .89).
       printf '%s' "-e nd_test_switch1_id=SERIAL00004 -e nd_test_switch1_mgmt_ip=192.0.2.88 -e nd_test_switch2_id=SERIAL00005 -e nd_test_switch2_mgmt_ip=192.0.2.89" ;;
