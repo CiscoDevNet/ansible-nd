@@ -3443,8 +3443,7 @@ def test_response_handler_nd_01800():
     instance.verb = HttpVerbEnum.POST
     instance.commit()
     assert instance.error_message == (
-        "ND Error 400: Request validation failed: dhcpStartAddress: should match format 'ip'; "
-        "scheduledBackupTime: should match pattern; plain string error"
+        "ND Error 400: Request validation failed: dhcpStartAddress: should match format 'ip'; scheduledBackupTime: should match pattern; plain string error"
     )
 
 
