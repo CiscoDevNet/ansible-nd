@@ -92,6 +92,8 @@ class MacsecCoreMixin(BaseModel):
 class MacsecFullMixin(MacsecCoreMixin):
     """Full MACsec configuration for DCI style links (cipher/keys/override)."""
 
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     macsec_cipher_suite: str | None = Field(default=None, alias="macsecCipherSuite")
     macsec_primary_cryptographic_algorithm: str | None = Field(default=None, alias="macsecPrimaryCryptographicAlgorithm")
     macsec_primary_key_string: str | None = Field(default=None, alias="macsecPrimaryKeyString", json_schema_extra={"secret": True})
@@ -119,6 +121,8 @@ class QkdMixin(BaseModel):
 
 class EbgpPasswordMixin(BaseModel):
     """eBGP password / auth fields."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     enable_ebgp_password: bool | None = Field(default=None, alias="enableEbgpPassword", json_schema_extra=pd(True))
     ebgp_password: str | None = Field(default=None, alias="ebgpPassword", json_schema_extra={"secret": True})
