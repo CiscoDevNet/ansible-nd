@@ -14,7 +14,7 @@
       {{
         prepared_network_config
         | map('dict2items')
-        | map('rejectattr', 'key', 'equalto', 'deploy')
+        | map('selectattr', 'key', 'equalto', 'network_name')
         | map('list')
         | map('items2dict')
         | list

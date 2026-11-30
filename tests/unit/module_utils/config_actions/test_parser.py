@@ -221,13 +221,15 @@ def test_config_actions_parser_00091() -> None:
     """
     # Summary
 
-    Verify the integration harness produces a gathered-safe Network config.
+    Verify the integration harness produces name-only gathered selectors.
 
     ## Test
 
     - Load the actual standalone merged Network integration input.
     - Render the gathered config through the expression used by
       `conf_prep_tasks.yaml`.
+    - Include an attachment-level deployment control in the prepared input.
+    - Verify the rendered gathered input contains only Network names.
     - Pass the rendered input through gathered-state entry validation.
 
     ## Raises
@@ -253,13 +255,22 @@ def test_config_actions_parser_00091() -> None:
         "prepared_network_config": prepared_network_config,
         "nd_network_base_id": 30000,
         "nd_network_base_vlan": 100,
-        "nd_network_attach_block": [],
+        "nd_network_attach_block": [
+            {
+                "ip_address": "192.0.2.10",
+                "vlan_id": 101,
+                "interfaces": [{"mode": "access", "interface_range": "Ethernet1/1"}],
+                "deploy": False,
+            }
+        ],
         "nd_network_l3_vrf_name": "TEST_VRF",
     }
+    rendered_prepared_config = Templar(loader=loader, variables=integration_variables).template(prepared_network_config)
+    assert any(attachment.get("deploy") is False for item in rendered_prepared_config for attachment in item.get("attach", []))
+
     gathered_config = Templar(loader=loader, variables=integration_variables).template(gathered_expression)
 
-    assert gathered_config
-    assert all("deploy" not in item for item in gathered_config)
+    assert gathered_config == [{"network_name": item["network_name"]} for item in rendered_prepared_config]
     actions = parse_config_actions(
         params={"config": gathered_config},
         raw_args={"config": gathered_config},
