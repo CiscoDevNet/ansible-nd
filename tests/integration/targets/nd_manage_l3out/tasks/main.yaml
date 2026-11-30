@@ -45,6 +45,9 @@
     - name: Run nd_manage_l3out gathered state tests
       ansible.builtin.include_tasks: gathered.yaml
 
+    - name: Run nd_manage_l3out attachment lifecycle tests
+      ansible.builtin.include_tasks: attachment.yaml
+
     - name: Run nd_manage_l3out replaced state tests
       ansible.builtin.include_tasks: replaced.yaml
 
