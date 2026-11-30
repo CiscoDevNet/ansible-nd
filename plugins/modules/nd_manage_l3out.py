@@ -833,6 +833,17 @@ diff:
     after:
       description: State after changes.
       type: list
+attachment_changed:
+  description: Whether the requested attachment state changed.
+  type: bool
+  returned: when an attachment transition is accepted or planned
+attachment_results:
+  description:
+    - Per-L3Out controller result rows in normal mode.
+    - Planned attachment transitions in check mode.
+  type: list
+  elements: dict
+  returned: when an attachment transition is accepted or planned
 """
 
 import traceback
@@ -902,15 +913,9 @@ def _validate_config_for_state(module: AnsibleModule) -> None:
 
 
 def _attachment_requests(nd_state_machine: NDStateMachine) -> list:
-    """Return only attachment transitions not already satisfied/proven."""
-    observed = {
-        item.name: item.attach
-        for item in nd_state_machine.before
-        if item.attach is not None
-    }
-    observed.update(
-        getattr(nd_state_machine.model_orchestrator, "attachment_effects", {})
-    )
+    """Return only attachment transitions not already satisfied/accepted."""
+    observed = {item.name: item.attach for item in nd_state_machine.before if item.attach is not None}
+    observed.update(getattr(nd_state_machine.model_orchestrator, "attachment_effects", {}))
 
     requests = []
     for item in nd_state_machine.proposed:
@@ -936,8 +941,8 @@ def _handle_attachments(nd_state_machine: NDStateMachine, check_mode: bool) -> d
         A dict with attachment change status and successful action evidence.
 
     Raises:
-        Any controller or per-item failure.  Attachment convergence is part of
-        the module contract and must never be downgraded to a warning.
+        Any controller, response-contract, or per-item failure. Failures must
+        never be downgraded to warnings or retried as ambiguous mutations.
     """
     result = {"attachment_changed": False, "attachment_results": []}
     attachments = _attachment_requests(nd_state_machine)
@@ -948,17 +953,39 @@ def _handle_attachments(nd_state_machine: NDStateMachine, check_mode: bool) -> d
     if check_mode:
         result["attachment_changed"] = True
         result["attachment_results"] = attachments
+        _apply_attachment_state(nd_state_machine, attachments)
         return result
 
-    api_result = nd_state_machine.model_orchestrator.attach_l3outs(attachments)
+    api_result = nd_state_machine.model_orchestrator.set_attachments(attachments)
     result["attachment_changed"] = True
-    result["attachment_results"] = (
-        api_result.get("results", [])
-        if isinstance(api_result, dict)
-        else []
-    )
+    result["attachment_results"] = api_result["results"]
+    _apply_attachment_state(nd_state_machine, attachments)
 
     return result
+
+
+def _apply_attachment_state(nd_state_machine: NDStateMachine, attachments: list) -> None:
+    """Project planned/controller-accepted attachment effects into after state."""
+    desired = {item["name"]: item["attach"] for item in attachments}
+    existing = getattr(nd_state_machine, "existing", None)
+    if existing is None:
+        return
+    for item in existing:
+        if item.name in desired:
+            item.attach = desired[item.name]
+    output = getattr(nd_state_machine, "output", None)
+    assign = getattr(output, "assign", None)
+    if callable(assign):
+        assign(after=existing)
+
+
+def _merge_attachment_output(output: dict, attachment_result: dict) -> None:
+    """Add a controller-accepted/planned transition to the module result."""
+    if not attachment_result["attachment_changed"]:
+        return
+    output["changed"] = True
+    output["attachment_changed"] = True
+    output["attachment_results"] = attachment_result["attachment_results"]
 
 
 def main():
@@ -1000,9 +1027,7 @@ def main():
         output = nd_state_machine.output.format()
 
         # Merge attachment state into output
-        if attach_result["attachment_changed"]:
-            output["changed"] = True
-            output["attachment_results"] = attach_result["attachment_results"]
+        _merge_attachment_output(output, attach_result)
 
         module.exit_json(**output)
 

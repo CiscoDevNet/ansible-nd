@@ -1,0 +1,90 @@
+---
+# Attachment lifecycle tests for nd_manage_l3out
+# Copyright: (c) 2026, Cisco Systems, Inc.
+
+# GNU General Public License v3.0+
+# (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+- name: "ATTACH: Plan BGP L3Out attachment"
+  cisco.nd.nd_manage_l3out: &attach_l3out_bgp
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_bgp_updated | combine({'attach': true}) }}"
+    state: merged
+  check_mode: true
+  register: cm_attach_bgp
+
+- name: "ATTACH: Apply BGP L3Out attachment"
+  cisco.nd.nd_manage_l3out: *attach_l3out_bgp
+  register: nm_attach_bgp
+
+- name: "ATTACH: Verify confirmed after state and action evidence"
+  ansible.builtin.assert:
+    that:
+      - cm_attach_bgp is changed
+      - >-
+        (cm_attach_bgp.after
+        | selectattr('name', 'equalto', test_l3out_bgp_name)
+        | first).attach
+      - nm_attach_bgp is changed
+      - nm_attach_bgp.attachment_changed
+      - >-
+        (nm_attach_bgp.after
+        | selectattr('name', 'equalto', test_l3out_bgp_name)
+        | first).attach
+      - nm_attach_bgp.attachment_results | length == 1
+      - nm_attach_bgp.attachment_results.0.name == test_l3out_bgp_name
+      - nm_attach_bgp.attachment_results.0.status == "success"
+
+- name: "ATTACH IDEMPOTENT: Re-apply BGP L3Out attachment"
+  cisco.nd.nd_manage_l3out: *attach_l3out_bgp
+  register: nm_attach_bgp_idem
+
+- name: "ATTACH IDEMPOTENT: Verify no mutation replay"
+  ansible.builtin.assert:
+    that:
+      - nm_attach_bgp_idem is not changed
+      - nm_attach_bgp_idem.attachment_changed is not defined
+      - >-
+        (nm_attach_bgp_idem.after
+        | selectattr('name', 'equalto', test_l3out_bgp_name)
+        | first).attach
+      - nm_attach_bgp_idem.attachment_results is not defined
+
+- name: "DETACH: Apply BGP L3Out detachment"
+  cisco.nd.nd_manage_l3out: &detach_l3out_bgp
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_bgp_updated | combine({'attach': false}) }}"
+    state: merged
+  register: nm_detach_bgp
+
+- name: "DETACH: Verify confirmed after state and action evidence"
+  ansible.builtin.assert:
+    that:
+      - nm_detach_bgp is changed
+      - nm_detach_bgp.attachment_changed
+      - >-
+        not (nm_detach_bgp.after
+        | selectattr('name', 'equalto', test_l3out_bgp_name)
+        | first).attach
+      - nm_detach_bgp.attachment_results | length == 1
+      - nm_detach_bgp.attachment_results.0.name == test_l3out_bgp_name
+      - nm_detach_bgp.attachment_results.0.status == "success"
+
+- name: "DETACH IDEMPOTENT: Re-apply BGP L3Out detachment"
+  cisco.nd.nd_manage_l3out: *detach_l3out_bgp
+  register: nm_detach_bgp_idem
+
+- name: "DETACH IDEMPOTENT: Verify no mutation replay"
+  ansible.builtin.assert:
+    that:
+      - nm_detach_bgp_idem is not changed
+      - nm_detach_bgp_idem.attachment_changed is not defined
+      - >-
+        not (nm_detach_bgp_idem.after
+        | selectattr('name', 'equalto', test_l3out_bgp_name)
+        | first).attach
+      - nm_detach_bgp_idem.attachment_results is not defined

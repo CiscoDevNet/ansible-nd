@@ -12,12 +12,11 @@ connectivity between ND-managed fabrics and external networks.
 Key features:
 - Supports bulk create via {"l3Outs": [...]} envelope
 - Fabric-scoped queries via ?fabricName= query parameter
-- Attach/detach operations with retry logic for eventual consistency
+- Strict bulk attach/detach response validation without mutation replay
 """
 
 from __future__ import absolute_import, division, print_function
 
-import time
 from ipaddress import ip_address
 from typing import Any, ClassVar, Dict, List, Optional, Type
 
@@ -86,14 +85,14 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
     def model_post_init(self, __context) -> None:
         """Initialize mutable private attributes after model construction."""
         self._fabric_contexts: Dict[str, FabricContext] = {}
-        # Last attachment state proven by a successful attachment action in
+        # Last attachment state accepted by a successful attachment action in
         # this invocation.  The module consumes this evidence when deciding
         # whether its post-state attachment pass still has work to do.
         self._attachment_effects = {}
 
     @property
     def attachment_effects(self) -> Dict[str, bool]:
-        """Successful attachment transitions proven in this invocation."""
+        """Attachment transitions accepted by ND in this invocation."""
         return dict(self._attachment_effects)
 
     @property
@@ -266,21 +265,8 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
             desired_attach = model_instance.attach
             old_protocol = self._routing_protocol(previous_model)
             new_protocol = self._routing_protocol(model_instance)
-            protocol_replacement = bool(
-                previous_model
-                and old_protocol
-                and new_protocol
-                and old_protocol != new_protocol
-            )
-            detach_for_update = bool(
-                was_attached
-                and (
-                    protocol_replacement
-                    or self._connectivity_identity_changed(
-                        previous_model, model_instance
-                    )
-                )
-            )
+            protocol_replacement = bool(previous_model and old_protocol and new_protocol and old_protocol != new_protocol)
+            detach_for_update = bool(was_attached and (protocol_replacement or self._connectivity_identity_changed(previous_model, model_instance)))
 
             if detach_for_update:
                 self._set_attachment(model_instance.name, False)
@@ -304,10 +290,7 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
             # Preserve the observed attachment state when the caller omitted
             # attach.  An explicit false deliberately leaves the object
             # detached; an explicit true restores/establishes attachment.
-            if detach_for_update and (
-                desired_attach is True
-                or (desired_attach is None and was_attached)
-            ):
+            if detach_for_update and (desired_attach is True or (desired_attach is None and was_attached)):
                 self._set_attachment(model_instance.name, True)
 
             return result
@@ -338,20 +321,102 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
         return previous != proposed
 
     def _set_attachment(self, name: str, attach: bool) -> Dict:
-        """Apply and record one proven attachment transition."""
-        result = self.attach_l3outs([{"name": name, "attach": attach}])
-        self._attachment_effects[name] = attach
-        return result
+        """Apply and record one controller-accepted attachment transition."""
+        return self.set_attachments([{"name": name, "attach": attach}])
+
+    def set_attachments(self, attachments: List[Dict[str, Any]]) -> Dict:
+        """Submit one strict bulk attachment request and journal exact successes.
+
+        ND's attachment endpoint returns a completed per-item 207 result.  The
+        response is authoritative only when every requested name has exactly one
+        result row with ``status=success``.  Missing, duplicate, unexpected,
+        malformed, failed, and ``not found`` rows fail closed.  The mutation is
+        never replayed; a later module invocation re-reads current state first.
+        """
+        if not attachments:
+            return {}
+
+        validated = []
+        names = set()
+        for index, item in enumerate(attachments):
+            if not isinstance(item, dict):
+                raise ValueError(f"Attachment item {index} must be a mapping")
+            name = item.get("name")
+            attach = item.get("attach")
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"Attachment item {index} is missing name")
+            if not isinstance(attach, bool):
+                raise ValueError(f"Attachment item '{name}' must contain a boolean attach value")
+            if name in names:
+                raise ValueError(f"Duplicate attachment item '{name}'")
+            names.add(name)
+            validated.append({"name": name, "attach": attach})
+
+        response = self.attach_l3outs(validated)
+        if not isinstance(response, dict):
+            raise RuntimeError("L3Out attachment response must be a mapping containing results")
+        response_items = response.get("results")
+        if not isinstance(response_items, list):
+            raise RuntimeError("L3Out attachment response is missing the required results list")
+
+        desired_by_name = {item["name"]: item["attach"] for item in validated}
+        rows_by_name: Dict[str, List[Dict[str, Any]]] = {}
+        issues = []
+        for index, row in enumerate(response_items):
+            if not isinstance(row, dict):
+                issues.append(f"results[{index}] is not a mapping")
+                continue
+            name = row.get("name")
+            if not isinstance(name, str) or not name:
+                issues.append(f"results[{index}] is missing name")
+                continue
+            if name not in desired_by_name:
+                issues.append(f"unexpected result for '{name}'")
+                continue
+            rows_by_name.setdefault(name, []).append(row)
+
+        accepted_names = []
+        for name in desired_by_name:
+            rows = rows_by_name.get(name, [])
+            if not rows:
+                issues.append(f"missing result for '{name}'")
+                continue
+            if len(rows) != 1:
+                issues.append(f"duplicate results for '{name}'")
+                continue
+
+            row = rows[0]
+            status = str(row.get("status") or "").strip().lower()
+            raw_status_code = row.get("statusCode")
+            status_code = None
+            if raw_status_code is not None:
+                try:
+                    status_code = int(raw_status_code)
+                except (TypeError, ValueError):
+                    issues.append(f"invalid statusCode for '{name}': {raw_status_code!r}")
+                    continue
+            if status != "success" or (status_code is not None and status_code >= 400):
+                message = row.get("message") or "attachment operation failed"
+                issues.append(f"'{name}': status={status or 'missing'}, message={message}")
+                continue
+            accepted_names.append(name)
+
+        # Preserve exact success evidence even when another row makes the bulk
+        # response fail.  A later phase in this invocation, or the next module
+        # invocation, must not blindly replay a transition ND already accepted.
+        for name in accepted_names:
+            self._attachment_effects[name] = desired_by_name[name]
+
+        if issues:
+            raise RuntimeError("L3Out attachment response validation failed: " + "; ".join(issues))
+        return {"results": response_items}
 
     def delete(self, model_instance: L3OutModel, **kwargs) -> ResponseType:
         """
         Delete an L3Out.
         """
         try:
-            if (
-                model_instance.attach is True
-                and self._attachment_effects.get(model_instance.name) is not False
-            ):
+            if model_instance.attach is True and self._attachment_effects.get(model_instance.name) is not False:
                 self._set_attachment(model_instance.name, False)
             api_endpoint = self.delete_endpoint()
             api_endpoint.set_identifiers(model_instance.get_identifier_value())
@@ -373,14 +438,10 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
             attached = [
                 {"name": model.name, "attach": False}
                 for model in model_instances
-                if model.attach is True
-                and self._attachment_effects.get(model.name) is not False
+                if model.attach is True and self._attachment_effects.get(model.name) is not False
             ]
             if attached:
-                self.attach_l3outs(attached)
-                self._attachment_effects.update(
-                    {item["name"]: False for item in attached}
-                )
+                self.set_attachments(attached)
             api_endpoint = self.delete_bulk_endpoint()
             l3out_names = [m.get_identifier_value() for m in model_instances]
             request_body = {"l3OutNames": l3out_names}
@@ -429,87 +490,24 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
                 not_found_ok=True,
             )
 
-            # Unwrap the l3Outs array from the response envelope
+            # ND 4.3 Manage API schema 1.2.189 defines this collection as an
+            # array of complete l3Out objects.  /l3OutsSummary is the separate
+            # abbreviated endpoint, so no per-item detail reads are required.
             return result.get("l3Outs", []) or []
 
         except Exception as e:
             raise RuntimeError(f"Query all failed: {e}") from e
 
-    def attach_l3outs(
-        self,
-        attachments: List[Dict[str, Any]],
-        max_retries: int = 3,
-        retry_delay: int = 2,
-    ) -> Dict:
-        """
-        Attach or detach L3Outs.
-
-        Due to ND eventual consistency, newly created L3Outs may not be
-        immediately available for attachment. This method retries with a
-        delay if a 404 "not found" error is encountered.
-
-        Args:
-            attachments: List of dicts with 'name' and 'attach' keys.
-                        Example: [{"name": "L3Out1", "attach": True}]
-            max_retries: Maximum number of retry attempts for 404 errors.
-            retry_delay: Seconds to wait between retries.
-
-        Returns:
-            API response dict.
-        """
+    def attach_l3outs(self, attachments: List[Dict[str, Any]]) -> Dict:
+        """Submit one bulk attach/detach request without retrying the mutation."""
         if not attachments:
             return {}
 
         api_endpoint = EpManageL3OutAttach()
         data = {"attachments": attachments}
-
-        for attempt in range(max_retries + 1):
-            try:
-                result = self._request(
-                    path=api_endpoint.path,
-                    verb=api_endpoint.verb,
-                    data=data,
-                    operation_type=OperationType.UPDATE,
-                )
-
-                # Check for failures in 207 Multi-Status response
-                if result:
-                    items = result.get("results", result.get("attachments", []))
-                    if isinstance(result, list):
-                        items = result
-
-                    not_found_names = []
-                    for item in items:
-                        if isinstance(item, dict):
-                            status = item.get("status", "")
-                            message = item.get("message", "")
-                            status_code = item.get("statusCode", 200)
-
-                            # Check for "not found" failures that might be timing-related
-                            if status == "failed" and "not found" in message.lower():
-                                not_found_names.append(item.get("name", "unknown"))
-                            elif status_code >= 400:
-                                raise RuntimeError(f"Failed to attach/detach L3Out " f"'{item.get('name', 'unknown')}': {item}")
-
-                    # If we have "not found" errors and more retries, wait and retry
-                    if not_found_names and attempt < max_retries:
-                        time.sleep(retry_delay)
-                        continue
-
-                    # Final attempt or no not-found errors - check for failures
-                    if not_found_names:
-                        raise RuntimeError(f"L3Out(s) not found after {max_retries} retries: " f"{', '.join(not_found_names)}")
-
-                return result or {}
-
-            except Exception as e:
-                error_msg = str(e)
-                # Retry on 404 errors (L3Out not found due to eventual consistency)
-                if "404" in error_msg or "not found" in error_msg.lower():
-                    if attempt < max_retries:
-                        time.sleep(retry_delay)
-                        continue
-                raise
-
-        # Should not reach here, but just in case
-        raise RuntimeError(f"Attach operation failed after {max_retries + 1} attempts")
+        return self._request(
+            path=api_endpoint.path,
+            verb=api_endpoint.verb,
+            data=data,
+            operation_type=OperationType.UPDATE,
+        )
