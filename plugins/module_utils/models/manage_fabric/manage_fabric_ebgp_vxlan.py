@@ -153,7 +153,7 @@ class VxlanEbgpManagementModel(FabricManagementModel):
         "vrfLiteIpv6SubnetRange",
         "vrfLiteIpv6SubnetTargetMask",
     }
-    replacement_preserve_fields: ClassVar[set[str]] = _opaque_replacement_fields | {"bgpAsnRange"}
+    replacement_preserve_fields: ClassVar[set[str]] = _opaque_replacement_fields | {"bgpAsnRange", "mvpnVrfRouteImportIdRange"}
     replacement_preserve_secret_fields: ClassVar[set[str]] = set()
     config_exclude_fields: ClassVar[set[str]] = _opaque_replacement_fields
 

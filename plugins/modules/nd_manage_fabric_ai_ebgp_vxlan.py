@@ -447,6 +447,7 @@ options:
             - MVPN VRI ID range (minimum 1, maximum 65535) for vPC, applicable when TRM is enabled
               with IPv6 underlay, or O(config.management.mvpn_vrf_route_import_id) is enabled with IPv4 underlay.
             - O(config.management.vrf_route_import_id_reallocation) uses this range.
+            - When omitted during a full replacement, the module preserves the current range returned by ND.
             type: str
           vrf_route_import_id_reallocation:
             description:

@@ -113,10 +113,15 @@ def _replacement_spy(orchestrator_class, response):
     class ReplacementSpy(orchestrator_class):
         def model_post_init(self, __context) -> None:
             super().model_post_init(__context)
+            self._created: list = []
             self._updated: list = []
 
         def query_all(self) -> ResponseType:
-            return [deepcopy(response)]
+            return [] if response is None else [deepcopy(response)]
+
+        def create(self, model_instance, **kwargs) -> ResponseType:
+            self._created.append(model_instance)
+            return {}
 
         def update(self, model_instance, **kwargs) -> ResponseType:
             self._updated.append(model_instance)
@@ -158,6 +163,69 @@ def _module(
         "ignore_errors": False,
     }
     return module
+
+
+@pytest.mark.parametrize("version", ("4.2.1", "4.3.1"))
+@pytest.mark.parametrize("underlay_ipv6", (False, True), ids=("ipv4", "ipv6"))
+@pytest.mark.parametrize(
+    "orchestrator",
+    (
+        pytest.param(ManageEbgpFabricOrchestrator, id="ebgp"),
+        pytest.param(ManageAiEbgpVxlanFabricOrchestrator, id="ai_ebgp"),
+    ),
+)
+def test_ebgp_mvpn_range_omission_preserves_existing_allocation_in_replaced(version, underlay_ipv6, orchestrator) -> None:
+    """Verify create omission, exact replacement idempotency and explicit range updates."""
+    range_alias = "mvpnVrfRouteImportIdRange"
+    allocated_range = "1501-2000"
+    explicit_range = "15100-15199"
+    module = _module("replaced")
+    desired_management = module.params["config"][0]["management"]
+    desired_management.update(tenant_routed_multicast=True, mvpn_vrf_route_import_id=True, underlay_ipv6=underlay_ipv6)
+
+    def run_replaced(response):
+        rest = _rest_send()
+        rest.controller_product_version = version
+        spy = _replacement_spy(orchestrator, response)(rest_send=rest)
+        instance = NDStateMachine(module=module, model_orchestrator=spy)
+        instance.manage_state()
+        return spy, instance.output.format()["changed"]
+
+    spy, changed = run_replaced(None)
+    assert changed is True
+    assert len(spy._created) == 1
+    assert spy._updated == []
+    response = spy._created[0].to_payload()
+    assert range_alias not in response["management"]
+    response["management"][range_alias] = allocated_range
+
+    spy, changed = run_replaced(response)
+    assert changed is False
+    assert spy._updated == []
+
+    desired_management["cdp"] = not response["management"]["cdp"]
+    spy, changed = run_replaced(response)
+    assert changed is True
+    assert len(spy._updated) == 1
+    response = spy._updated[0].to_payload()
+    assert response["management"]["cdp"] is desired_management["cdp"]
+    assert response["management"][range_alias] == allocated_range
+
+    desired_management["mvpn_vrf_route_import_id_range"] = explicit_range
+    spy, changed = run_replaced(response)
+    assert changed is True
+    assert len(spy._updated) == 1
+    response = spy._updated[0].to_payload()
+    assert response["management"][range_alias] == explicit_range
+
+    spy, changed = run_replaced(response)
+    assert changed is False
+    assert spy._updated == []
+
+    desired_management.pop("mvpn_vrf_route_import_id_range")
+    spy, changed = run_replaced(response)
+    assert changed is False
+    assert spy._updated == []
 
 
 @pytest.mark.parametrize("state", ("merged", "replaced", "overridden"))
