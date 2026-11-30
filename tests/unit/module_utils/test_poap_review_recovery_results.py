@@ -214,12 +214,18 @@ def test_real_module_boundary_preserves_accepted_changes_when_bootstrap_wait_fai
     controller.module = module
     captured = []
 
-    def resource_factory(nd, results, logger=None):
+    def resource_factory(nd, results, logger=None, config_actions=None):
         resource = fixtures._resource(state=state, config=config, existing=existing, results=results)
         resource.module = module
         resource.nd = nd
-        resource.ctx.nd = nd
         resource.log = logger or resource.log
+        resource.ctx = resources.SwitchServiceContext(
+            nd=nd,
+            results=results,
+            fabric="FAB1",
+            log=resource.log,
+            config_actions=config_actions,
+        )
         resource.bootstrap_cache = resources.BootstrapCache(nd, "FAB1", resource.log)
         resource.fabric_ops = resources.SwitchFabricOps(resource.ctx, SimpleNamespace())
         resource.poap_handler = resources.POAPHandler(resource.ctx, resource.fabric_ops, fixtures.RecordingWait(), resource.bootstrap_cache)
@@ -244,9 +250,10 @@ def test_real_module_boundary_preserves_accepted_changes_when_bootstrap_wait_fai
     assert result["bootstrap_wait_failure"] == failure
     assert "after" not in result and "rollback" not in result
     assert all("importBootstrap" not in row["path"] for row in controller.calls)
+    assert all("configSave" not in row["path"] and "configDeploy" not in row["path"] and "switchActions/deploy" not in row["path"] for row in controller.calls)
     if read_failure == "pagination":
         assert len([row for row in controller.calls if row["verb"] == HttpVerbEnum.GET]) == 2
-    assert captured
+    assert captured and captured[0].ctx.config_actions.deploy is False
 
 
 def test_failed_refresh_discards_previous_complete_bootstrap_snapshot(monkeypatch):
