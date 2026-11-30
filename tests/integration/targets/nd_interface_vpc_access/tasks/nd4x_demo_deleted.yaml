@@ -177,6 +177,30 @@
             | list
             | length == nd4x_vpc_pair_check_mode_queries | length
           - nd4x_deleted_reconcile.nd_query_results | length == 2
+          - >-
+            (
+              nd4x_deleted_reconcile.nd_query_results[0].result.current.interfaces
+              | selectattr('interfaceName', 'equalto', 'vpc101')
+              | map(attribute='configData.networkOS.policy')
+              | select('defined')
+              | map('dict2items')
+              | flatten
+              | map(attribute='key')
+              | difference(['peerSwitchId'])
+              | length
+            ) == 0
+          - >-
+            (
+              nd4x_deleted_reconcile.nd_query_results[1].result.current.interfaces
+              | selectattr('interfaceName', 'equalto', 'vpc101')
+              | map(attribute='configData.networkOS.policy')
+              | select('defined')
+              | map('dict2items')
+              | flatten
+              | map(attribute='key')
+              | difference(['peerSwitchId'])
+              | length
+            ) == 0
 
   always:
     - name: Run cleanup and verify reserved resources
