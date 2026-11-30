@@ -711,12 +711,14 @@ class NdV1Strategy:
         ## Description
 
         Dict entries are rendered as `field: description` when those keys are present, otherwise as `str()`.
-        At most `_MAX_NESTED_ERRORS` entries are shown, followed by a count of the omitted ones.
+        Null and blank string entries are ignored. At most `_MAX_NESTED_ERRORS`
+        remaining entries are shown, followed by a count of the omitted ones.
 
         ## Returns
 
         - The joined detail string, or an empty string when there are no entries
         """
+        errors = [entry for entry in errors if entry is not None and (not isinstance(entry, str) or entry.strip())]
         parts = []
         for entry in errors[:_MAX_NESTED_ERRORS]:
             if isinstance(entry, dict):

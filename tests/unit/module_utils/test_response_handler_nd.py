@@ -3465,7 +3465,7 @@ def test_response_handler_nd_01810():
     instance.response = {
         "RETURN_CODE": 400,
         "MESSAGE": "Bad Request",
-        "DATA": {"code": 400, "message": "Request validation failed", "errors": [f"e{i}" for i in range(25)]},
+        "DATA": {"code": 400, "message": "Request validation failed", "errors": [None, " ", *(f"e{i}" for i in range(25))]},
     }
     instance.verb = HttpVerbEnum.POST
     instance.commit()
@@ -3478,13 +3478,17 @@ def test_response_handler_nd_01820():
     """
     # Summary
 
-    Verify code/message without errors[] (or with null errors) is unchanged.
+    Verify code/message without errors[] or with only null or blank errors is unchanged.
 
     ## Classes and Methods
 
     - ResponseHandler.error_message
     """
-    for data in ({"code": 400, "message": "Bad value"}, {"code": 400, "message": "Bad value", "errors": None}):
+    for data in (
+        {"code": 400, "message": "Bad value"},
+        {"code": 400, "message": "Bad value", "errors": None},
+        {"code": 400, "message": "Bad value", "errors": [None, "", "   "]},
+    ):
         instance = ResponseHandler()
         instance.response = {"RETURN_CODE": 400, "MESSAGE": "Bad Request", "DATA": data}
         instance.verb = HttpVerbEnum.POST
