@@ -8,239 +8,334 @@
         "Switch A: fabricManagementIp=192.168.12.151, switchId=FDO12345ABC.",
         "Switch B: fabricManagementIp=192.168.12.152, switchId=FDO12345ABD."
     ],
-
     "test_loopback_interface_00100a": {
-        "TEST_NOTES": ["create happy path: switches list (1 switch)"],
+        "TEST_NOTES": [
+            "create happy path: switches list (1 switch)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00100b": {
-        "TEST_NOTES": ["create happy path: POST /interfaces (200)"],
+        "TEST_NOTES": [
+            "create happy path: POST /interfaces (200)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "POST",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
         "MESSAGE": "OK",
-        "DATA": {"status": "ok"}
+        "DATA": {
+            "status": "ok"
+        }
     },
-
     "test_loopback_interface_00110a": {
-        "TEST_NOTES": ["create _request failure: switches list (1 switch)"],
+        "TEST_NOTES": [
+            "create _request failure: switches list (1 switch)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00110b": {
-        "TEST_NOTES": ["create _request failure: POST returns 500"],
+        "TEST_NOTES": [
+            "create _request failure: POST returns 500"
+        ],
         "RETURN_CODE": 500,
         "METHOD": "POST",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
         "MESSAGE": "Internal Server Error",
-        "DATA": {"error": "boom"}
+        "DATA": {
+            "error": "boom"
+        }
     },
-
     "test_loopback_interface_00120a": {
-        "TEST_NOTES": ["create unknown switch_ip: switches list has a DIFFERENT IP than the model's switch_ip"],
+        "TEST_NOTES": [
+            "create unknown switch_ip: switches list has a DIFFERENT IP than the model's switch_ip"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "10.0.0.99", "switchId": "FDO99999XYZ"}
+                {
+                    "fabricManagementIp": "10.0.0.99",
+                    "switchId": "FDO99999XYZ"
+                }
             ]
         }
     },
-
     "test_loopback_interface_00200a": {
-        "TEST_NOTES": ["update happy path: switches list"],
+        "TEST_NOTES": [
+            "update happy path: switches list"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00200b": {
-        "TEST_NOTES": ["update happy path: PUT /interfaces/loopback10"],
+        "TEST_NOTES": [
+            "update happy path: PUT /interfaces/loopback10"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "PUT",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback10",
         "MESSAGE": "OK",
-        "DATA": {"status": "ok"}
+        "DATA": {
+            "status": "ok"
+        }
     },
-
     "test_loopback_interface_00210a": {
-        "TEST_NOTES": ["update _request failure: switches list"],
+        "TEST_NOTES": [
+            "update _request failure: switches list"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00210b": {
-        "TEST_NOTES": ["update _request failure: PUT returns 500"],
+        "TEST_NOTES": [
+            "update _request failure: PUT returns 500"
+        ],
         "RETURN_CODE": 500,
         "METHOD": "PUT",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback10",
         "MESSAGE": "Internal Server Error",
-        "DATA": {"error": "boom"}
+        "DATA": {
+            "error": "boom"
+        }
     },
-
     "test_loopback_interface_00300a": {
-        "TEST_NOTES": ["delete: only switches list consumed (no API call by delete itself)"],
+        "TEST_NOTES": [
+            "delete: only switches list consumed (no API call by delete itself)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
-
     "test_loopback_interface_00310a": {
-        "TEST_NOTES": ["delete unknown switch: switches list has a DIFFERENT IP"],
+        "TEST_NOTES": [
+            "delete unknown switch: switches list has a DIFFERENT IP"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "10.0.0.99", "switchId": "FDO99999XYZ"}
+                {
+                    "fabricManagementIp": "10.0.0.99",
+                    "switchId": "FDO99999XYZ"
+                }
             ]
         }
     },
-
     "test_loopback_interface_00400a": {
-        "TEST_NOTES": ["create_bulk: switches list with 2 switches"],
+        "TEST_NOTES": [
+            "create_bulk: switches list with 2 switches"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"},
-                {"fabricManagementIp": "192.168.12.152", "switchId": "FDO12345ABD"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                },
+                {
+                    "fabricManagementIp": "192.168.12.152",
+                    "switchId": "FDO12345ABD"
+                }
             ]
         }
     },
     "test_loopback_interface_00400b": {
-        "TEST_NOTES": ["create_bulk: POST switch A (loopback10+loopback11)"],
+        "TEST_NOTES": [
+            "create_bulk: POST switch A (loopback10+loopback11)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "POST",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
         "MESSAGE": "OK",
-        "DATA": {"status": "ok"}
+        "DATA": {
+            "status": "ok"
+        }
     },
     "test_loopback_interface_00400c": {
-        "TEST_NOTES": ["create_bulk: POST switch B (loopback20)"],
+        "TEST_NOTES": [
+            "create_bulk: POST switch B (loopback20)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "POST",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABD/interfaces",
         "MESSAGE": "OK",
-        "DATA": {"status": "ok"}
+        "DATA": {
+            "status": "ok"
+        }
     },
-
     "test_loopback_interface_00410a": {
-        "TEST_NOTES": ["create_bulk failure: switches list"],
+        "TEST_NOTES": [
+            "create_bulk failure: switches list"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"},
-                {"fabricManagementIp": "192.168.12.152", "switchId": "FDO12345ABD"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                },
+                {
+                    "fabricManagementIp": "192.168.12.152",
+                    "switchId": "FDO12345ABD"
+                }
             ]
         }
     },
     "test_loopback_interface_00410b": {
-        "TEST_NOTES": ["create_bulk failure: POST switch A succeeds"],
+        "TEST_NOTES": [
+            "create_bulk failure: POST switch A succeeds"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "POST",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
         "MESSAGE": "OK",
-        "DATA": {"status": "ok"}
+        "DATA": {
+            "status": "ok"
+        }
     },
     "test_loopback_interface_00410c": {
-        "TEST_NOTES": ["create_bulk failure: POST switch B fails"],
+        "TEST_NOTES": [
+            "create_bulk failure: POST switch B fails"
+        ],
         "RETURN_CODE": 500,
         "METHOD": "POST",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABD/interfaces",
         "MESSAGE": "Internal Server Error",
-        "DATA": {"error": "boom"}
+        "DATA": {
+            "error": "boom"
+        }
     },
-
     "test_loopback_interface_00420a": {
-        "TEST_NOTES": ["create_bulk single: switches list"],
+        "TEST_NOTES": [
+            "create_bulk single: switches list"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00420b": {
-        "TEST_NOTES": ["create_bulk single: POST switch A (loopback10)"],
+        "TEST_NOTES": [
+            "create_bulk single: POST switch A (loopback10)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "POST",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
         "MESSAGE": "OK",
-        "DATA": {"status": "ok"}
+        "DATA": {
+            "status": "ok"
+        }
     },
-
     "test_loopback_interface_00500a": {
-        "TEST_NOTES": ["delete_bulk: only switches list consumed"],
+        "TEST_NOTES": [
+            "delete_bulk: only switches list consumed"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"},
-                {"fabricManagementIp": "192.168.12.152", "switchId": "FDO12345ABD"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                },
+                {
+                    "fabricManagementIp": "192.168.12.152",
+                    "switchId": "FDO12345ABD"
+                }
             ]
         }
     },
-
     "test_loopback_interface_00600a": {
-        "TEST_NOTES": ["query_one happy: switches list"],
+        "TEST_NOTES": [
+            "query_one happy: switches list"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00600b": {
-        "TEST_NOTES": ["query_one happy: GET /interfaces/loopback10"],
+        "TEST_NOTES": [
+            "query_one happy: GET /interfaces/loopback10"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback10",
@@ -260,30 +355,39 @@
             }
         }
     },
-
     "test_loopback_interface_00610a": {
-        "TEST_NOTES": ["query_one failure: switches list"],
+        "TEST_NOTES": [
+            "query_one failure: switches list"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00610b": {
-        "TEST_NOTES": ["query_one failure: GET returns 500"],
+        "TEST_NOTES": [
+            "query_one failure: GET returns 500"
+        ],
         "RETURN_CODE": 500,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback10",
         "MESSAGE": "Internal Server Error",
-        "DATA": {"error": "boom"}
+        "DATA": {
+            "error": "boom"
+        }
     },
-
     "test_loopback_interface_00700a": {
-        "TEST_NOTES": ["query_all happy: fabric summary (local + default)"],
+        "TEST_NOTES": [
+            "query_all happy: fabric summary (local + default)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/summary",
@@ -296,21 +400,29 @@
         }
     },
     "test_loopback_interface_00700b": {
-        "TEST_NOTES": ["query_all happy: switches list (2 switches)"],
+        "TEST_NOTES": [
+            "query_all happy: switches list (2 switches)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"},
-                {"fabricManagementIp": "192.168.12.152", "switchId": "FDO12345ABD"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                },
+                {
+                    "fabricManagementIp": "192.168.12.152",
+                    "switchId": "FDO12345ABD"
+                }
             ]
         }
     },
     "test_loopback_interface_00700c": {
         "TEST_NOTES": [
-            "query_all happy: switch A interfaces — mixed (user loopback10, system underlay Loopback0, ethernet1/1)",
+            "query_all happy: switch A interfaces \u2014 mixed (user loopback10, system underlay Loopback0, ethernet1/1)",
             "Only loopback10 should pass the policyType=loopback filter."
         ],
         "RETURN_CODE": 200,
@@ -322,23 +434,43 @@
                 {
                     "interfaceName": "loopback10",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "loopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
                 },
                 {
                     "interfaceName": "loopback0",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "underlayLoopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "underlayLoopback"
+                            }
+                        }
+                    }
                 },
                 {
                     "interfaceName": "ethernet1/1",
                     "interfaceType": "ethernet",
-                    "configData": {"networkOS": {"policy": {"policyType": "int_access_host"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "int_access_host"
+                            }
+                        }
+                    }
                 }
             ]
         }
     },
     "test_loopback_interface_00700d": {
-        "TEST_NOTES": ["query_all happy: switch B interfaces — single user loopback20"],
+        "TEST_NOTES": [
+            "query_all happy: switch B interfaces \u2014 single user loopback20"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABD/interfaces",
@@ -348,34 +480,52 @@
                 {
                     "interfaceName": "loopback20",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "loopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
                 }
             ]
         }
     },
-
     "test_loopback_interface_00710a": {
-        "TEST_NOTES": ["filter ethernet: fabric summary"],
+        "TEST_NOTES": [
+            "filter ethernet: fabric summary"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/summary",
         "MESSAGE": "OK",
-        "DATA": {"name": "fabric_1", "local": true, "fabricStatus": "default"}
+        "DATA": {
+            "name": "fabric_1",
+            "local": true,
+            "fabricStatus": "default"
+        }
     },
     "test_loopback_interface_00710b": {
-        "TEST_NOTES": ["filter ethernet: switches list (1 switch)"],
+        "TEST_NOTES": [
+            "filter ethernet: switches list (1 switch)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00710c": {
-        "TEST_NOTES": ["filter ethernet: only ethernet interfaces (must all be filtered out)"],
+        "TEST_NOTES": [
+            "filter ethernet: only ethernet interfaces (must all be filtered out)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
@@ -385,39 +535,63 @@
                 {
                     "interfaceName": "ethernet1/1",
                     "interfaceType": "ethernet",
-                    "configData": {"networkOS": {"policy": {"policyType": "int_access_host"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "int_access_host"
+                            }
+                        }
+                    }
                 },
                 {
                     "interfaceName": "ethernet1/2",
                     "interfaceType": "ethernet",
-                    "configData": {"networkOS": {"policy": {"policyType": "int_trunk_host"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "int_trunk_host"
+                            }
+                        }
+                    }
                 }
             ]
         }
     },
-
     "test_loopback_interface_00720a": {
-        "TEST_NOTES": ["filter underlayLoopback: fabric summary"],
+        "TEST_NOTES": [
+            "filter underlayLoopback: fabric summary"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/summary",
         "MESSAGE": "OK",
-        "DATA": {"name": "fabric_1", "local": true, "fabricStatus": "default"}
+        "DATA": {
+            "name": "fabric_1",
+            "local": true,
+            "fabricStatus": "default"
+        }
     },
     "test_loopback_interface_00720b": {
-        "TEST_NOTES": ["filter underlayLoopback: switches list"],
+        "TEST_NOTES": [
+            "filter underlayLoopback: switches list"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00720c": {
-        "TEST_NOTES": ["filter underlayLoopback: loopback type but system policy (must be filtered out)"],
+        "TEST_NOTES": [
+            "filter underlayLoopback: loopback type but system policy (must be filtered out)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
@@ -427,19 +601,32 @@
                 {
                     "interfaceName": "loopback0",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "underlayLoopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "underlayLoopback"
+                            }
+                        }
+                    }
                 },
                 {
                     "interfaceName": "loopback1",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "underlayLoopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "underlayLoopback"
+                            }
+                        }
+                    }
                 }
             ]
         }
     },
-
     "test_loopback_interface_00730a": {
-        "TEST_NOTES": ["validate_prerequisites fails: fabric summary reports fabricStatus=frozen"],
+        "TEST_NOTES": [
+            "validate_prerequisites fails: fabric summary reports fabricStatus=frozen"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/summary",
@@ -450,26 +637,36 @@
             "fabricStatus": "frozen"
         }
     },
-
     "test_loopback_interface_00740a": {
-        "TEST_NOTES": ["empty fabric: summary"],
+        "TEST_NOTES": [
+            "empty fabric: summary"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/summary",
         "MESSAGE": "OK",
-        "DATA": {"name": "fabric_1", "local": true, "fabricStatus": "default"}
+        "DATA": {
+            "name": "fabric_1",
+            "local": true,
+            "fabricStatus": "default"
+        }
     },
     "test_loopback_interface_00740b": {
-        "TEST_NOTES": ["empty fabric: switches list returns no switches"],
+        "TEST_NOTES": [
+            "empty fabric: switches list returns no switches"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
-        "DATA": {"switches": []}
+        "DATA": {
+            "switches": []
+        }
     },
-
     "test_loopback_interface_00750a": {
-        "TEST_NOTES": ["query_all config-scoped: fabric summary (local + default) for validate_prerequisites"],
+        "TEST_NOTES": [
+            "query_all config-scoped: fabric summary (local + default) for validate_prerequisites"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/summary",
@@ -492,8 +689,14 @@
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"},
-                {"fabricManagementIp": "192.168.12.152", "switchId": "FDO12345ABD"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                },
+                {
+                    "fabricManagementIp": "192.168.12.152",
+                    "switchId": "FDO12345ABD"
+                }
             ]
         }
     },
@@ -511,43 +714,62 @@
                 {
                     "interfaceName": "loopback10",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "loopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
                 }
             ]
         }
     },
-
     "test_loopback_interface_00800a": {
-        "TEST_NOTES": ["deploy queue de-dup: switches list"],
+        "TEST_NOTES": [
+            "deploy queue de-dup: switches list"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00800b": {
-        "TEST_NOTES": ["deploy queue de-dup: first POST"],
+        "TEST_NOTES": [
+            "deploy queue de-dup: first POST"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "POST",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
         "MESSAGE": "OK",
-        "DATA": {"status": "ok"}
+        "DATA": {
+            "status": "ok"
+        }
     },
     "test_loopback_interface_00800c": {
-        "TEST_NOTES": ["deploy queue de-dup: second POST (same identifier — should NOT add a second queue entry)"],
+        "TEST_NOTES": [
+            "deploy queue de-dup: second POST (same identifier \u2014 should NOT add a second queue entry)"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "POST",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
         "MESSAGE": "OK",
-        "DATA": {"status": "ok"}
+        "DATA": {
+            "status": "ok"
+        }
     },
-
     "test_loopback_interface_00760a": {
-        "TEST_NOTES": ["query_all multi-type: fabric summary"],
+        "TEST_NOTES": [
+            "query_all multi-type: fabric summary"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/summary",
@@ -560,19 +782,26 @@
         }
     },
     "test_loopback_interface_00760b": {
-        "TEST_NOTES": ["query_all multi-type: one switch"],
+        "TEST_NOTES": [
+            "query_all multi-type: one switch"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00760c": {
-        "TEST_NOTES": ["query_all multi-type: loopback+ipfm+mpls kept; userDefined+underlay excluded"],
+        "TEST_NOTES": [
+            "query_all multi-type: loopback+ipfm+mpls kept; userDefined+underlay excluded"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
@@ -582,34 +811,65 @@
                 {
                     "interfaceName": "loopback10",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "loopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
                 },
                 {
                     "interfaceName": "loopback11",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "ipfmLoopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "ipfmLoopback"
+                            }
+                        }
+                    }
                 },
                 {
                     "interfaceName": "loopback12",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "mplsLoopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "mplsLoopback"
+                            }
+                        }
+                    }
                 },
                 {
                     "interfaceName": "loopback13",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "userDefined"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "userDefined"
+                            }
+                        }
+                    }
                 },
                 {
                     "interfaceName": "loopback0",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"policy": {"policyType": "underlayLoopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "underlayLoopback"
+                            }
+                        }
+                    }
                 }
             ]
         }
     },
-
     "test_loopback_interface_00770a": {
-        "TEST_NOTES": ["query_all NX+XE union: fabric summary"],
+        "TEST_NOTES": [
+            "query_all NX+XE union: fabric summary"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/summary",
@@ -622,14 +882,19 @@
         }
     },
     "test_loopback_interface_00770b": {
-        "TEST_NOTES": ["query_all NX+XE union: one switch"],
+        "TEST_NOTES": [
+            "query_all NX+XE union: one switch"
+        ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
         "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.150", "switchId": "FDO12345ABF"}
+                {
+                    "fabricManagementIp": "192.168.12.150",
+                    "switchId": "FDO12345ABF"
+                }
             ]
         }
     },
@@ -647,7 +912,14 @@
                 {
                     "interfaceName": "loopback10",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "loopback"}}}
+                    "configData": {
+                        "networkOS": {
+                            "networkOSType": "nx-os",
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
                 },
                 {
                     "interfaceName": "loopback11",
@@ -682,12 +954,18 @@
                 {
                     "interfaceName": "loopback13",
                     "interfaceType": "loopback",
-                    "configData": {"networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "userDefined"}}}
+                    "configData": {
+                        "networkOS": {
+                            "networkOSType": "nx-os",
+                            "policy": {
+                                "policyType": "userDefined"
+                            }
+                        }
+                    }
                 }
             ]
         }
     },
-
     "test_loopback_interface_00130a": {
         "TEST_NOTES": [
             "create single-item 207 rejection: switches list (1 switch)",
@@ -699,7 +977,10 @@
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
@@ -713,15 +994,18 @@
         "MESSAGE": "Multi-Status",
         "DATA": {
             "results": [
-                {"name": "loopback10", "status": "failed", "message": "invalid policyType 'loopback[loopback]' for interface loopback10"}
+                {
+                    "name": "loopback10",
+                    "status": "failed",
+                    "message": "invalid policyType 'loopback[loopback]' for interface loopback10"
+                }
             ]
         }
     },
-
     "test_loopback_interface_00430a": {
         "TEST_NOTES": [
             "create_bulk mixed policy type on same switch: switches list (1 switch)",
-            "loopback10 (policyType loopback) and loopback30 (policyType mplsLoopback) target the same switch but different policy types, so create_bulk must group by (switch, policyType) and issue two POSTs (bulk-interface-create-rejects-mixed-policy-types)."
+            "loopback10 (policyType loopback) and loopback30 (policyType ipfmLoopback) target the same switch but different policy types, so create_bulk must group by (switch, policyType) and issue two POSTs (bulk-interface-create-rejects-mixed-policy-types)."
         ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
@@ -729,7 +1013,10 @@
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
@@ -743,13 +1030,16 @@
         "MESSAGE": "OK",
         "DATA": {
             "results": [
-                {"name": "loopback10", "status": "success"}
+                {
+                    "name": "loopback10",
+                    "status": "success"
+                }
             ]
         }
     },
     "test_loopback_interface_00430c": {
         "TEST_NOTES": [
-            "create_bulk mixed policy type on same switch: POST for the 'mplsLoopback' policyType group (loopback30), success results item"
+            "create_bulk mixed policy type on same switch: POST for the 'ipfmLoopback' policyType group (loopback30), success results item"
         ],
         "RETURN_CODE": 200,
         "METHOD": "POST",
@@ -757,11 +1047,13 @@
         "MESSAGE": "OK",
         "DATA": {
             "results": [
-                {"name": "loopback30", "status": "success"}
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                }
             ]
         }
     },
-
     "test_loopback_interface_00440a": {
         "TEST_NOTES": [
             "create_bulk real 207 mixed-policy-type rejection: switches list (1 switch)"
@@ -772,7 +1064,10 @@
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
@@ -797,7 +1092,7 @@
     "test_loopback_interface_00450a": {
         "TEST_NOTES": [
             "two-run convergence run 1: switches list (1 switch)",
-            "First-group-success / later-group-failure scenario (PR #403 review): loopback10 (policyType loopback) group succeeds, loopback30 (policyType mplsLoopback) group fails."
+            "First-group-success / later-group-failure scenario (PR #403 review): loopback10 (policyType loopback) group succeeds, loopback30 (policyType ipfmLoopback) group fails."
         ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
@@ -805,7 +1100,10 @@
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
@@ -819,13 +1117,16 @@
         "MESSAGE": "OK",
         "DATA": {
             "results": [
-                {"name": "loopback10", "status": "success"}
+                {
+                    "name": "loopback10",
+                    "status": "success"
+                }
             ]
         }
     },
     "test_loopback_interface_00450c": {
         "TEST_NOTES": [
-            "two-run convergence run 1: POST for the 'mplsLoopback' policyType group (loopback30) returns 500"
+            "two-run convergence run 1: POST for the 'ipfmLoopback' policyType group (loopback30) returns 500"
         ],
         "RETURN_CODE": 500,
         "METHOD": "POST",
@@ -857,13 +1158,16 @@
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
     "test_loopback_interface_00450f": {
         "TEST_NOTES": [
-            "two-run convergence run 2 (retry): POST for the 'mplsLoopback' policyType group (loopback30) succeeds"
+            "two-run convergence run 2 (retry): POST for the 'ipfmLoopback' policyType group (loopback30) succeeds"
         ],
         "RETURN_CODE": 200,
         "METHOD": "POST",
@@ -871,7 +1175,10 @@
         "MESSAGE": "OK",
         "DATA": {
             "results": [
-                {"name": "loopback30", "status": "success"}
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                }
             ]
         }
     },
@@ -897,7 +1204,10 @@
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
         }
     },
@@ -911,13 +1221,16 @@
         "MESSAGE": "OK",
         "DATA": {
             "results": [
-                {"name": "loopback10", "status": "success"}
+                {
+                    "name": "loopback10",
+                    "status": "success"
+                }
             ]
         }
     },
     "test_loopback_interface_00460c": {
         "TEST_NOTES": [
-            "mixed-result 207 failing group: POST for the 'mplsLoopback' group returns 207 mixing a success item and a failed item.",
+            "mixed-result 207 failing group: POST for the 'ipfmLoopback' group returns 207 mixing a success item and a failed item.",
             "The exact-success item (loopback30) is queued for deploy by _post_bulk_create_group; every other status stays unqueued (vault: multi-status-207-status-field-inconsistent)."
         ],
         "RETURN_CODE": 207,
@@ -926,8 +1239,15 @@
         "MESSAGE": "Multi-Status",
         "DATA": {
             "results": [
-                {"name": "loopback30", "status": "success"},
-                {"name": "loopback31", "status": "failed", "message": "Invalid interface loopback31"}
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                },
+                {
+                    "name": "loopback31",
+                    "status": "failed",
+                    "message": "Invalid interface loopback31"
+                }
             ]
         }
     },
@@ -953,8 +1273,1740 @@
         "MESSAGE": "OK",
         "DATA": {
             "switches": [
-                {"fabricManagementIp": "192.168.12.151", "switchId": "FDO12345ABC"}
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
             ]
+        }
+    },
+    "test_loopback_interface_01600a": {
+        "TEST_NOTES": [
+            "csr preflight on 4.3.1: switches list (1 IOS-XE switch) for switch resolution"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC",
+                    "platformType": "ios-xe"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01630a": {
+        "TEST_NOTES": [
+            "csr preflight on 4.3.1, existing csrLoopback re-stated: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC",
+                    "platformType": "ios-xe"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01650a": {
+        "TEST_NOTES": [
+            "csr preflight on 4.3.1, iosXeLoopback -> csrLoopback transition: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC",
+                    "platformType": "ios-xe"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01660a": {
+        "TEST_NOTES": [
+            "preflight wiring on 4.3.1: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC",
+                    "platformType": "ios-xe"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01670a": {
+        "TEST_NOTES": [
+            "preflight_safety wiring on 4.3.1: switches list (1 IOS-XE switch) for switch resolution"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC",
+                    "platformType": "ios-xe"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01000a": {
+        "TEST_NOTES": [
+            "mpls happy path: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01000b": {
+        "TEST_NOTES": [
+            "mpls happy path: placeholder POST, both accepted"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                },
+                {
+                    "name": "loopback31",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01000c": {
+        "TEST_NOTES": [
+            "mpls happy path: PUT loopback30 to mplsLoopback"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback30",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
+        }
+    },
+    "test_loopback_interface_01000d": {
+        "TEST_NOTES": [
+            "mpls happy path: PUT loopback31 to mplsLoopback"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback31",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
+        }
+    },
+    "test_loopback_interface_01020a": {
+        "TEST_NOTES": [
+            "mpls PUT fails on the second of three: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01020b": {
+        "TEST_NOTES": [
+            "placeholder POST, all three accepted"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                },
+                {
+                    "name": "loopback31",
+                    "status": "success"
+                },
+                {
+                    "name": "loopback32",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01020c": {
+        "TEST_NOTES": [
+            "PUT loopback30 succeeds"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback30",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
+        }
+    },
+    "test_loopback_interface_01020d": {
+        "TEST_NOTES": [
+            "PUT loopback31 fails with 500"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback31",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "error": "boom"
+        }
+    },
+    "test_loopback_interface_01020e": {
+        "TEST_NOTES": [
+            "rollback removes loopback31 and loopback32"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/remove",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "interfaceName": "loopback31",
+                    "switchId": "FDO12345ABC",
+                    "status": "success"
+                },
+                {
+                    "interfaceName": "loopback32",
+                    "switchId": "FDO12345ABC",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01030a": {
+        "TEST_NOTES": [
+            "mpls rollback fails: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01030b": {
+        "TEST_NOTES": [
+            "placeholder POST accepted"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01030c": {
+        "TEST_NOTES": [
+            "PUT loopback30 fails with 500"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback30",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "error": "boom"
+        }
+    },
+    "test_loopback_interface_01030d": {
+        "TEST_NOTES": [
+            "rollback remove returns 500"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/remove",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "error": "boom"
+        }
+    },
+    "test_loopback_interface_01040a": {
+        "TEST_NOTES": [
+            "mpls rollback mixed 207: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01040b": {
+        "TEST_NOTES": [
+            "placeholder POST, both accepted"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                },
+                {
+                    "name": "loopback31",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01040c": {
+        "TEST_NOTES": [
+            "PUT loopback30 fails with 500"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback30",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "error": "boom"
+        }
+    },
+    "test_loopback_interface_01040d": {
+        "TEST_NOTES": [
+            "rollback: loopback30 removed, loopback31 not"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/remove",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "interfaceName": "loopback30",
+                    "switchId": "FDO12345ABC",
+                    "status": "success"
+                },
+                {
+                    "interfaceName": "loopback31",
+                    "switchId": "FDO12345ABC",
+                    "status": "failed"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01050a": {
+        "TEST_NOTES": [
+            "all-success remove 207, left in response_current when the next remove's sender raises (issue #554)"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/remove",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "interfaceName": "loopback30",
+                    "switchId": "FDO12345ABC",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01060a": {
+        "TEST_NOTES": [
+            "mpls placeholder POST mixed 207: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01060b": {
+        "TEST_NOTES": [
+            "placeholder POST: loopback30 accepted, loopback31 rejected"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                },
+                {
+                    "name": "loopback31",
+                    "status": "failed"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01060c": {
+        "TEST_NOTES": [
+            "rollback removes the accepted placeholder loopback30"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/remove",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "interfaceName": "loopback30",
+                    "switchId": "FDO12345ABC",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01070a": {
+        "TEST_NOTES": [
+            "mpls placeholder POST rejected outright: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01070b": {
+        "TEST_NOTES": [
+            "placeholder POST: both rejected, nothing created, so no remove may follow"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "failed"
+                },
+                {
+                    "name": "loopback31",
+                    "status": "failed"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01080a": {
+        "TEST_NOTES": [
+            "inventory cached before the create: loopback10 only"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01080b": {
+        "TEST_NOTES": [
+            "mpls placeholder POST flat 500: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01080c": {
+        "TEST_NOTES": [
+            "placeholder POST returns a flat 500 (ND 4.2.1 partial commit)"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "error": "boom"
+        }
+    },
+    "test_loopback_interface_01080d": {
+        "TEST_NOTES": [
+            "inventory re-read after the 500: loopback30 was created anyway, loopback31 was not"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                },
+                {
+                    "interfaceName": "loopback30",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback",
+                                "adminState": false,
+                                "vrfInterface": "management"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01080e": {
+        "TEST_NOTES": [
+            "rollback removes loopback30, the placeholder the 500 still created"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/remove",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "interfaceName": "loopback30",
+                    "switchId": "FDO12345ABC",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01090a": {
+        "TEST_NOTES": [
+            "mixed task: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01090b": {
+        "TEST_NOTES": [
+            "plain loopback group POST (loopback10, loopback11), sent first"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback10",
+                    "status": "success"
+                },
+                {
+                    "name": "loopback11",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01090c": {
+        "TEST_NOTES": [
+            "mplsLoopback placeholder POST (loopback30)"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01090d": {
+        "TEST_NOTES": [
+            "PUT loopback30 to mplsLoopback"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback30",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
+        }
+    },
+    "test_loopback_interface_01100a": {
+        "TEST_NOTES": [
+            "single create of an mplsLoopback: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01100b": {
+        "TEST_NOTES": [
+            "placeholder POST accepted"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01100c": {
+        "TEST_NOTES": [
+            "PUT loopback30 to mplsLoopback"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback30",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
+        }
+    },
+    "test_loopback_interface_01110a": {
+        "TEST_NOTES": [
+            "two switches, failure on the second: switches list (2 switches)"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                },
+                {
+                    "fabricManagementIp": "192.168.12.152",
+                    "switchId": "FDO12345ABD"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01110b": {
+        "TEST_NOTES": [
+            "switch A placeholder POST accepted"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01110c": {
+        "TEST_NOTES": [
+            "switch A PUT loopback30 succeeds"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback30",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
+        }
+    },
+    "test_loopback_interface_01110d": {
+        "TEST_NOTES": [
+            "switch B placeholder POST accepted"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABD/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01110e": {
+        "TEST_NOTES": [
+            "switch B PUT loopback30 fails with 500"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABD/interfaces/loopback30",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "error": "boom"
+        }
+    },
+    "test_loopback_interface_01110f": {
+        "TEST_NOTES": [
+            "rollback removes loopback30 on switch B only"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/remove",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "interfaceName": "loopback30",
+                    "switchId": "FDO12345ABD",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01120a": {
+        "TEST_NOTES": [
+            "finalizer after a failed conversion: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01120b": {
+        "TEST_NOTES": [
+            "placeholder POST, both accepted"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                },
+                {
+                    "name": "loopback31",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01120c": {
+        "TEST_NOTES": [
+            "PUT loopback30 succeeds"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback30",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
+        }
+    },
+    "test_loopback_interface_01120d": {
+        "TEST_NOTES": [
+            "PUT loopback31 fails with 500"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback31",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "error": "boom"
+        }
+    },
+    "test_loopback_interface_01120e": {
+        "TEST_NOTES": [
+            "rollback removes loopback31"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/remove",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "interfaceName": "loopback31",
+                    "switchId": "FDO12345ABC",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01120f": {
+        "TEST_NOTES": [
+            "failure-path finalizer deploys only the converted loopback30"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/deploy",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
+        }
+    },
+    "test_loopback_interface_00900a": {
+        "TEST_NOTES": [
+            "handoff preflight, interface absent, handoff off: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00900b": {
+        "TEST_NOTES": [
+            "switch inventory without loopback30"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00900c": {
+        "TEST_NOTES": [
+            "fabric details: mplsHandoff false"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "OK",
+        "DATA": {
+            "name": "fabric_1",
+            "category": "fabric",
+            "management": {
+                "type": "vxlanIbgp",
+                "mplsHandoff": false
+            }
+        }
+    },
+    "test_loopback_interface_00910a": {
+        "TEST_NOTES": [
+            "handoff preflight, handoff on: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00910b": {
+        "TEST_NOTES": [
+            "switch inventory without loopback30"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00910c": {
+        "TEST_NOTES": [
+            "fabric details: mplsHandoff true"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "OK",
+        "DATA": {
+            "name": "fabric_1",
+            "category": "fabric",
+            "management": {
+                "type": "vxlanIbgp",
+                "mplsHandoff": true
+            }
+        }
+    },
+    "test_loopback_interface_00920a": {
+        "TEST_NOTES": [
+            "handoff preflight, setting absent: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00920b": {
+        "TEST_NOTES": [
+            "switch inventory without loopback30"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00920c": {
+        "TEST_NOTES": [
+            "fabric details: management has no mplsHandoff key"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "OK",
+        "DATA": {
+            "name": "fabric_1",
+            "category": "fabric",
+            "management": {
+                "type": "vxlanEbgp"
+            }
+        }
+    },
+    "test_loopback_interface_00930a": {
+        "TEST_NOTES": [
+            "handoff preflight, interface already mplsLoopback: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00930b": {
+        "TEST_NOTES": [
+            "switch inventory where loopback30 is already mplsLoopback; no fabric details GET may follow"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback30",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "mplsLoopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00940a": {
+        "TEST_NOTES": [
+            "handoff preflight, loopback to mplsLoopback transition: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00940b": {
+        "TEST_NOTES": [
+            "switch inventory where loopback30 is a plain loopback"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback30",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00940c": {
+        "TEST_NOTES": [
+            "fabric details: mplsHandoff false"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "OK",
+        "DATA": {
+            "name": "fabric_1",
+            "category": "fabric",
+            "management": {
+                "type": "vxlanIbgp",
+                "mplsHandoff": false
+            }
+        }
+    },
+    "test_loopback_interface_00960a": {
+        "TEST_NOTES": [
+            "preflight wiring: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00960b": {
+        "TEST_NOTES": [
+            "switch inventory without loopback30"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00960c": {
+        "TEST_NOTES": [
+            "fabric details: mplsHandoff false"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "OK",
+        "DATA": {
+            "name": "fabric_1",
+            "category": "fabric",
+            "management": {
+                "type": "vxlanIbgp",
+                "mplsHandoff": false
+            }
+        }
+    },
+    "test_loopback_interface_00961a": {
+        "TEST_NOTES": ["preflight_safety handoff test (new mplsLoopback, merged, check mode): switches list"],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00961b": {
+        "TEST_NOTES": ["preflight_safety handoff test: switch inventory without loopback30"],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00961c": {
+        "TEST_NOTES": ["preflight_safety handoff test: fabric details with management.mplsHandoff false"],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "OK",
+        "DATA": {
+            "name": "fabric_1",
+            "category": "fabric",
+            "management": {
+                "type": "vxlanIbgp",
+                "mplsHandoff": false
+            }
+        }
+    },
+    "test_loopback_interface_00962a": {
+        "TEST_NOTES": ["preflight_safety handoff test (replaced conversion, check mode): switches list"],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00962b": {
+        "TEST_NOTES": ["preflight_safety handoff test: switch inventory with loopback30 as a plain loopback"],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback30",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00962c": {
+        "TEST_NOTES": ["preflight_safety handoff test: fabric details with management.mplsHandoff false"],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "OK",
+        "DATA": {
+            "name": "fabric_1",
+            "category": "fabric",
+            "management": {
+                "type": "vxlanIbgp",
+                "mplsHandoff": false
+            }
+        }
+    },
+    "test_loopback_interface_00963a": {
+        "TEST_NOTES": ["preflight_safety no-op test (existing mplsLoopback, merged, check mode): switches list"],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00963b": {
+        "TEST_NOTES": ["preflight_safety no-op test: switch inventory with loopback30 already mplsLoopback; no fabric details request follows"],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback30",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "mplsLoopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00970a": {
+        "TEST_NOTES": [
+            "handoff preflight, fabric details GET fails: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00970b": {
+        "TEST_NOTES": [
+            "switch inventory without loopback30"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00970c": {
+        "TEST_NOTES": [
+            "fabric details GET returns 500"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "code": 500,
+            "message": "boom"
+        }
+    },
+    "test_loopback_interface_01085a": {
+        "TEST_NOTES": [
+            "inventory cached before the create: loopback10 only"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01085b": {
+        "TEST_NOTES": [
+            "foreign-name rollback: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01085c": {
+        "TEST_NOTES": [
+            "placeholder POST returns a flat 500"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "error": "boom"
+        }
+    },
+    "test_loopback_interface_01085d": {
+        "TEST_NOTES": [
+            "inventory re-read after the 500: loopback30 exists but is another actor's interface (adminState true, has an ip), so it is not removed"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                },
+                {
+                    "interfaceName": "loopback30",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback",
+                                "adminState": true,
+                                "ip": "10.9.9.9"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00945a": {
+        "TEST_NOTES": [
+            "merged skips the handoff check for an existing plain loopback: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00945b": {
+        "TEST_NOTES": [
+            "switch inventory with loopback30 as a plain loopback"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                },
+                {
+                    "interfaceName": "loopback30",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00921a": {
+        "TEST_NOTES": [
+            "fabric details 404: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00921b": {
+        "TEST_NOTES": [
+            "switch inventory without loopback30"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00921c": {
+        "TEST_NOTES": [
+            "fabric details GET returns 404 (fabric_details is None)"
+        ],
+        "RETURN_CODE": 404,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "Not Found",
+        "DATA": {}
+    },
+    "test_loopback_interface_00922a": {
+        "TEST_NOTES": [
+            "fabric details management not a dict: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00922b": {
+        "TEST_NOTES": [
+            "switch inventory without loopback30"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "loopback10",
+                    "interfaceType": "loopback",
+                    "configData": {
+                        "networkOS": {
+                            "policy": {
+                                "policyType": "loopback"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_00922c": {
+        "TEST_NOTES": [
+            "fabric details: management is a string, not a dict"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1",
+        "MESSAGE": "OK",
+        "DATA": {
+            "name": "fabric_1",
+            "category": "fabric",
+            "management": "unexpected"
+        }
+    },
+    "test_loopback_interface_01130a": {
+        "TEST_NOTES": [
+            "request-body test: mpls happy path: switches list"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.12.151",
+                    "switchId": "FDO12345ABC"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01130b": {
+        "TEST_NOTES": [
+            "request-body test: mpls happy path: placeholder POST, both accepted"
+        ],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "loopback30",
+                    "status": "success"
+                },
+                {
+                    "name": "loopback31",
+                    "status": "success"
+                }
+            ]
+        }
+    },
+    "test_loopback_interface_01130c": {
+        "TEST_NOTES": [
+            "request-body test: mpls happy path: PUT loopback30 to mplsLoopback"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback30",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
+        }
+    },
+    "test_loopback_interface_01130d": {
+        "TEST_NOTES": [
+            "request-body test: mpls happy path: PUT loopback31 to mplsLoopback"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO12345ABC/interfaces/loopback31",
+        "MESSAGE": "OK",
+        "DATA": {
+            "status": "ok"
         }
     }
 }

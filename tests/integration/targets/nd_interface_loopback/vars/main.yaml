@@ -8,28 +8,7 @@ test_fabric_name: "{{ nd_test_fabric_name | default('test_fabric') }}"
 test_switch_ip: "{{ nd_test_switch_ip | default('192.168.1.1') }}"
 
 # Loopback interface configs used across tests.
-# Loopback IDs 100-103 and 204 are reserved for the ND4x harness. Loopback
-# IDs 200-209 (and 299 as the never-exists probe) are reserved for the legacy
-# integration tests.
-nd4x_loopback_destructive_tests_enabled: >-
-  {{
-    nd_loopback_destructive_tests_enabled
-    | default(false)
-    | bool
-  }}
-
-nd4x_loopback_reserved_interfaces:
-  - loopback100
-  - loopback101
-  - loopback102
-  - loopback103
-  - loopback204
-
-nd4x_loopback_overridden_allowed_interfaces:
-  - loopback100
-  - loopback101
-  - loopback102
-
+# Loopback IDs 200-209 (and 299 as the never-exists probe) are reserved for these integration tests.
 loopback_200:
   switch_ip: "{{ test_switch_ip }}"
   interface_name: loopback200
@@ -42,7 +21,7 @@ loopback_200:
         ip: "10.100.200.1"
         description: "Ansible integration test loopback200"
         vrf: default
-        route_map_tag: "12345"
+        route_map_tag: 12345
 
 loopback_201:
   switch_ip: "{{ test_switch_ip }}"
@@ -81,6 +60,7 @@ loopback_200_updated:
         ip: "10.100.200.2"
         description: "Updated loopback200 description"
         vrf: default
+        # Keep the legacy numeric-string input in the update path; ND must still receive an integer.
         route_map_tag: "54321"
 
 loopback_201_updated:
@@ -134,6 +114,57 @@ xe_loopback_206:
         admin_state: true
         ip: "10.100.206.1"
 
+# mplsLoopback configs (issue #595). Loopback IDs 207 and 208 are reserved for tasks/mpls.yaml.
+loopback_207_mpls:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_name: loopback207
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: mplsLoopback
+        admin_state: true
+        ip: "10.101.0.207"
+        description: "Ansible integration test mpls loopback207"
+        dci_routing_protocol: isis
+        dci_routing_tag: MPLS_UNDERLAY
+
+# Omits admin_state and the dci_* options on purpose: the create must apply the documented defaults.
+loopback_208_mpls:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_name: loopback208
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: mplsLoopback
+        ip: "10.101.0.208"
+        description: "Ansible integration test mpls loopback208"
+
+loopback_207_mpls_replaced:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_name: loopback207
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: mplsLoopback
+        admin_state: true
+        ip: "10.101.0.207"
+        description: "Ansible integration test mpls loopback207 replaced"
+        dci_routing_protocol: isis
+        dci_routing_tag: MPLS_UNDERLAY
+
+loopback_207_mpls_empty_tag:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_name: loopback207
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: mplsLoopback
+        ip: "10.101.0.207"
+        dci_routing_tag: ""
 # ND4x harness loopback configs.
 loopback_100:
   switch_ip: "{{ test_switch_ip }}"

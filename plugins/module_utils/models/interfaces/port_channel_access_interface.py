@@ -60,14 +60,17 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.etherne
     default_policy_type,
     normalize_member_interface_names,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.netflow import (
+    NetflowAtomicMergeMixin,
+    netflow_validation_suspended,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.policy_base import InterfacePolicyStrictBase
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.port_channel_common import PortChannelInterfaceBaseModel
-from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.storm_control import StormControlMutexMixin
 from ansible_collections.cisco.nd.plugins.module_utils.models.nested import NDNestedModel
-from ansible_collections.cisco.nd.plugins.module_utils.models.types import AsciiDescription
+from ansible_collections.cisco.nd.plugins.module_utils.models.types import AsciiDescription, VlanId
 
 
-class PortChannelAccessPolicyModel(StormControlMutexMixin):
+class PortChannelAccessPolicyModel(NetflowAtomicMergeMixin):
     """
     # Summary
 
@@ -114,7 +117,7 @@ class PortChannelAccessPolicyModel(StormControlMutexMixin):
     }
 
     admin_state: bool | None = Field(default=None, alias="adminState", description="Enable or disable the interface")
-    access_vlan: int | None = Field(default=None, alias="accessVlan", ge=1, le=4094, description="VLAN for this access port-channel")
+    access_vlan: VlanId | None = Field(default=None, alias="accessVlan", description="VLAN for this access port-channel")
     bandwidth: int | None = Field(default=None, alias="bandwidth", ge=1, le=100000000, description="Interface bandwidth in kilobits per second")
     bpdu_filter: BpduFilterEnum | None = Field(default=None, alias="bpduFilter", description="Configure spanning-tree BPDU filter")
     bpdu_guard: BpduGuardEnum | None = Field(default=None, alias="bpduGuard", description="Enable spanning-tree BPDU guard")
@@ -231,6 +234,8 @@ class PortChannelAccessPolicyModel(StormControlMutexMixin):
 
         - If `netflow` is true and `netflow_monitor` is missing or empty.
         """
+        if netflow_validation_suspended():
+            return self
         if self.netflow is True and not self.netflow_monitor:
             raise ValueError("netflow_monitor must be provided when netflow is true.")
         return self
@@ -296,7 +301,7 @@ class XePortChannelAccessPolicyModel(InterfacePolicyStrictBase):
         """
         return default_policy_type(data, XeAccessPoHostPolicyTypeEnum.IOS_XE_ACCESS_PO_HOST.value)
 
-    access_vlan: int | None = Field(default=None, alias="accessVlan", ge=1, le=4094, description="VLAN for this access port-channel")
+    access_vlan: VlanId | None = Field(default=None, alias="accessVlan", description="VLAN for this access port-channel")
     bpdu_guard: BpduGuardEnum | None = Field(default=None, alias="bpduGuard", description="Enable spanning-tree BPDU guard")
     description: AsciiDescription = Field(default=None, alias="description", min_length=1, max_length=200, description="Interface description")
     extra_config: str | None = Field(default=None, alias="extraConfig", description="Additional CLI for the interface")

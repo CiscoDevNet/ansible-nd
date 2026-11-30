@@ -50,17 +50,19 @@ options:
             deploy:
                 description:
                 - Deploy configuration after save.
+                - Deployment is opt-in. Set O(config_actions.deploy=true) explicitly to push changes to switches.
                 type: bool
-                default: true
+                default: false
             type:
                 description:
                 - Deploy scope for configuration actions.
-                - C(switch) deploys only the switches left out-of-sync by the vPC pair changes using the per-switch deploy action.
+                - C(switch) deploys only the out-of-sync peer switches of the vPC pair(s) changed by this task, using the per-switch deploy action.
+                - Peers of vPC pairs removed by this task (via O(state=overridden) omissions, an empty O(config), or O(state=deleted))
+                  are also deployed so the removal takes effect.
                 - C(global) deploys the entire fabric.
-                - Configuration is saved at the fabric level before deploying for both scopes.
+                - Configuration is saved at the fabric level before deploying for all scopes.
                 type: str
                 choices: [switch, global]
-                default: switch
     force:
         description:
         - Force deletion without pre-deletion validation checks.
@@ -135,6 +137,15 @@ notes:
     - Check mode is fully supported via both framework and RestSend
     - No separate dry_run parameter is supported; use native Ansible check_mode
     - "Validation error: C(config_actions.save=false) with C(config_actions.deploy=true) is not allowed"
+    - With a nonempty O(config), C(merged) and C(replaced) read pair configuration only for the requested pairs.
+      The complete intended-pair list is still checked for conflicting peer assignments.
+    - C(overridden) reads all intended pairs, including pairs omitted from O(config) that may need removal.
+      An empty O(config) retains the existing full-scope behavior for save and deploy operations.
+    - A required pair read fails if its peer-link mode cannot be determined. For a nonempty C(merged) request,
+      an unavailable detail endpoint also requires explicit custom-detail data, or explicit absence, in the list response
+      so existing custom settings are not silently lost. Errors identify the fabric and affected peers.
+    - O(verify.enabled) controls the post-write refresh. The refresh uses the same pair scope as the initial query.
+      Configuration save and deployment retain their O(config_actions) scope.
 """
 
 EXAMPLES = """
@@ -175,6 +186,19 @@ EXAMPLES = """
 
 # Create and deploy
 - name: Create vPC pair and deploy
+  cisco.nd.nd_manage_vpc_pair:
+    fabric_name: myFabric
+    state: merged
+    config_actions:
+      save: true
+      deploy: true
+      type: switch
+    config:
+      - peer1_switch_id: "FDO23040Q85"
+        peer2_switch_id: "FDO23040Q86"
+
+# Deploy only the changed vPC pair's peer switches (switch scope)
+- name: Reconcile a vPC pair and deploy only its peer switches
   cisco.nd.nd_manage_vpc_pair:
     fabric_name: myFabric
     state: merged
@@ -255,6 +279,8 @@ before:
     description:
     - vPC pair state before changes.
     - May contain controller read-only properties because it is queried from controller state.
+    - With nonempty C(merged) or C(replaced) configuration, includes only requested pairs that already exist.
+      C(overridden) includes the full intended-pair set.
     type: list
     returned: always
     sample: [{"switchId": "FDO123", "peerSwitchId": "FDO456", "useVirtualPeerLink": false}]
@@ -263,11 +289,14 @@ after:
     - vPC pair state after changes.
     - By default this is refreshed from controller after write operations and may include read-only properties.
     - Refresh verification runs when verify.enabled=true (default).
+    - Uses the same pair scope as C(before), including newly created requested pairs when present.
     type: list
     returned: always
     sample: [{"switchId": "FDO123", "peerSwitchId": "FDO456", "useVirtualPeerLink": true}]
 gathered:
-    description: Current vPC pairs (gathered state only)
+    description:
+    - Current vPC pairs (gathered state only).
+    - Includes all intended pairs unless O(config) selects specific pairs.
     type: dict
     returned: when state is gathered
     contains:
