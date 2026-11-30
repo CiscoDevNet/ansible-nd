@@ -1392,6 +1392,21 @@ def test_resource_initialization_propagates_normalized_actions_to_finalize():
     assert [entry["action"] for entry in results.metadata] == ["config_save", "deploy_config"]
 
 
+def test_resource_finalize_with_deploy_disabled_stages_via_save_only():
+    """Normalized deploy false stages accepted switch changes without a deploy request."""
+    nd = FakeND(data=[])
+    nd.module.params = {"fabric": "FAB1", "state": "merged", "config": []}
+    actions = ConfigActions(save=True, deploy=False, type="switch", provided=True)
+    results = Results()
+    resource = NDSwitchResourceModule(nd, results, logger=ListLogger(), config_actions=actions)
+
+    nd.calls.clear()
+    resource.fabric_ops.finalize(["SERIAL1"])
+
+    assert [(call["path"], call["data"]) for call in nd.calls] == [("/api/v1/manage/fabrics/FAB1/actions/configSave", None)]
+    assert [entry["action"] for entry in results.metadata] == ["config_save"]
+
+
 def test_switch_context_uses_switch_scope_when_action_type_is_unset():
     """The legacy context exposes the switch default when normalized type is absent."""
     actions = ConfigActions(save=False, deploy=False, type=None, provided=True)
