@@ -6,6 +6,17 @@
   delegate_to: localhost
 
 - name: Access Network Configuration Data and Save to Local Variable
+  vars:
+    prepared_network_config: "{{ lookup('file', '{{ role_path }}/files/nd_network_{{ file }}_conf.yaml') | from_yaml }}"
   ansible.builtin.set_fact:
-    "{{ 'nd_network_' + file + '_conf' }}": "{{ lookup('file', '{{ role_path }}/files/nd_network_{{ file }}_conf.yaml') | from_yaml }}"
+    "{{ 'nd_network_' + file + '_conf' }}": "{{ prepared_network_config }}"
+    "{{ 'nd_network_' + file + '_gathered_conf' }}": >-
+      {{
+        prepared_network_config
+        | map('dict2items')
+        | map('rejectattr', 'key', 'equalto', 'deploy')
+        | map('list')
+        | map('items2dict')
+        | list
+      }}
   delegate_to: localhost

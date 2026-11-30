@@ -10,7 +10,11 @@ Unit tests for config_actions.parser.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from ansible.parsing.dataloader import DataLoader
+from ansible.template import Templar
 
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.parser import parse_config_actions
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.policies import FABRIC_CONFIG_ACTIONS, RESOURCE_CONFIG_ACTIONS, SWITCH_CONFIG_ACTIONS
@@ -211,3 +215,55 @@ def test_config_actions_parser_00090() -> None:
     }
     with pytest.raises(ValueError, match=r"config\[\]\.deploy is not allowed for state='gathered'"):
         parse_config_actions(params=params, raw_args=raw_args, policy=RESOURCE_CONFIG_ACTIONS, state="gathered")
+
+
+def test_config_actions_parser_00091() -> None:
+    """
+    # Summary
+
+    Verify the integration harness produces a gathered-safe Network config.
+
+    ## Test
+
+    - Load the actual standalone merged Network integration input.
+    - Render the gathered config through the expression used by
+      `conf_prep_tasks.yaml`.
+    - Pass the rendered input through gathered-state entry validation.
+
+    ## Raises
+
+    None
+    """
+    repository_root = Path(__file__).resolve().parents[4]
+    integration_root = repository_root / "tests" / "integration" / "targets" / "nd_manage_networks"
+    loader = DataLoader()
+
+    merged_tasks = loader.load_from_file(str(integration_root / "tests" / "standalone" / "merged.yaml"))
+    prepared_network_config = next(
+        task["ansible.builtin.set_fact"]["nd_network_merged_config"]
+        for task in merged_tasks
+        if "nd_network_merged_config" in task.get("ansible.builtin.set_fact", {})
+    )
+    assert any(item.get("deploy") is False for item in prepared_network_config)
+
+    prep_tasks = loader.load_from_file(str(integration_root / "tasks" / "conf_prep_tasks.yaml"))
+    prep_facts = next(task["ansible.builtin.set_fact"] for task in prep_tasks if "ansible.builtin.set_fact" in task)
+    gathered_expression = next(value for key, value in prep_facts.items() if "_gathered_conf" in key)
+    integration_variables = {
+        "prepared_network_config": prepared_network_config,
+        "nd_network_base_id": 30000,
+        "nd_network_base_vlan": 100,
+        "nd_network_attach_block": [],
+        "nd_network_l3_vrf_name": "TEST_VRF",
+    }
+    gathered_config = Templar(loader=loader, variables=integration_variables).template(gathered_expression)
+
+    assert gathered_config
+    assert all("deploy" not in item for item in gathered_config)
+    actions = parse_config_actions(
+        params={"config": gathered_config},
+        raw_args={"config": gathered_config},
+        policy=RESOURCE_CONFIG_ACTIONS,
+        state="gathered",
+    )
+    assert actions.resource_deploy_provided is False
