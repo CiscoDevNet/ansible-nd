@@ -492,6 +492,7 @@ def test_overridden_discovery_preflight_keeps_unchanged_desired_interfaces() -> 
     orchestrator = SimpleNamespace(
         preflight_create=lambda _models: None,
         preflight_safety=lambda _models: None,
+        preflight_upserts=lambda _models: None,
         _check_overridden_removals_discovered=observed.extend,
     )
     resource_plan = SimpleNamespace(
@@ -1087,6 +1088,7 @@ def test_implicit_transition_requires_and_accepts_a_consistent_vpc_pair(resource
         },
         vpc_pairs=pairs,
     )
+    planner.rest_send_factory = _versioned_rest_send_factory("4.3.1.175")
 
     plan = planner.plan([{"type": resource_type, "state": "merged", "config": [_vpc("192.0.2.1", trunk=trunk)]}])
 
@@ -4345,6 +4347,7 @@ def test_dot1q_aggregate_create_uses_one_cached_inventory_per_switch(family, sta
     """New parent families use the shared snapshot and never deploy during planning."""
     paired = family == "vpc_dot1q_tunnel"
     planner, recorder = _planner(vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")} if paired else None)
+    planner.rest_send_factory = _versioned_rest_send_factory("4.3.1.175")
     configs = (
         [_vpc("192.0.2.1", peer1_members=["Ethernet1/10"], peer2_members=["Ethernet1/10"])]
         if paired

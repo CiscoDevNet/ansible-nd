@@ -36,6 +36,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interf
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.plugins.modules import nd_interface_port_channel_dot1q_tunnel_host as pc_module
 from ansible_collections.cisco.nd.plugins.modules import nd_interface_vpc_dot1q_tunnel as vpc_module
+from ansible_collections.cisco.nd.plugins.modules import nd_interfaces_workflow
+from ansible_collections.cisco.nd.tests.unit.module_utils.member_review_fakes import Controller, run_module, wire
 
 FAMILIES = [
     (PortChannelDot1qTunnelHostInterfaceModel, PortChannelDot1qTunnelHostPolicyModel, "port-channel261", "portChannel", "dot1qTunnelPoHost"),
@@ -177,6 +179,38 @@ def test_unknown_controller_version_fails_before_vpc_vlan_write(monkeypatch, ver
     with pytest.raises(ValueError, match="Cannot select"):
         orchestrator._request("/interfaces", verb, {"configData": {"networkOS": {"policy": {"policyType": "dot1qTunnelVpc", "accessVlan": 2301}}}})
     assert calls == []
+
+
+@pytest.mark.parametrize("module", [vpc_module, nd_interfaces_workflow], ids=["standalone", "workflow"])
+@pytest.mark.parametrize("check_mode", [False, True], ids=["normal", "check"])
+@pytest.mark.parametrize("operation", ["create", "merge_update", "unchanged"])
+def test_unknown_controller_version_preflights_only_planned_vpc_vlan_writes(monkeypatch, module, check_mode, operation):
+    controller = Controller(paired=True, version="unknown")
+    if operation != "create":
+        for switch, peer in (("S1", "S2"), ("S2", "S1")):
+            controller.rows[switch]["vpc262"] = wire(
+                "vpc262", "dot1qTunnelVpc", switch_id=switch, interface_type="vpc", mode="dot1qTunnel", peerSwitchId=peer, accessVlan=2301
+            )
+    # A sparse merge sends the existing VLAN along with the new description.
+    policy = {"peer1_port_channel_description": "Updated description"} if operation == "merge_update" else {"access_vlan": 2301}
+    resource = {
+        "state": "merged",
+        "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc262", "config_data": {"network_os": {"policy": policy}}}],
+    }
+    params = {"fabric_name": "fab", "config_actions": {"deploy": False}, "_ansible_check_mode": check_mode}
+    if module is nd_interfaces_workflow:
+        params["resources"] = [{**resource, "type": "vpc_dot1q_tunnel"}]
+    else:
+        params.update(resource)
+    outcome = run_module(monkeypatch, params, controller, module=module)
+
+    assert not controller.writes
+    if operation == "unchanged":
+        assert not outcome.failed, outcome.result.get("msg")
+        assert outcome.result["changed"] is False
+    else:
+        assert outcome.failed
+        assert "Cannot select the dot1q vPC VLAN payload for Nexus Dashboard version 'unknown'" in outcome.result["msg"]
 
 
 @pytest.mark.parametrize("version,peer_specific", [("4.2.2", True), ("4.3.1a", False), ("4.4.1", False)])

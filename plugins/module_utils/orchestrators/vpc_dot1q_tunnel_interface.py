@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from copy import deepcopy
 import re
 from typing import ClassVar
@@ -61,6 +62,26 @@ class VpcDot1qTunnelInterfaceOrchestrator(VpcInterfaceBaseOrchestrator):
         """Manage the parent policy, never an Ethernet or generated vPC member."""
         return {"dot1qTunnelVpc"}
 
+    def preflight_upserts(self, model_instances: Sequence[NDBaseModel]) -> None:
+        """Require the cached ND version only for planned writes carrying a VLAN."""
+        for model in model_instances:
+            if not isinstance(model, VpcDot1qTunnelInterfaceModel) or model.config_data is None:
+                continue
+            policy = model.config_data.network_os.policy
+            if policy is not None and policy.access_vlan is not None:
+                self._uses_legacy_peer_access_vlans()
+                return
+
+    def _uses_legacy_peer_access_vlans(self) -> bool:
+        """Validate the cached product version and select the VLAN payload shape."""
+        version = self.rest_send.controller_version or ""
+        match = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
+        if match is None:
+            raise ValueError(
+                f"Cannot select the dot1q vPC VLAN payload for Nexus Dashboard version {version!r}; expected a numeric major.minor.patch version."
+            )
+        return tuple(map(int, match.groups())) < (4, 3, 1)
+
     def _dot1q_write_payload(self, data: dict | None) -> dict | None:
         """Select the documented VLAN write shape using the cached ND version.
 
@@ -73,15 +94,7 @@ class VpcDot1qTunnelInterfaceOrchestrator(VpcInterfaceBaseOrchestrator):
         interfaces = data.get("interfaces", [data])
         policies = [((item.get("configData") or {}).get("networkOS") or {}).get("policy") for item in interfaces if isinstance(item, dict)]
         policies = [policy for policy in policies if isinstance(policy, dict) and policy.get("policyType") == "dot1qTunnelVpc" and "accessVlan" in policy]
-        if not policies:
-            return data
-        version = self.rest_send.controller_version or ""
-        match = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
-        if match is None:
-            raise ValueError(
-                f"Cannot select the dot1q vPC VLAN payload for Nexus Dashboard version {version!r}; expected a numeric major.minor.patch version."
-            )
-        if tuple(map(int, match.groups())) >= (4, 3, 1):
+        if not policies or not self._uses_legacy_peer_access_vlans():
             return data
         # TODO(4.2.1) vpc-interface-peer-vlan-collapse
         # Versions before ND 4.3.1 require equal peer VLANs instead of one accessVlan.

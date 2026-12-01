@@ -3134,6 +3134,7 @@ class InterfaceWorkflowPlanner:
                     # A deploying workflow also ships requested vPC intent an earlier run staged. Those items are no mutation
                     # candidates, so the pair-readiness gate covers the complete requested set (cached read, no request).
                     resource.orchestrator.preflight_pair_discovery(list(resource.proposed))
+                resource.orchestrator.preflight_upserts(mutation_candidates)
                 if self.run_capability_preflight:
                     resource.orchestrator.validate_switches_capable(mutation_candidates)
                 # The removal guard compares the complete desired set, including
