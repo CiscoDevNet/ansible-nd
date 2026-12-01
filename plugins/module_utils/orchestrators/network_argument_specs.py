@@ -67,6 +67,7 @@ def _shared_network_fields():
         vlan_network_type=dict(type="str", choices=_VLAN_NETWORK_TYPE_CHOICES),
         primary_network_id=dict(type="int"),
         vlan_name=dict(type="str"),
+        route_target_both=dict(type="bool"),
         gateway_ipv4_address=dict(type="str"),
         gateway_ipv6_address=dict(type="str"),
         secondary_gateway_ipv4_collection=dict(type="list", elements="str"),
@@ -93,6 +94,7 @@ def _child_network_fields():
     return dict(
         x_connect=shared["x_connect"],
         multicast_group_address=shared["multicast_group_address"],
+        route_target_both=shared["route_target_both"],
         dhcp_servers=shared["dhcp_servers"],
         loopback_id=shared["loopback_id"],
         igmp_version=shared["igmp_version"],

@@ -161,6 +161,7 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
 
             kwargs.update(
                 {
+                    "rt_auto": self._rt_auto_from_route_target_both(config),
                     "x_connect": self._value(config, "x_connect", "xConnect"),
                     "fabric_data": fabric_data_payload,
                 }
@@ -170,6 +171,12 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
         if fabric_data_payload and isinstance(payload, dict):
             payload["fabricData"] = fabric_data_payload
         return payload or ({} if self._network_mode(config) is not None else None)
+
+    def _rt_auto_from_route_target_both(self, config: dict[str, Any]) -> bool | None:
+        route_target_both = self._value(config, "route_target_both", "routeTargetBoth")
+        if route_target_both is None:
+            return None
+        return bool(route_target_both)
 
     def _l3_data(self, config: dict[str, Any], network_type: str) -> dict[str, Any] | None:
         # Merged definitions retain supplied fields; creation defaults remain on the payload models.
@@ -414,6 +421,9 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
         vlan_name = self._value(config, "vlan_name", "vlanName")
         if vlan_name is not None:
             template_config["vlanName"] = self._template_config_string(vlan_name)
+        route_target_both = self._value(config, "route_target_both", "routeTargetBoth")
+        if route_target_both is not None:
+            template_config["rtBothAuto"] = self._template_config_string(route_target_both)
         multicast_group = self._value(config, "multicast_group_address", "multicastGroup")
         if multicast_group is not None and not self.strategy.is_parent:
             template_config["mcastGroup"] = self._template_config_string(multicast_group)
@@ -436,6 +446,8 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
         primary_network_id = self._value(config, "primary_network_id", "primaryNetworkId")
         if primary_network_id is not None:
             result["primary_network_id"] = primary_network_id
+        if route_target_both is not None:
+            l2_data["rtAuto"] = bool(route_target_both)
         if vlan_name is not None:
             l2_data["vlanName"] = vlan_name
         if multicast_group is not None and not self.strategy.is_parent:
@@ -912,6 +924,7 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
         l2_fabric_data = {key: value for key, value in l2_fabric_data.items() if value not in (None, "")}
         l2_data = {
             "vlanName": template_config.get("vlanName"),
+            "rtAuto": self._top_down_bool(template_config.get("rtBothAuto")),
         }
         l2_data = {key: value for key, value in l2_data.items() if value not in (None, "")}
         if l2_fabric_data:
@@ -1041,6 +1054,9 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
                     template_config[f"secondaryGW{index}"] = gateway
             for index in range(1, 5):
                 template_config.setdefault(f"secondaryGW{index}", "")
+
+            if l2_data.get("rtAuto") is not None:
+                template_config["rtBothAuto"] = self._template_value(l2_data["rtAuto"])
 
         return {
             "fabric": self.strategy.fabric_name,

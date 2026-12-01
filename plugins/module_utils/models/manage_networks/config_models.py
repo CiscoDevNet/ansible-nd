@@ -93,6 +93,8 @@ NETWORK_DEFINITION_INTENT_FIELDS = frozenset(
         "netflowEnable",
         "vlan_name",
         "vlanName",
+        "route_target_both",
+        "routeTargetBoth",
         "x_connect",
         "xConnect",
         "multicast_group_address",
@@ -278,6 +280,7 @@ class NetworkChildConfigModel(NDNestedModel):
     fabric_name: str
     x_connect: bool | None = Field(default=None, alias="xConnect")
     multicast_group_address: str | None = Field(default=None, alias="multicastGroup")
+    route_target_both: bool | None = Field(default=None, alias="routeTargetBoth")
     dhcp_servers: list[dict[str, Any]] | None = Field(default=None, alias="dhcpServers")
     loopback_id: int | None = Field(default=None, alias="loopbackId")
     igmp_version: int | None = Field(default=None, alias="igmpVersion")
@@ -401,6 +404,7 @@ class NetworkConfigModel(NDBaseModel):
     primary_network_id: int | None = Field(default=None, alias="primaryNetworkId")
     network_mode: str | None = None
     vlan_name: str | None = Field(default=None, alias="vlanName")
+    route_target_both: bool | None = Field(default=None, alias="routeTargetBoth")
     x_connect: bool | None = Field(default=None, alias="xConnect")
     multicast_group_address: str | None = Field(default=None, alias="multicastGroup")
     gateway_ipv4_address: str | None = Field(default=None, alias="gatewayIpv4Address")

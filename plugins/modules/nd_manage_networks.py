@@ -304,6 +304,11 @@ options:
       vlan_name:
         description: VLAN name; names over 32 characters require switch support for long VLAN names.
         type: str
+      route_target_both:
+        description:
+          - Enable automatic L2VNI route-target import/export assignment.
+          - NX-OS specific.
+        type: bool
       gateway_ipv4_address:
         description:
           - IPv4 gateway address and prefix.
@@ -419,6 +424,11 @@ options:
             description: Child fabric name.
             type: str
             required: true
+          route_target_both:
+            description:
+              - Enable automatic L2VNI route-target import/export assignment on the child fabric.
+              - NX-OS specific.
+            type: bool
           x_connect:
             description: Child cross-connect; Layer 2 Networks only.
             type: bool
@@ -527,6 +537,7 @@ EXAMPLES = r"""
         network_id: 50020
         vlan_id: 2002
         vlan_name: Network_L3_VLAN
+        route_target_both: true
         gateway_ipv4_address: 10.10.20.1/24
         arp_suppression: true
         routing_tag: 12345
@@ -557,6 +568,7 @@ EXAMPLES = r"""
         network_id: 50101
         vlan_id: 2101
         vlan_name: PVLAN_COMMUNITY_VLAN
+        route_target_both: true
         multicast_group_address: 239.1.1.101
         deploy: false
 

@@ -143,6 +143,7 @@ def test_network_optional_fields_preserve_explicit_none_and_empty_child_monitor(
     [
         ("x_connect", False),
         ("multicast_group_address", "239.1.1.53"),
+        ("route_target_both", True),
     ],
 )
 def test_network_child_accepts_fabric_instance_values(field, value):
