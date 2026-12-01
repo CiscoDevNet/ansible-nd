@@ -452,6 +452,24 @@ def test_external_public_ai_monitoring_omission_preserves_merge_and_resets_exact
 
 @pytest.mark.parametrize("version", ("4.2.1", "4.3.1"))
 @pytest.mark.parametrize("state", ("merged", "replaced", "overridden"))
+def test_external_monitored_mode_omission_preserves_merge_and_resets_exact_states(version, state):
+    """An omitted monitored mode applies the false default during exact updates."""
+    module = _module(state)
+    response = FabricExternalConnectivityModel.from_config(module.params["config"][0]).to_payload()
+    response["management"]["monitoredMode"] = True
+    rest = _rest_send()
+    rest.controller_product_version = version
+    spy = _replacement_spy(ManageExternalFabricOrchestrator, response)(rest_send=rest)
+
+    NDStateMachine(module=module, model_orchestrator=spy).manage_state()
+
+    assert len(spy._updated) == (0 if state == "merged" else 1)
+    if spy._updated:
+        assert spy._updated[0].to_payload()["management"]["monitoredMode"] is False
+
+
+@pytest.mark.parametrize("version", ("4.2.1", "4.3.1"))
+@pytest.mark.parametrize("state", ("merged", "replaced", "overridden"))
 def test_external_unreported_newer_defaults_do_not_create_a_replacement_diff(version, state):
     """Missing newer API fields cannot manufacture writes in either supported release."""
     response = {
@@ -473,12 +491,12 @@ def test_external_unreported_newer_defaults_do_not_create_a_replacement_diff(ver
 
 @pytest.mark.parametrize("version", ("4.2.1", "4.3.1"))
 def test_external_real_merge_does_not_replay_unreported_newer_defaults(version):
-    """An unrelated update preserves omission for every newer default, including on ND 4.3."""
+    """An unrelated update preserves monitored mode and omits unreported newer defaults."""
     response = {
         "name": "fabric1",
         "category": "fabric",
         "licenseTier": "essentials",
-        "management": {"type": "externalConnectivity", "bgpAsn": "65001"},
+        "management": {"type": "externalConnectivity", "bgpAsn": "65001", "monitoredMode": True},
     }
     rest = _rest_send()
     rest.controller_product_version = version
@@ -490,6 +508,7 @@ def test_external_real_merge_does_not_replay_unreported_newer_defaults(version):
     assert len(spy._updated) == 1
     payload = spy._updated[0].to_payload()
     assert payload["licenseTier"] == "premier"
+    assert payload["management"]["monitoredMode"] is True
     for alias in (
         "aiMonitoring",
         "allowSmartSwitchHA",

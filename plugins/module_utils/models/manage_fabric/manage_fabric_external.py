@@ -324,7 +324,7 @@ class ExternalConnectivityManagementModel(FabricManagementModel):
     monitored_mode: bool = Field(
         alias="monitoredMode",
         description="If enabled, fabric is only monitored. No configuration will be deployed",
-        default=True,
+        default=False,
     )
 
     # MPLS Handoff

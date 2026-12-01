@@ -136,7 +136,7 @@ options:
             - If enabled, fabric is only monitored.
             - No configuration will be deployed.
             type: bool
-            default: true
+            default: false
           performance_monitoring:
             description:
             - If enabled, switch metrics are collected through periodic SNMP polling.

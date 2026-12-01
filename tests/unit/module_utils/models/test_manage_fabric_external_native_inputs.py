@@ -125,7 +125,8 @@ def test_external_release_defaults_are_absent_only_before_their_first_release(ve
         else:
             assert payload[alias] == expected
     assert "remoteStorageServer" not in payload
-    assert payload["monitoredMode"] is True
+    assert "default" not in options["monitored_mode"]
+    assert payload["monitoredMode"] is False
     assert payload["nxapi"] is False
     assert payload["nxapiHttp"] is False
     assert model.to_payload()["telemetryCollectionType"] == "outOfBand"
