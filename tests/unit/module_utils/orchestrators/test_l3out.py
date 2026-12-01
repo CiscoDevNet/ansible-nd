@@ -1461,6 +1461,15 @@ def test_l3out_bulk_delete_detaches_attached_items_first(monkeypatch) -> None:
     ]
 
 
+def test_l3out_replaced_ignores_controller_bfd_false_default() -> None:
+    """An omitted BFD setting equals Manage's deterministic false echo."""
+    existing = _lifecycle_model()
+    existing.routing_details.bgp.bfd = False
+    proposed = _lifecycle_model()
+
+    assert existing.get_diff(proposed, exclude_unset=False) is True
+
+
 def test_set_attachments_uses_one_bulk_write_without_readback(monkeypatch) -> None:
     """All transitions use one strict bulk mutation and no readback GETs."""
     instance = L3OutOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter([{}]))))
