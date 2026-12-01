@@ -70,7 +70,10 @@ def test_delete_readiness_retries_are_resource_filtered_and_never_widen(scope, w
 
     manager.wait_for_vrfs_delete_ready({"config": [{"vrf_name": "BLUE"}]}, strategy)
 
-    assert calls == ([{"vrfNames": ["BLUE"], "switchIds": ["SW1"]}] if with_id else [])
+    expected = {"vrfNames": ["BLUE"]}
+    if with_id:
+        expected["switchIds"] = ["SW1"]
+    assert calls == [expected]
 
 
 @pytest.mark.parametrize("top_level_deploy", [False, True])
@@ -339,9 +342,13 @@ def test_controller_deploy_failure_is_reported_by_vrf_facade():
         coordinator._run_vrf_config_actions(module.params, coordinator.strategy, {"vrfNames": ["BLUE"], "switchIds": ["SW1"]})
 
 
-@pytest.mark.parametrize("targets", [{"BLUE": set()}, {"BLUE": {""}}, {"": {"SW1"}}])
-def test_vrf_detach_cleanup_rejects_missing_resource_or_switch_targets(targets):
-    with pytest.raises(ValueError, match="without VRF names and affected switch IDs"):
+def test_vrf_delete_cleanup_allows_name_only_resource_retry():
+    assert VrfAttachmentManager.build_detach_deploy_payloads({"BLUE": set()}) == [{"vrfNames": ["BLUE"]}]
+
+
+@pytest.mark.parametrize("targets", [{"BLUE": {""}}, {"": {"SW1"}}])
+def test_vrf_detach_cleanup_rejects_invalid_resource_or_switch_targets(targets):
+    with pytest.raises(ValueError, match="without valid VRF names and switch IDs"):
         VrfAttachmentManager.build_detach_deploy_payloads(targets)
 
 

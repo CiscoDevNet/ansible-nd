@@ -386,7 +386,7 @@ class _StagedNetworkCoordinator:
             result["changed"] = True
 
     @staticmethod
-    def _build_delete_deploy_payloads(_config, *_target_maps):
+    def _build_delete_deploy_payloads(*_target_maps):
         raise AssertionError("staged must not build delete deploy payloads")
 
     @staticmethod
@@ -5369,8 +5369,7 @@ def test_mcfg_parent_delete_does_not_seed_empty_network_level_deploy():
         def _configured_network_names(self, _config):
             return ["BLUE_NET"]
 
-        def _build_delete_deploy_payloads(self, _config, *target_maps, strategy=None):
-            assert strategy.is_multicluster and strategy.is_parent
+        def _build_delete_deploy_payloads(self, *target_maps):
             self.deploy_maps = target_maps
             return []
 
@@ -5415,7 +5414,7 @@ def test_network_delete_wait_uses_one_combined_gate():
         def _configured_network_names(self, _config):
             return ["BLUE_NET"]
 
-        def _build_delete_deploy_payloads(self, _config, *target_maps, strategy=None):
+        def _build_delete_deploy_payloads(self, *target_maps):
             return []
 
         def _wait_for_network_attachments_delete_ready(self, *_args):
@@ -5453,7 +5452,7 @@ def test_network_check_mode_delete_skips_deploy_and_wait():
         def _configured_network_names(self, _config):
             return ["BLUE_NET"]
 
-        def _build_delete_deploy_payloads(self, _config, *target_maps, strategy=None):
+        def _build_delete_deploy_payloads(self, *target_maps):
             assert target_maps == ({"BLUE_NET": {"SERIAL1"}},)
             return [{"switchIds": ["SERIAL1"]}]
 
@@ -5503,8 +5502,8 @@ def test_network_delete_uses_config_action_scope(check_mode, scope):
             self.deploy_calls = []
             self.wait_calls = []
 
-        def _build_delete_deploy_payloads(self, config, *target_maps, strategy=None):
-            return NetworkAttachmentManager.build_delete_deploy_payloads(config, *target_maps, strategy=strategy, actions=self.config_actions)
+        def _build_delete_deploy_payloads(self, *target_maps):
+            return NetworkAttachmentManager.build_delete_deploy_payloads(*target_maps)
 
         def _deploy_network_attachments(self, _args, _strategy, payload, undeploy=False):
             self.deploy_calls.append((payload, undeploy))
@@ -6013,8 +6012,8 @@ def test_network_attachment_only_detach_uses_default_resource_scope(check_mode, 
             self.deploy_calls = []
             self.config_actions = ConfigActions(save=False, deploy=True, type="resource", provided=False)
 
-        def _build_delete_deploy_payloads(self, config, *target_maps, strategy=None):
-            return NetworkAttachmentManager.build_delete_deploy_payloads(config, *target_maps, strategy=strategy, actions=self.config_actions)
+        def _build_delete_deploy_payloads(self, *target_maps):
+            return NetworkAttachmentManager.build_delete_deploy_payloads(*target_maps)
 
         def _build_deploy_payloads(self, _config, *target_maps):
             assert target_maps == ({}, {})
@@ -6067,8 +6066,8 @@ def test_network_attachment_only_detach_without_switch_id_rejects_network_fallba
     class Coordinator:
         config_actions = ConfigActions(save=False, deploy=True, type="switch", provided=True)
 
-        def _build_delete_deploy_payloads(self, config, *target_maps, strategy=None):
-            return NetworkAttachmentManager.build_delete_deploy_payloads(config, *target_maps, strategy=strategy, actions=self.config_actions)
+        def _build_delete_deploy_payloads(self, *target_maps):
+            return NetworkAttachmentManager.build_delete_deploy_payloads(*target_maps)
 
     with pytest.raises(ValueError, match="without affected switch IDs"):
         NetworkStateMachine(Coordinator())._deploy_after_attachment_changes(
@@ -6093,8 +6092,8 @@ def test_network_mixed_detach_and_attach_deploys_detach_first_at_selected_scope(
             self.calls = []
             self.config_actions = ConfigActions(save=False, deploy=True, type="switch", provided=True)
 
-        def _build_delete_deploy_payloads(self, config, *target_maps, strategy=None):
-            return NetworkAttachmentManager.build_delete_deploy_payloads(config, *target_maps, strategy=strategy, actions=self.config_actions)
+        def _build_delete_deploy_payloads(self, *target_maps):
+            return NetworkAttachmentManager.build_delete_deploy_payloads(*target_maps)
 
         def _build_deploy_payloads(self, _config, *target_maps):
             assert target_maps == ({"BLUE_NET": {"SERIAL2"}}, {})
@@ -6286,41 +6285,14 @@ def test_mcfg_parent_network_delete_uses_remove_action_body():
     ]
 
 
-def test_delete_deploy_payloads_ignore_deploy_false():
-    payloads = NetworkAttachmentManager.build_delete_deploy_payloads(
-        [
-            {
-                "network_name": "BLUE_NET",
-                "deploy": False,
-            }
-        ],
-        {"BLUE_NET": {"FDO123"}},
-    )
-
-    assert payloads == [{"networkNames": ["BLUE_NET"], "switchIds": ["FDO123"]}]
-
-
-def test_delete_deploy_payloads_resource_scope_uses_names():
-    payloads = NetworkAttachmentManager.build_delete_deploy_payloads(
-        [
-            {
-                "network_name": "BLUE_NET",
-                "deploy": False,
-            }
-        ],
-        {"BLUE_NET": {"FDO123"}},
-    )
+def test_delete_deploy_payloads_use_resource_names_and_switch_ids():
+    payloads = NetworkAttachmentManager.build_delete_deploy_payloads({"BLUE_NET": {"FDO123"}})
 
     assert payloads == [{"networkNames": ["BLUE_NET"], "switchIds": ["FDO123"]}]
 
 
 def test_delete_deploy_payloads_resource_scope_batches_names():
     payloads = NetworkAttachmentManager.build_delete_deploy_payloads(
-        [
-            {"network_name": "BLUE_NET"},
-            {"network_name": "GREEN_NET"},
-            {"network_name": "RED_NET"},
-        ],
         {
             "BLUE_NET": {"SERIAL1"},
             "GREEN_NET": {"SERIAL1", "SERIAL2"},
@@ -6337,17 +6309,11 @@ def test_delete_deploy_payloads_resource_scope_batches_names():
 
 def test_delete_deploy_payloads_group_resource_targets_without_cross_deploy():
     payloads = NetworkAttachmentManager.build_delete_deploy_payloads(
-        [
-            {"network_name": "BLUE_NET"},
-            {"network_name": "GREEN_NET"},
-            {"network_name": "RED_NET"},
-        ],
         {
             "BLUE_NET": {"SERIAL1"},
             "GREEN_NET": {"SERIAL2"},
             "RED_NET": {"SERIAL1"},
         },
-        actions=ConfigActions(save=False, deploy=True, type="switch", provided=True),
     )
 
     assert payloads == [
@@ -6356,12 +6322,8 @@ def test_delete_deploy_payloads_group_resource_targets_without_cross_deploy():
     ]
 
 
-def test_mcfg_parent_delete_deploy_payloads_force_resource_scope():
-    payloads = NetworkAttachmentManager.build_delete_deploy_payloads(
-        [{"network_name": "BLUE_NET"}],
-        {"BLUE_NET": {"SERIAL1", "SERIAL2"}},
-        strategy=_mcfg_parent_orchestrator().strategy,
-    )
+def test_delete_deploy_payloads_are_resource_filtered_without_scope_inputs():
+    payloads = NetworkAttachmentManager.build_delete_deploy_payloads({"BLUE_NET": {"SERIAL1", "SERIAL2"}})
 
     assert payloads == [{"networkNames": ["BLUE_NET"], "switchIds": ["SERIAL1", "SERIAL2"]}]
 
@@ -6419,7 +6381,7 @@ def test_switch_scope_deploy_payload_contains_only_union_of_affected_switch_ids(
 
 
 def test_delete_deploy_payloads_without_switch_ids_do_not_fall_back_to_network_scope():
-    assert NetworkAttachmentManager.build_delete_deploy_payloads([{"network_name": "BLUE_NET"}], {"BLUE_NET": set()}) == []
+    assert NetworkAttachmentManager.build_delete_deploy_payloads({"BLUE_NET": set()}) == []
 
 
 @pytest.mark.parametrize("strategy_cls", [StandaloneNetworkStrategy, MultisiteParentNetworkStrategy, MulticlusterParentNetworkStrategy])

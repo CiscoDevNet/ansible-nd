@@ -1417,7 +1417,7 @@ def test_vrf_delete_wait_blocks_on_pending_attachment_even_when_vrf_status_is_re
         )
 
 
-def test_vrf_delete_wait_does_not_retry_name_only_without_switch_targets():
+def test_vrf_delete_wait_retries_pending_definition_by_vrf_name():
     class Module:
         params = {}
 
@@ -1450,7 +1450,7 @@ def test_vrf_delete_wait_does_not_retry_name_only_without_switch_targets():
             _StandaloneStrategy(),
         )
 
-    assert deploy_payloads == []
+    assert deploy_payloads == [{"vrfNames": ["BLUE"]}]
 
 
 @pytest.mark.parametrize(
@@ -1497,7 +1497,9 @@ def test_vrf_delete_wait_retries_and_blocks_failed_or_out_of_sync_status(source,
             _StandaloneStrategy(),
         )
 
-    expected = [{"vrfNames": ["BLUE"], "switchIds": [switch_id]}] if switch_id else []
+    expected = [{"vrfNames": ["BLUE"]}]
+    if switch_id:
+        expected[0]["switchIds"] = [switch_id]
     assert deploy_payloads == expected
 
 

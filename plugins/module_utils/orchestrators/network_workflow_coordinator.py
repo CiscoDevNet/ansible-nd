@@ -1257,12 +1257,10 @@ class NetworkWorkflowCoordinator:
 
     def _build_delete_deploy_payloads(
         self,
-        config: list[dict],
         *target_maps: dict[str, set[str]],
-        strategy: BaseNetworkStrategy | None = None,
     ) -> list[dict[str, Any]]:
         """Build delete cleanup deploy requests from Network/switch maps."""
-        return self.attachments.build_delete_deploy_payloads(config, *target_maps, strategy=strategy, actions=getattr(self, "config_actions", None))
+        return self.attachments.build_delete_deploy_payloads(*target_maps)
 
     def _build_pending_network_deploy_payloads(
         self,

@@ -302,7 +302,7 @@ class NetworkStateMachine:
         - If an attachment removal has no affected switch ID for undeploy.
         """
         detach_targets = pre_attach.get("deploy_targets", {})
-        detach_payloads = self.coordinator._build_delete_deploy_payloads(config, detach_targets, strategy=strategy) if detach_targets else []
+        detach_payloads = self.coordinator._build_delete_deploy_payloads(detach_targets) if detach_targets else []
         if detach_targets and not detach_payloads:
             raise ValueError("Cannot deploy Network attachment removals without affected switch IDs.")
         post_targets = post_attach.get("deploy_targets", {})
@@ -576,11 +576,7 @@ class NetworkStateMachine:
         for network_name, switch_ids in (detach_trace.get("deploy_targets", {}) if detach_trace else {}).items():
             delete_deploy_targets.setdefault(network_name, set()).update(switch_ids or set())
 
-        deploy_payloads = self.coordinator._build_delete_deploy_payloads(
-            config,
-            delete_deploy_targets,
-            strategy=strategy,
-        )
+        deploy_payloads = self.coordinator._build_delete_deploy_payloads(delete_deploy_targets)
         self._trace("delete_deploy_payloads_built", payload_count=len(deploy_payloads), payloads=deploy_payloads)
         if self._check_mode():
             if deploy_payloads:

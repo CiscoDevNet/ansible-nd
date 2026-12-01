@@ -723,15 +723,22 @@ class VrfAttachmentManager:
 
     @staticmethod
     def build_detach_deploy_payloads(deploy_targets: dict[str, set[str]]) -> list[dict[str, Any]]:
-        """Build resource-filtered requests for switch-scoped detach cleanup."""
+        """Build resource-filtered requests for required delete cleanup."""
         grouped: dict[tuple[str, ...], set[str]] = {}
+        names_only: set[str] = set()
         for vrf_name, switch_ids in (deploy_targets or {}).items():
-            if not vrf_name or not switch_ids or not all(switch_ids):
-                raise ValueError("Cannot deploy VRF attachment removals without VRF names and affected switch IDs.")
-            grouped.setdefault(tuple(sorted(switch_ids)), set()).add(vrf_name)
-        return [
+            if not vrf_name or not all(switch_ids):
+                raise ValueError("Cannot deploy VRF cleanup without valid VRF names and switch IDs.")
+            if switch_ids:
+                grouped.setdefault(tuple(sorted(switch_ids)), set()).add(vrf_name)
+            else:
+                names_only.add(vrf_name)
+        payloads = [
             VrfDeployRequestModel(vrf_names=sorted(vrf_names), switch_ids=list(switch_ids)).to_payload() for switch_ids, vrf_names in sorted(grouped.items())
         ]
+        if names_only:
+            payloads.append(VrfDeployRequestModel(vrf_names=sorted(names_only)).to_payload())
+        return payloads
 
     def build_deploy_payloads(
         self,
@@ -928,8 +935,7 @@ class VrfAttachmentManager:
             }
             retry_targets = self._merge_deploy_target_maps(attachment_retry_targets, vrf_retry_targets)
             if retry_targets:
-                scoped_targets = {name: switch_ids for name, switch_ids in retry_targets.items() if switch_ids}
-                for deploy_payload in self.build_detach_deploy_payloads(scoped_targets):
+                for deploy_payload in self.build_detach_deploy_payloads(retry_targets):
                     self.deploy_vrf_attachments(module_args, strategy, deploy_payload)
                 for vrf_name in vrf_retry_targets:
                     retried_vrfs[vrf_name] = retried_vrfs.get(vrf_name, 0) + 1

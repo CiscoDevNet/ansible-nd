@@ -64,6 +64,8 @@ options:
       - C(type=resource) deploys the named VRFs to their affected switches.
       - When no switch targets exist, deployment is skipped with C(no_targets) for either scope.
       - Per-item C(config[].deploy) overrides are supported only with C(type=resource).
+      - Required detach and delete-readiness cleanup is always resource-filtered
+        by VRF name, with affected switch IDs when available, regardless of C(type).
       - C(state=staged) always skips deployment.
     type: dict
     suboptions:
@@ -444,7 +446,9 @@ options:
           - Valid only when O(config_actions.type=resource).
           - When omitted, inherits O(config_actions.deploy).
           - For C(state=deleted), the C(deploy) value is ignored; the module
-            deploys the required detach and then removes the VRF.
+            performs resource-filtered cleanup by VRF name, includes affected
+            switch IDs when available, and then removes the VRF regardless of
+            O(config_actions.type).
         type: bool
         default: true
       attach:

@@ -938,21 +938,18 @@ class NetworkAttachmentManager:
 
     @staticmethod
     def build_delete_deploy_payloads(
-        config: list[dict],
         *deploy_target_maps: dict[str, set[str]],
-        strategy: BaseNetworkStrategy | None = None,
-        actions: Any | None = None,
     ) -> list[dict[str, Any]]:
         """
-        Build Network deploy requests for detach cleanup at the selected scope.
+        Build resource-filtered Network deploy requests for detach cleanup.
 
         Delete must deploy the detach/undeploy work before the Network delete is
-        attempted, regardless of per-Network ``deploy``. Standalone and MSD
-        honor the selected config action scope without deploying unrelated switch configuration.
-        All scopes include Network names and affected switch IDs.
+        attempted, regardless of per-Network ``deploy`` or
+        ``config_actions.type``. Every request includes Network names and the
+        affected switch IDs, so cleanup never deploys unrelated switch
+        configuration.
         Never widen a missing switch target to an unscoped Network request.
         """
-        del config, strategy, actions
         network_groups: dict[tuple[str, ...], set[str]] = {}
         merged_targets: dict[str, set[str]] = {}
         for target_map in deploy_target_maps:
@@ -1113,7 +1110,6 @@ class NetworkAttachmentManager:
         started_at = DeleteReadinessPolicy.now()
         last_blockers: dict[str, list[dict[str, Any]]] = {}
         retried_targets: dict[tuple[str, str, str], int] = {}
-        actions = getattr(self.coordinator, "config_actions", None)
         while True:
             attachments = self._current_attachment_details_for_wait(module_args, strategy, sorted(pending))
             blockers: dict[str, list[dict[str, Any]]] = {name: [] for name in pending}
@@ -1138,7 +1134,7 @@ class NetworkAttachmentManager:
                             retry_targets[network_name].add(switch_id)
                         retried_targets[retry_key] = retried_targets.get(retry_key, 0) + 1
             if retry_targets:
-                for deploy_payload in self.build_delete_deploy_payloads(module_args.get("config") or [], retry_targets, strategy=strategy, actions=actions):
+                for deploy_payload in self.build_delete_deploy_payloads(retry_targets):
                     self.deploy_network_attachments(module_args, strategy, deploy_payload, undeploy=True)
             ready = {name for name, values in blockers.items() if not values}
             pending.difference_update(ready)
@@ -1177,7 +1173,6 @@ class NetworkAttachmentManager:
         last_blockers: dict[str, list[dict[str, Any]]] = {}
         retried_targets: dict[tuple[str, str, str], int] = {}
         retried_networks: dict[str, int] = {}
-        actions = getattr(self.coordinator, "config_actions", None)
         while True:
             attachments = self._current_attachment_details_for_wait(module_args, strategy, sorted(pending))
             blockers: dict[str, list[dict[str, Any]]] = {name: [] for name in pending}
@@ -1219,7 +1214,7 @@ class NetworkAttachmentManager:
             }
             retry_targets = self._merge_deploy_target_maps(attachment_retry_targets, network_retry_targets)
             if retry_targets:
-                for deploy_payload in self.build_delete_deploy_payloads(module_args.get("config") or [], retry_targets, strategy=strategy, actions=actions):
+                for deploy_payload in self.build_delete_deploy_payloads(retry_targets):
                     self.deploy_network_attachments(module_args, strategy, deploy_payload, undeploy=True)
                 for network_name in network_retry_targets:
                     retried_networks[network_name] = retried_networks.get(network_name, 0) + 1

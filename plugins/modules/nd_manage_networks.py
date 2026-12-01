@@ -77,6 +77,8 @@ options:
       - C(type=resource) deploys the named Networks to their affected switches.
       - When no switch targets exist, deployment is skipped with C(no_targets) for either scope.
       - Per-item C(config[].deploy) overrides are supported only with C(type=resource).
+      - Required detach cleanup before Network deletion is always resource-filtered
+        by Network name and affected switch IDs, regardless of C(type).
       - C(state=staged) always skips deployment.
     type: dict
     suboptions:
@@ -146,8 +148,9 @@ options:
           - Applies only to parent/standalone Network attachments, not child
             fabric override entries.
           - For C(state=deleted), the C(deploy) value is ignored; the module
-            detaches existing attachments, deploys the detach at the selected
-            scope, and then removes the Network.
+            detaches existing attachments, deploys the detach using a
+            resource-filtered Network name and affected switch IDs regardless
+            of C(config_actions.type), and then removes the Network.
         type: bool
         default: true
       attach:
