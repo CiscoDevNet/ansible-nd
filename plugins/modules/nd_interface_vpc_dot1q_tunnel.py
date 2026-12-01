@@ -322,8 +322,8 @@ notes:
 - State V(overridden) removes omitted interfaces only within this module's managed policy scope.
 - A member already owned by a different port-channel or vPC must first be removed from that parent.
 - For vPC, supply one peer only. The module resolves the reciprocal peer from ND inventory and deploys both peers when requested.
-- ND 4.2.1 uses two equal peer VLAN fields internally; ND 4.3.1 uses one access VLAN. Both use O(config[].config_data.network_os.policy.access_vlan)
-  in Ansible.
+- ND versions earlier than 4.3.1 use two equal peer VLAN fields internally; ND 4.3.1 and later use one access VLAN.
+  Both use O(config[].config_data.network_os.policy.access_vlan) in Ansible. Lettered releases such as 4.3.1a use the numeric version for this comparison.
 """
 
 EXAMPLES = r"""

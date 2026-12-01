@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import re
 from typing import ClassVar
 
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
@@ -63,8 +64,8 @@ class VpcDot1qTunnelInterfaceOrchestrator(VpcInterfaceBaseOrchestrator):
     def _dot1q_write_payload(self, data: dict | None) -> dict | None:
         """Select the documented VLAN write shape using the cached ND version.
 
-        ND 4.2.1 requires the same access VLAN in two peer fields. ND 4.3.1
-        requires a single accessVlan. Keep the Ansible model and comparisons
+        Versions below ND 4.3.1 use equal access VLANs in two peer fields.
+        ND 4.3.1 and later use one accessVlan. Keep the model and comparisons
         canonical; change only this family's outgoing policy bodies.
         """
         if not isinstance(data, dict):
@@ -75,12 +76,15 @@ class VpcDot1qTunnelInterfaceOrchestrator(VpcInterfaceBaseOrchestrator):
         if not policies:
             return data
         version = self.rest_send.controller_version or ""
-        if version == "4.3.1" or version.startswith("4.3.1."):
+        match = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
+        if match is None:
+            raise ValueError(
+                f"Cannot select the dot1q vPC VLAN payload for Nexus Dashboard version {version!r}; expected a numeric major.minor.patch version."
+            )
+        if tuple(map(int, match.groups())) >= (4, 3, 1):
             return data
-        if version != "4.2.1" and not version.startswith("4.2.1."):
-            raise ValueError(f"Cannot select the dot1q vPC VLAN payload for Nexus Dashboard version {version!r}; expected 4.2.1 or 4.3.1.")
         # TODO(4.2.1) vpc-interface-peer-vlan-collapse
-        # ND 4.2.1 requires equal per-peer VLANs instead of one accessVlan.
+        # Versions before ND 4.3.1 require equal peer VLANs instead of one accessVlan.
         converted = deepcopy(data)
         for item in converted.get("interfaces", [converted]):
             policy = ((item.get("configData") or {}).get("networkOS") or {}).get("policy")

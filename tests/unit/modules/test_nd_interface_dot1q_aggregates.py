@@ -127,9 +127,26 @@ def test_vpc_equal_legacy_peer_vlan_normalizes_to_canonical_model():
     assert "peer1AccessVlan" not in policy.to_payload()
 
 
-@pytest.mark.parametrize("version", ["4.2.1", "4.2.1.10", "4.3.1", "4.3.1.175"])
+@pytest.mark.parametrize(
+    "version,peer_specific",
+    [
+        ("4.2.1", True),
+        ("4.2.1.10", True),
+        ("4.2.1a", True),
+        ("4.2.2", True),
+        ("4.3.0", True),
+        ("4.3.1", False),
+        ("4.3.1.175", False),
+        ("4.3.1a", False),
+        ("4.3.1a.175", False),
+        ("4.3.2", False),
+        ("4.4.1", False),
+        ("4.4.1a", False),
+        ("4.10.1", False),
+    ],
+)
 @pytest.mark.parametrize("wrapped", [False, True])
-def test_vpc_write_shape_matches_exact_controller_version(version, wrapped):
+def test_vpc_write_shape_matches_controller_version_cutoff(version, peer_specific, wrapped):
     rest = RestSend({"fabric_name": "fabric1", "state": "merged", "config": []})
     rest.controller_version = version
     orchestrator = VpcDot1qTunnelInterfaceOrchestrator(rest_send=rest)
@@ -139,35 +156,52 @@ def test_vpc_write_shape_matches_exact_controller_version(version, wrapped):
     output = orchestrator._dot1q_write_payload(body)
     item = output["interfaces"][0] if wrapped else output
     policy = item["configData"]["networkOS"]["policy"]
-    if version.startswith("4.2.1"):
+    if peer_specific:
         assert "accessVlan" not in policy
         assert policy["peer1AccessVlan"] == policy["peer2AccessVlan"] == 2301
     else:
         assert policy["accessVlan"] == 2301
         assert "peer1AccessVlan" not in policy
+        assert "peer2AccessVlan" not in policy
     assert body == saved
 
 
-@pytest.mark.parametrize("version", [None, "4.2.2", "4.4.1", "not-a-version"])
-def test_unknown_controller_version_fails_before_vpc_vlan_write(version):
+@pytest.mark.parametrize("version", [None, "", "not-a-version", "4.3", "4.3.x"])
+@pytest.mark.parametrize("verb", [HttpVerbEnum.POST, HttpVerbEnum.PUT])
+def test_unknown_controller_version_fails_before_vpc_vlan_write(monkeypatch, version, verb):
     rest = RestSend({"fabric_name": "fabric1", "state": "merged", "config": []})
     rest.controller_version = version
     orchestrator = VpcDot1qTunnelInterfaceOrchestrator(rest_send=rest)
+    calls = []
+    monkeypatch.setattr(VpcInterfaceBaseOrchestrator, "_request", lambda *args, **kwargs: calls.append((args, kwargs)))
     with pytest.raises(ValueError, match="Cannot select"):
-        orchestrator._dot1q_write_payload({"configData": {"networkOS": {"policy": {"policyType": "dot1qTunnelVpc", "accessVlan": 2301}}}})
+        orchestrator._request("/interfaces", verb, {"configData": {"networkOS": {"policy": {"policyType": "dot1qTunnelVpc", "accessVlan": 2301}}}})
+    assert calls == []
 
 
-def test_vpc_request_adapts_only_writes_and_retains_shared_transport(monkeypatch):
+@pytest.mark.parametrize("version,peer_specific", [("4.2.2", True), ("4.3.1a", False), ("4.4.1", False)])
+@pytest.mark.parametrize("verb", [HttpVerbEnum.POST, HttpVerbEnum.PUT])
+def test_vpc_request_adapts_only_writes_and_retains_shared_transport(monkeypatch, version, peer_specific, verb):
     rest = RestSend({"fabric_name": "fabric1", "state": "merged", "config": []})
-    rest.controller_version = "4.2.1.10"
+    rest.controller_version = version
     orchestrator = VpcDot1qTunnelInterfaceOrchestrator(rest_send=rest)
     calls = []
     monkeypatch.setattr(VpcInterfaceBaseOrchestrator, "_request", lambda self, path, verb, data, not_found_ok, operation_type: calls.append((verb, data)))
     body = {"configData": {"networkOS": {"policy": {"policyType": "dot1qTunnelVpc", "accessVlan": 2301}}}}
-    orchestrator._request("/interfaces", HttpVerbEnum.PUT, body)
+    original = deepcopy(body)
+    orchestrator._request("/interfaces", verb, body)
     orchestrator._request("/interfaces", HttpVerbEnum.GET, body)
-    assert calls[0][1]["configData"]["networkOS"]["policy"]["peer1AccessVlan"] == 2301
+    assert calls[0][0] == verb
+    policy = calls[0][1]["configData"]["networkOS"]["policy"]
+    if peer_specific:
+        assert policy["peer1AccessVlan"] == policy["peer2AccessVlan"] == 2301
+        assert "accessVlan" not in policy
+    else:
+        assert policy["accessVlan"] == 2301
+        assert "peer1AccessVlan" not in policy
+        assert "peer2AccessVlan" not in policy
     assert calls[1][1] is body
+    assert body == original
 
 
 def test_orchestrators_keep_narrow_scope_and_bulk_safeguards():
