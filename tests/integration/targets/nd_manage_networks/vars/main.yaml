@@ -156,6 +156,22 @@ nd4x_network_negative_cases:
     module_args: {config_actions: {type: resource, deploy: false}}
     message: "not allowed for state='gathered'"
 nd4x_network_property_cases:
+  - label: L2VNI route-target both
+    scope: definition
+    settings: {route_target_both: true}
+    followup_settings: {route_target_both: false}
+    native:
+      '$.current.l2Data.rtAuto': true
+    followup_expect:
+      - {jsonpath: '$.current.l2Data.rtAuto', equals: false}
+  - label: Child L2VNI route-target both
+    scope: fabric
+    settings: {route_target_both: true}
+    followup_settings: {route_target_both: false}
+    native:
+      '$.current.l2Data.rtAuto': true
+    followup_expect:
+      - {jsonpath: '$.current.l2Data.rtAuto', equals: false}
   - label: dual-stack gateway MTU ARP and routing tag
     scope: definition
     settings: {gateway_ipv4_address: 192.0.2.9/24, gateway_ipv6_address: '2001:db8:4::9/64', mtu: 9100, arp_suppression: false, routing_tag: 23456}
