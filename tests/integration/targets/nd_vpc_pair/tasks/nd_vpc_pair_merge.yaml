@@ -2116,6 +2116,10 @@
 # TC24 - Unsupported fabric peering warns instead of blocking the pair request.
 # Runs only where ND explicitly reports isVpcFabricPeeringSupported=false, which is
 # exactly where the use_virtual_peer_link=true cases above are skipped.
+#
+# TODO(4.2.1) TBD: ND accepts the use_virtual_peer_link=true request despite
+# that report and silently stores useVirtualPeerLink=false. Rework TC24 once ND
+# rejects or applies the request.
 - name: MERGE - TC24 - PREP - Detect explicitly unsupported fabric peering
   ansible.builtin.set_fact:
     tc24_fabric_peering_unsupported: >-
@@ -2202,6 +2206,26 @@
       peerSwitchId={{ (tc24_vpc_pair_direct.current | default({}, true)).peerSwitchId | default('absent') }}
       useVirtualPeerLink={{ (tc24_vpc_pair_direct.current | default({}, true)).useVirtualPeerLink | default('absent') }}
   when: tc24_fabric_peering_unsupported | bool
+  tags: merge
+
+# When ND stored the pair without the virtual peer link, the module must say the
+# requested option was ignored rather than that ND "may" ignore it.
+- name: MERGE - TC24 - ASSERT - Verify the warning says use_virtual_peer_link was ignored
+  ansible.builtin.assert:
+    that:
+      - >-
+        (tc24_result.warnings | default([])
+         | select('search', 'use_virtual_peer_link=true was ignored')
+         | list | length) > 0
+    fail_msg: >-
+      ND stored useVirtualPeerLink=false after a use_virtual_peer_link=true request,
+      so the module must warn that the option was ignored.
+      warnings={{ tc24_result.warnings | default([]) }}
+  when:
+    - tc24_fabric_peering_unsupported | bool
+    - (tc24_vpc_pair_direct.current | default({}, true)).peerSwitchId | default('') == test_switch2
+    - (tc24_vpc_pair_direct.current | default({}, true)).useVirtualPeerLink is defined
+    - not ((tc24_vpc_pair_direct.current | default({}, true)).useVirtualPeerLink | bool)
   tags: merge
 
 - name: MERGE - TC24 - CLEANUP - Remove the vPC pair

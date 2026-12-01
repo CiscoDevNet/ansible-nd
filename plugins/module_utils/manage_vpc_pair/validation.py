@@ -86,6 +86,7 @@ def _validate_fabric_peering_support(
     switch_id: str,
     peer_switch_id: str,
     use_virtual_peer_link: bool,
+    support_cache: dict[str, dict[str, Any] | None] | None = None,
 ) -> None:
     """
     Validate fabric peering support when virtual peer link is requested.
@@ -102,6 +103,8 @@ def _validate_fabric_peering_support(
         switch_id: Primary switch serial number
         peer_switch_id: Peer switch serial number
         use_virtual_peer_link: Whether virtual peer link is requested
+        support_cache: Optional per-run cache of successful support responses,
+            keyed by switch serial number, so each switch is queried at most once.
     """
     if not use_virtual_peer_link:
         return
@@ -112,28 +115,39 @@ def _validate_fabric_peering_support(
             continue
 
         try:
-            support_details = _get_pairing_support_details(
-                nd_v2,
-                fabric_name=fabric_name,
-                switch_id=support_switch_id,
-                component_type=ComponentTypeSupportEnum.CHECK_FABRIC_PEERING_SUPPORT.value,
-            )
+            if support_cache is not None and support_switch_id in support_cache:
+                support_details = support_cache[support_switch_id]
+            else:
+                support_details = _get_pairing_support_details(
+                    nd_v2,
+                    fabric_name=fabric_name,
+                    switch_id=support_switch_id,
+                    component_type=ComponentTypeSupportEnum.CHECK_FABRIC_PEERING_SUPPORT.value,
+                )
+                if support_cache is not None:
+                    support_cache[support_switch_id] = support_details
             if not support_details:
                 continue
 
             is_supported = _get_api_field_value(support_details, "isVpcFabricPeeringSupported", None)
+            # TODO(4.2.1) TBD: checkFabricPeeringSupport can report
+            # isVpcFabricPeeringSupported=false while the vPC pair PUT is still
+            # accepted and stored with useVirtualPeerLink=false, so the result is
+            # advisory and only produces a warning. warn_if_virtual_peer_link_ignored()
+            # reports the dropped option after the write. Revisit once ND rejects or
+            # applies the request instead of silently dropping the field.
             if is_supported is False:
                 status = _get_api_field_value(support_details, "status", "Fabric peering not supported")
                 nrm.module.warn(
                     f"VPC fabric peering is not supported for switch {support_switch_id}: {status}. "
-                    f"Continuing because ND still accepts the pair, but it may ignore use_virtual_peer_link "
-                    f"and config save/deploy may report a platform limitation. "
-                    f"Consider setting use_virtual_peer_link=false for this platform."
+                    f"Continuing because ND still accepts the pair, but it does not apply use_virtual_peer_link=true "
+                    f"on this platform and config save/deploy may report a platform limitation. "
+                    f"Set use_virtual_peer_link=false for this platform."
                 )
         except Exception as support_error:
             nrm.module.warn(
                 f"Fabric peering support check failed for switch {support_switch_id}: "
-                f"{str(support_error).splitlines()[0]}. Continuing with create/update operation."
+                f"{str(support_error).splitlines()[0]}. Continuing without the fabric peering support result."
             )
 
 

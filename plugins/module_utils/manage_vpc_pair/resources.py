@@ -30,6 +30,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.common im
 from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.actions import (
     strip_inherited_details_for_blocked_fabric,
     validate_proposed_details_support,
+    validate_proposed_fabric_peering_support,
+    warn_if_virtual_peer_link_ignored,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.utils import issubset
 
@@ -64,6 +66,7 @@ class VpcPairStateMachine(NDStateMachine):
             module: AnsibleModule instance with validated params
         """
         self.fabric_type: str | None = None
+        self.fabric_peering_support: dict[str, dict[str, Any] | None] = {}
         super().__init__(module=module, model_orchestrator=VpcPairOrchestrator)
         self.model_orchestrator.bind_state_machine(self)
 
@@ -365,6 +368,9 @@ class VpcPairStateMachine(NDStateMachine):
                 # diff/no_diff decision so idempotent requests (values already
                 # matching controller state) are validated too.
                 validate_proposed_details_support(self, proposed_item)
+                # Same raw-intent preflight for use_virtual_peer_link: warn on
+                # unsupported fabric peering in check mode and on no-diff runs too.
+                validate_proposed_fabric_peering_support(self, proposed_item)
 
                 existing_item = self.existing.get(identifier)
                 self.existing_config = existing_item.model_dump(by_alias=True, exclude_none=True) if existing_item else {}
@@ -412,6 +418,10 @@ class VpcPairStateMachine(NDStateMachine):
                 else:
                     response = self.model_orchestrator.create(final_item)
                     operation_status = "created"
+
+                # TODO(4.2.1) TBD: Report, from controller evidence, when ND accepted
+                # the pair but silently dropped an explicitly requested virtual peer link.
+                warn_if_virtual_peer_link_ignored(self, proposed_item)
 
                 self.sent.add(final_item)
                 if not self.module.check_mode:
