@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -76,8 +77,10 @@ class FakeModule:
     def __init__(self):
         self.params = {}
         self.exit_kwargs = None
+        self.fail_kwargs = None
 
     def fail_json(self, **kwargs):
+        self.fail_kwargs = kwargs
         raise FailJsonError(kwargs.get("msg", "fail_json called"))
 
     def exit_json(self, **kwargs):
@@ -93,6 +96,20 @@ class FakeRestSend:
         self.response_current = {}
         self.result_current = {}
         self.controller_version = "4.2.1.10"
+        self.path = None
+        self.verb = None
+        self.return_code = 200
+        self.success = True
+        self.error_summary = ""
+        self.commit_handler = None
+
+    def commit(self):
+        """Execute a FabricContext request through the owning FakeND."""
+        if self.commit_handler is None:
+            raise AssertionError("FakeRestSend commit handler is not configured")
+        self.commit_handler(path=self.path, verb=self.verb, data=None)
+        self.return_code = self.response_current.get("RETURN_CODE", 200)
+        self.success = self.result_current.get("success", True)
 
 
 class FakeND:
@@ -106,6 +123,7 @@ class FakeND:
         self._result_current = result_current or {"success": True, "changed": True}
         self._exc = exc
         self.calls = []
+        self.rest_send.commit_handler = self.request
 
     def _get_rest_send(self):
         return self.rest_send
@@ -354,6 +372,7 @@ def _resource(state="merged", *, config=None, check_mode=False, existing=None, o
     resource.fabric = "FAB1"
     resource.state = state
     resource.ctx = SwitchServiceContext(nd=nd, results=resource.results, fabric="FAB1", log=resource.log, save_config=False, deploy_config=False)
+    resource.fabric_context = SimpleNamespace(invalidate=lambda: None, switches=[])
 
     existing_collection = NDConfigCollection(model_class=SwitchDataModel, items=existing or [])
     resource.proposed = NDConfigCollection(model_class=SwitchDataModel)
@@ -420,6 +439,25 @@ def test_switch_service_context_api_call_registers_successful_result():
     assert results.diffs[0]["password"] == "********"
     assert results.verbosity_level == [4]
     assert nd.calls[0]["data"]["password"] == "secret"
+    assert ctx.inventory_refresh_needed is True
+
+
+def test_switch_service_context_api_call_keeps_inventory_clean_for_queries():
+    """Read-only API calls do not require an exit-path inventory refresh."""
+    results = Results()
+    nd = FakeND(data={"ok": True})
+    ctx = _ctx(nd=nd, results=results)
+
+    ctx.api_call(
+        ApiCallSpec(
+            endpoint=SimpleNamespace(path="/api/test", verb="GET"),
+            payload={},
+            action="query",
+            op_type=OperationType.QUERY,
+        )
+    )
+
+    assert ctx.inventory_refresh_needed is False
 
 
 def test_switch_service_context_api_call_fails_on_request_error_and_unsuccessful_result():
@@ -2195,8 +2233,43 @@ def test_check_mode_does_not_preview_idempotent_deploy_when_add_phase_will_final
     assert resource._check_mode_config_actions == []
 
 
-def test_exit_json_normal_requeries_inventory_and_builds_delete_add_diff(monkeypatch):
-    """exit_json normal branch re-queries successful runs and combines delete/add diffs."""
+def test_resource_init_uses_cached_fabric_context(monkeypatch):
+    """Initial inventory loading uses the newly constructed fabric context."""
+    nd = FakeND()
+    nd.module.params = {
+        "config": {},
+        "fabric": "FAB1",
+        "state": "merged",
+        "output_level": "normal",
+    }
+    nd.get_rest_send = Mock(return_value=nd.rest_send)
+    fabric_context = SimpleNamespace(switches=[])
+    fabric_context_factory = Mock(return_value=fabric_context)
+    module_path = "ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch_resources."
+    monkeypatch.setattr(f"{module_path}FabricContext", fabric_context_factory)
+
+    for dependency in (
+        "FabricDetailsCache",
+        "SwitchFabricUtils",
+        "SwitchWaitUtils",
+        "BootstrapCache",
+        "SwitchDiscoveryService",
+        "SwitchFabricOps",
+        "POAPHandler",
+        "RMAHandler",
+    ):
+        monkeypatch.setattr(f"{module_path}{dependency}", Mock(return_value=SimpleNamespace()))
+
+    resource = NDSwitchResourceModule(nd, Results(), logger=ListLogger())
+
+    fabric_context_factory.assert_called_once_with(nd.rest_send, "FAB1")
+    nd.get_rest_send.assert_called_once_with()
+    assert resource.fabric_context is fabric_context
+    assert resource.inventory.collection == resource.existing
+
+
+def test_exit_json_normal_requeries_dirty_inventory_and_builds_delete_add_diff(monkeypatch):
+    """exit_json normal branch re-queries mutated runs and combines delete/add diffs."""
     before = [_sw("192.0.2.10", "SERIAL1")]
     after = [_sw("192.0.2.11", "SERIAL2")]
     resource = _resource(state="merged", existing=before, output_level="info")
@@ -2209,16 +2282,17 @@ def test_exit_json_normal_requeries_inventory_and_builds_delete_add_diff(monkeyp
     resource.results.result_current = {"success": True, "changed": True}
     resource.results.diff_current = {"created": ["SERIAL2"]}
     resource.results.register_api_call()
+    resource.ctx.mark_inventory_refresh_needed()
 
     requery_calls = []
 
-    def fake_from_fabric(nd, fabric, log, model_class):  # pylint: disable=unused-argument
-        requery_calls.append(fabric)
+    def fake_from_context(fabric_context, model_class):  # pylint: disable=unused-argument
+        requery_calls.append(resource.fabric)
         return SimpleNamespace(collection=NDConfigCollection(model_class=SwitchDataModel, items=after))
 
     monkeypatch.setattr(
-        "ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch_resources.FabricSwitchInventory.from_fabric",
-        fake_from_fabric,
+        "ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch_resources.FabricSwitchInventory.from_context",
+        fake_from_context,
     )
 
     resource.exit_json()
@@ -2232,6 +2306,87 @@ def test_exit_json_normal_requeries_inventory_and_builds_delete_add_diff(monkeyp
     assert final["proposed"][0]["seed_ip"] == "192.0.2.11"
 
 
+@pytest.mark.parametrize("output_level,verbosity", [("normal", 0), ("normal", 2), ("normal", 3), ("debug", 0)])
+def test_exit_json_reports_post_mutation_inventory_refresh_failure(monkeypatch, output_level, verbosity):
+    """A failed refresh preserves changes while respecting API output verbosity and masking."""
+    resource = _resource(state="merged", existing=[_sw("192.0.2.10", "SERIAL1")], output_level=output_level)
+    resource.module._verbosity = verbosity
+    discovery_data = {"switches": [{"ip": "192.0.2.11", "serialNumber": "SERIAL2", "status": "ok"}]}
+    resource.nd._response_current = {"DATA": discovery_data, "RETURN_CODE": 200}
+    SwitchDiscoveryService(resource.ctx).bulk_discover(
+        DiscoveryBatchSpec(switches=[_cfg("192.0.2.11")], username="admin", password="discovery-secret", auth_proto="MD5", platform_type="nx-os")
+    )
+    resource.nd._response_current = {"DATA": {}, "MESSAGE": "created", "RETURN_CODE": 200}
+    resource.ctx.api_call(
+        ApiCallSpec(
+            endpoint=SimpleNamespace(path="/api/add", verb="POST"),
+            payload={"serialNumber": "SERIAL2", "password": "mutation-secret"},
+            action="create",
+            op_type=OperationType.CREATE,
+        )
+    )
+    calls = []
+
+    def fail_refresh(*, refresh=False):
+        calls.append(refresh)
+        raise RuntimeError("controller unavailable")
+
+    monkeypatch.setattr(resource, "_load_fabric_switch_inventory", fail_refresh)
+
+    with pytest.raises(FailJsonError, match="Failed to query fabric 'FAB1' inventory during finalization: controller unavailable"):
+        resource.exit_json()
+
+    assert calls == [True]
+    final = resource.module.fail_kwargs
+    assert final["msg"] == "Failed to query fabric 'FAB1' inventory during finalization: controller unavailable"
+    assert final["failed"] is True
+    assert final["changed"] is True
+    assert final["after_status"] == "unknown"
+    assert "after" not in final
+    assert final["diff"][0]["password"] == "********"
+    assert final["diff"][1]["serialNumber"] == "SERIAL2"
+    assert final["diff"][1]["password"] == "********"
+    assert "discovery-secret" not in str(final)
+    assert "mutation-secret" not in str(final)
+    for key in ("path", "verb", "payload", "response", "result", "metadata", "verbosity_level"):
+        assert key not in final
+    effective_verbosity = max(verbosity, 3) if output_level == "debug" else verbosity
+    if effective_verbosity < 2:
+        assert not any(key.startswith("api_") for key in final)
+    elif effective_verbosity == 2:
+        assert final["api_paths"] == ["/api/add"]
+        assert "api_response" not in final
+    else:
+        assert final["api_response"][-1]["MESSAGE"] == "created"
+        assert final["api_result"][-1]["success"] is True
+        assert final["api_result"][-1]["changed"] is True
+        assert final["api_payload"][-1] == {"serialNumber": "SERIAL2", "password": "********"}
+        assert final["api_diff"][-1] == final["diff"][-1]
+    assert resource.module.exit_kwargs is None
+    assert any(level == "error" and "during finalization" in args[0] for level, args in resource.log.messages)
+
+
+def test_exit_json_normal_reuses_inventory_when_no_mutation(monkeypatch):
+    """Successful no-op runs reuse the initial inventory snapshot."""
+    before = [_sw("192.0.2.10", "SERIAL1")]
+    resource = _resource(state="merged", existing=before, output_level="info")
+
+    fail_from_context = Mock(side_effect=AssertionError("clean runs should not re-query inventory"))
+
+    monkeypatch.setattr(
+        "ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch_resources.FabricSwitchInventory.from_context",
+        fail_from_context,
+    )
+
+    resource.exit_json()
+
+    final = resource.module.exit_kwargs
+    assert final["changed"] is False
+    assert final["before"][0]["seed_ip"] == "192.0.2.10"
+    assert final["after"][0]["seed_ip"] == "192.0.2.10"
+    fail_from_context.assert_not_called()
+
+
 def test_exit_json_failed_results_skip_requery_and_fail_json(monkeypatch):
     """Failed aggregated results are returned through fail_json and do not re-query inventory."""
     resource = _resource(state="merged", existing=[_sw("192.0.2.10", "SERIAL1")])
@@ -2242,16 +2397,17 @@ def test_exit_json_failed_results_skip_requery_and_fail_json(monkeypatch):
     resource.results.diff_current = {"attempted": True}
     resource.results.register_api_call()
 
-    def fail_from_fabric(*_args, **_kwargs):
-        raise AssertionError("failed runs should not re-query inventory")
+    fail_from_context = Mock(side_effect=AssertionError("failed runs should not re-query inventory"))
 
     monkeypatch.setattr(
-        "ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch_resources.FabricSwitchInventory.from_fabric",
-        fail_from_fabric,
+        "ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch_resources.FabricSwitchInventory.from_context",
+        fail_from_context,
     )
 
     with pytest.raises(FailJsonError):
         resource.exit_json()
+
+    fail_from_context.assert_not_called()
 
 
 def test_utils_payload_masking_and_payload_builders_do_not_mutate_input():
