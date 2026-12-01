@@ -2113,6 +2113,117 @@
     - vpc_pair_details_disallowed_fabric | default(false) | bool
   tags: merge
 
+# TC24 - Unsupported fabric peering warns instead of blocking the pair request.
+# Runs only where ND explicitly reports isVpcFabricPeeringSupported=false, which is
+# exactly where the use_virtual_peer_link=true cases above are skipped.
+- name: MERGE - TC24 - PREP - Detect explicitly unsupported fabric peering
+  ansible.builtin.set_fact:
+    tc24_fabric_peering_unsupported: >-
+      {{
+        (test_fabric_type_normalized in ['vxlanfabric', 'vxlanibgp', 'vxlanebgp'])
+        and
+        (fabric_peering_support.results | default([])
+          | selectattr('current.isVpcFabricPeeringSupported', 'defined')
+          | map(attribute='current.isVpcFabricPeeringSupported')
+          | map('bool') | select('equalto', false) | list | length > 0)
+      }}
+  tags: merge
+
+- name: MERGE - TC24 - DELETE - Ensure vPC pair is absent before unsupported fabric peering test
+  cisco.nd.nd_manage_vpc_pair:
+    <<: *nd_info
+    fabric_name: "{{ test_fabric }}"
+    state: deleted
+    config_actions:
+      save: true
+      deploy: true
+      type: switch
+    config:
+      - peer1_switch_id: "{{ test_switch1 }}"
+        peer2_switch_id: "{{ test_switch2 }}"
+  failed_when: false
+  when: tc24_fabric_peering_unsupported | bool
+  tags: merge
+
+- name: MERGE - TC24 - PREP - Wait until the vPC pair is absent
+  <<: *wait_vpc_pair_absent
+  when: tc24_fabric_peering_unsupported | bool
+
+- name: MERGE - TC24 - MERGE - Request virtual peer-link where fabric peering is unsupported
+  cisco.nd.nd_manage_vpc_pair:
+    <<: *nd_info
+    fabric_name: "{{ test_fabric }}"
+    state: merged
+    config_actions:
+      save: false
+      deploy: false
+      type: switch
+    config:
+      - peer1_switch_id: "{{ test_switch1 }}"
+        peer2_switch_id: "{{ test_switch2 }}"
+        use_virtual_peer_link: true
+  register: tc24_result
+  ignore_errors: true
+  when: tc24_fabric_peering_unsupported | bool
+  tags: merge
+
+- name: MERGE - TC24 - ASSERT - Verify the pair request warned and was not blocked
+  ansible.builtin.assert:
+    that:
+      - tc24_result.failed == false
+      - tc24_result.changed == true
+      - >-
+        (tc24_result.warnings | default([])
+         | select('search', 'VPC fabric peering is not supported')
+         | list | length) > 0
+    fail_msg: >-
+      Unsupported fabric peering must warn and continue.
+      failed={{ tc24_result.failed | default('unset') }}
+      changed={{ tc24_result.changed | default('unset') }}
+      msg={{ tc24_result.msg | default('') }}
+      warnings={{ tc24_result.warnings | default([]) }}
+  when: tc24_fabric_peering_unsupported | bool
+  tags: merge
+
+- name: MERGE - TC24 - API - Query direct vpcPair state for switch1
+  cisco.nd.nd_rest:
+    path: "/api/v1/manage/fabrics/{{ test_fabric }}/switches/{{ test_switch1 }}/vpcPair"
+    method: get
+  register: tc24_vpc_pair_direct
+  failed_when: false
+  when: tc24_fabric_peering_unsupported | bool
+  tags: merge
+
+# Informational only: shows what ND stored after accepting the request.
+- name: MERGE - TC24 - REPORT - Pair state recorded by ND
+  ansible.builtin.debug:
+    msg: >-
+      TC24 ND pair state: status={{ tc24_vpc_pair_direct.status | default('unreported') }}
+      peerSwitchId={{ (tc24_vpc_pair_direct.current | default({}, true)).peerSwitchId | default('absent') }}
+      useVirtualPeerLink={{ (tc24_vpc_pair_direct.current | default({}, true)).useVirtualPeerLink | default('absent') }}
+  when: tc24_fabric_peering_unsupported | bool
+  tags: merge
+
+- name: MERGE - TC24 - CLEANUP - Remove the vPC pair
+  cisco.nd.nd_manage_vpc_pair:
+    <<: *nd_info
+    fabric_name: "{{ test_fabric }}"
+    state: deleted
+    config_actions:
+      save: true
+      deploy: true
+      type: switch
+    config:
+      - peer1_switch_id: "{{ test_switch1 }}"
+        peer2_switch_id: "{{ test_switch2 }}"
+  failed_when: false
+  when: tc24_fabric_peering_unsupported | bool
+  tags: merge
+
+- name: MERGE - TC24 - CLEANUP - Wait until the vPC pair is absent
+  <<: *wait_vpc_pair_absent
+  when: tc24_fabric_peering_unsupported | bool
+
 ##############################################
 ##                 CLEAN-UP                 ##
 ##############################################

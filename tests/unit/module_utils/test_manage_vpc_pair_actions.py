@@ -97,8 +97,8 @@ def test_manage_vpc_pair_actions_00040_preflight_allows_unknown_fabric_type(_bas
     assert nrm.fabric_type == "futureFabricType"
 
 
-def test_manage_vpc_pair_actions_rejects_explicitly_unsupported_virtual_peer_link(_base_params):
-    """Do not send a pair request when ND explicitly rejects virtual fabric peering."""
+def test_manage_vpc_pair_actions_warns_and_continues_on_unsupported_virtual_peer_link(_base_params):
+    """ND reports unsupported fabric peering but still accepts the pair, so only warn."""
     nrm = _FakeNrm(
         _base_params,
         {
@@ -113,18 +113,19 @@ def test_manage_vpc_pair_actions_rejects_explicitly_unsupported_virtual_peer_lin
     }
 
     with patch.object(validation, "_get_pairing_support_details", return_value=support_details):
-        with pytest.raises(VpcPairResourceError, match="VPC fabric peering is not supported") as exc:
-            validation._validate_fabric_peering_support(
-                nrm=nrm,
-                nd_v2=object(),
-                fabric_name="fab1",
-                switch_id="SER-A",
-                peer_switch_id="SER-B",
-                use_virtual_peer_link=True,
-            )
+        validation._validate_fabric_peering_support(
+            nrm=nrm,
+            nd_v2=object(),
+            fabric_name="fab1",
+            switch_id="SER-A",
+            peer_switch_id="SER-B",
+            use_virtual_peer_link=True,
+        )
 
-    assert exc.value.details["unsupported_switch_id"] == "SER-A"
-    assert "physical peer link" in str(exc.value)
+    assert len(nrm.module.warnings) == 2
+    assert "SER-A" in nrm.module.warnings[0] and "SER-B" in nrm.module.warnings[1]
+    assert all("VPC fabric peering is not supported" in warning for warning in nrm.module.warnings)
+    assert all("Continuing" in warning for warning in nrm.module.warnings)
 
 
 def test_manage_vpc_pair_actions_00050_get_proposed_vpc_pair_details_normalizes_empty_values():

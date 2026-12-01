@@ -113,8 +113,11 @@ options:
                 - peer_switch_id
             use_virtual_peer_link:
                 description:
-                - Enable virtual peer link for the vPC pair. The target fabric must support
-                  virtual fabric peering; set this to C(false) to use a physical peer link.
+                - Enable virtual peer link for the vPC pair.
+                - If Nexus Dashboard reports that virtual fabric peering is not supported for a
+                  switch, the module logs a warning and continues. Nexus Dashboard still accepts
+                  the pair but may ignore this option. Set this to C(false) to use a physical
+                  peer link.
                 type: bool
                 default: false
             vpc_pair_details:
