@@ -65,6 +65,7 @@ def test_omitted_controller_managed_multicast_does_not_require_repeated_puts():
         (("displayName",), "custom-display"),
         (("vlanNetworkType",), "privatePrimary"),
         (("l2Data", "xConnect"), True),
+        (("l2Data", "rtAuto"), True),
         (("l3Data", "fabricData", "gatewayOnBorder"), True),
         (("l3Data", "fabricData", "igmpVersion"), 3),
         (("l3Data", "fabricData", "ipv6Trm"), True),
@@ -89,11 +90,11 @@ def test_explicit_multicast_edit_requires_exactly_one_definition_put():
     assert plan.updates[0].to_payload()["l2Data"]["fabricData"]["multicastGroup"] == "239.1.1.17"
 
 
-def test_removed_rt_auto_readback_does_not_invent_a_manageable_difference():
+def test_enabled_rt_auto_readback_requires_reset_when_omitted():
     fixture = _fixture()
     fixture["network_definitions"][0]["l2Data"]["rtAuto"] = True
     plan, _before, _proposed = _plan(fixture)
-    assert not plan.changed
+    assert plan.changed
 
 
 @pytest.mark.parametrize(

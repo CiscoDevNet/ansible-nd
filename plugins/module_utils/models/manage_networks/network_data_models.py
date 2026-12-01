@@ -127,8 +127,10 @@ class DefaultL2DataModel(NDNestedModel):
     """Default L2 network data."""
 
     identifiers: ClassVar[list[str]] = []
+    reverse_diff_defaults: ClassVar[dict[str, Any]] = {"rtAuto": False}
 
     vlan_name: str | None = Field(default=None, alias="vlanName", description="VLAN name")
+    rt_auto: bool | None = Field(default=None, alias="rtAuto", description="Enable L2VNI route-target both")
     x_connect: bool | None = Field(default=False, alias="xConnect", description="Enable xConnect")
     fabric_data: DefaultL2FabricDataModel | None = Field(default=None, alias="fabricData")
 
@@ -550,6 +552,7 @@ class NetworkBaseModel(NetworkCommonModel):
         if not l2:
             return
         cls._copy_if_present(data, l2, "vlan_name", "vlan_name", "vlanName")
+        cls._copy_if_present(data, l2, "route_target_both", "rt_auto", "rtAuto")
         cls._copy_if_present(data, l2, "x_connect", "x_connect", "xConnect")
         fabric_data = cls._nested_config(l2.get("fabric_data") or l2.get("fabricData"))
         cls._copy_if_present(data, fabric_data, "multicast_group_address", "multicast_group", "multicastGroup")

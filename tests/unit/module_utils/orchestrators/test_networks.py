@@ -922,6 +922,7 @@ def test_private_secondary_network_payload_is_generated_from_primary_id():
                     "primary_network_id": 50100,
                     "multicast_group_address": "239.1.1.101",
                     "vlan_name": "PVLAN_COMMUNITY_VLAN",
+                    "route_target_both": True,
                 }
             ]
         )
@@ -943,6 +944,7 @@ def test_private_secondary_network_payload_is_generated_from_primary_id():
         "networkName": "PVLAN_COMMUNITY",
         "networkType": "userDefined",
         "nveId": "1",
+        "rtBothAuto": "true",
         "segmentId": "50101",
         "type": "Community",
         "vlanId": "2101",
@@ -1237,6 +1239,7 @@ def test_parent_child_network_ui_overrides_reach_child_manage_payload(parent_typ
             {
                 "fabric_name": "child1",
                 "multicast_group_address": "239.1.1.53",
+                "route_target_both": True,
                 "dhcp_servers": [{"server_address": "198.51.100.1", "server_vrf": "management"}],
                 "loopback_id": 101,
                 "igmp_version": 3,
@@ -1297,6 +1300,7 @@ def test_parent_child_network_ui_overrides_reach_child_manage_payload(parent_typ
     assert child_requests[0]["path"].startswith("/api/v1/manage/")
     assert payload["networkType"] == "vxlanCampus"
     assert "vlanName" not in payload.get("l2Data", {})
+    assert payload["l2Data"]["rtAuto"] is True
     assert payload["l2Data"]["fabricData"] == {"multicastGroup": "239.1.1.53"}
     assert payload["l3Data"]["fabricData"] == {
         "dhcpServers": [{"serverAddress": "198.51.100.1", "serverVrf": "management"}],
@@ -3972,8 +3976,8 @@ def test_argument_spec_leaves_definition_defaults_to_models():
     assert "default" not in spec["ipv6_trm"]
     assert "enable_ir" not in spec
     assert "rt_auto" not in spec
-    assert "route_target_both" not in spec
-    assert "route_target_both" not in spec["child_fabric_config"]["options"]
+    assert "default" not in spec["route_target_both"]
+    assert "default" not in spec["child_fabric_config"]["options"]["route_target_both"]
     assert spec["dhcp_servers"]["options"]["server_address"]["required"] is True
 
 
@@ -4921,6 +4925,7 @@ def test_transform_l2_network_payload_uses_manage_schema_shape():
                 "network_mode": "layer2",
                 "vlan_id": 2301,
                 "vlan_name": "BLUE_VLAN",
+                "route_target_both": True,
                 "multicast_group_address": "239.1.1.2",
             }
         ]
@@ -4931,10 +4936,25 @@ def test_transform_l2_network_payload_uses_manage_schema_shape():
     assert payload["network_mode"] == "layer2"
     assert payload["vrf_name"] == "NA"
     assert payload["l2_data"]["vlanName"] == "BLUE_VLAN"
-    assert "rtAuto" not in payload["l2_data"]
+    assert payload["l2_data"]["rtAuto"] is True
     assert "enableIr" not in payload["l2_data"]["fabricData"]
     assert payload["l2_data"]["fabricData"]["multicastGroup"] == "239.1.1.2"
     assert "l3_data" not in payload
+
+
+def test_transform_l2_network_payload_maps_route_target_both_false_to_rt_auto():
+    payload = _orchestrator().prepare_config_data(
+        [
+            {
+                "network_name": "BLUE_NET",
+                "network_mode": "layer2",
+                "route_target_both": False,
+            }
+        ]
+    )[0]
+
+    assert payload["l2_data"]["rtAuto"] is False
+    assert "disableRtAuto" not in payload["l2_data"]
 
 
 def test_network_create_result_failures_raise():
@@ -5518,7 +5538,7 @@ def test_mcfg_parent_network_query_normalizes_top_down_template_config():
     assert normalized["vlanId"] == 3130
     assert normalized["network_mode"] == "layer2"
     assert normalized["l2Data"]["vlanName"] == "BLUE_VLAN"
-    assert "rtAuto" not in normalized["l2Data"]
+    assert normalized["l2Data"]["rtAuto"] is True
     assert "disableRtAuto" not in normalized["l2Data"]
     assert "fabricData" not in normalized["l2Data"]
     assert normalized["l3Data"]["fabricData"]["netflow"] is True
@@ -8254,12 +8274,19 @@ def test_secondary_pvlan_fabric_derived_template_values_converge_without_hiding_
     state = crud_module_args({"state": state})["state"]
     readback = _secondary_pvlan_readback(role, multicast=replication == "multicast")
     readback["networkTemplateConfig"].update(nveId="7", rtBothAuto="true", MULTISITE_CONN='[{"IF_NAME":"Ethernet1/1"}]')
+    readback.setdefault("l2Data", {})["rtAuto"] = True
     if strategy_cls is StandaloneNetworkStrategy:
         readback["networkTemplateConfig"]["enableIR"] = str(replication == "ingress").lower()
     else:
         readback["networkTemplateConfig"].pop("mcastGroup", None)
         readback.get("l2Data", {}).pop("fabricData", None)
-    entry = {"network_name": "SECONDARY", "display_name": "STORED", "vlan_name": "OLD", "deploy": False}
+    entry = {
+        "network_name": "SECONDARY",
+        "display_name": "STORED",
+        "vlan_name": "OLD",
+        "route_target_both": True,
+        "deploy": False,
+    }
     if state != "merged":
         entry.update(vlan_network_type=role, primary_network_id=30101)
     for change in (False, True):
