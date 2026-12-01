@@ -310,12 +310,45 @@ notes:
 """
 
 EXAMPLES = r"""
+- name: Merge an NX-OS port-channel dot1q-tunnel parent and deploy it
+  cisco.nd.nd_interface_port_channel_dot1q_tunnel_host:
+    fabric_name: my_fabric
+    state: merged
+    config_actions:
+      deploy: true
+    config:
+      - switch_ip: 192.0.2.11
+        interface_name: port-channel61
+        config_data:
+          network_os:
+            policy:
+              access_vlan: 261
+              description: NAC_INT dot1q port-channel
+              ports: [Ethernet1/35, Ethernet1/36]
+
 - name: Stage an NX-OS port-channel dot1q-tunnel parent
   cisco.nd.nd_interface_port_channel_dot1q_tunnel_host:
     fabric_name: my_fabric
     state: replaced
     config_actions:
       deploy: false
+    config:
+      - switch_ip: 192.0.2.11
+        interface_name: port-channel61
+        config_data:
+          network_os:
+            policy:
+              access_vlan: 261
+              description: NAC_INT dot1q port-channel
+              ports: [Ethernet1/35, Ethernet1/36]
+
+# Other managed dot1q port-channels in this fabric are removed.
+- name: Override the fabric's dot1q port-channels with the declared parent
+  cisco.nd.nd_interface_port_channel_dot1q_tunnel_host:
+    fabric_name: my_fabric
+    state: overridden
+    config_actions:
+      deploy: true
     config:
       - switch_ip: 192.0.2.11
         interface_name: port-channel61

@@ -78,6 +78,8 @@ class MissingPeerIdentityError(MembershipValidationError):
         )
 
 
+# TODO(4.3.1) dot1q-member-default-mtu-reset
+# ND omits inherited jumbo MTU from running CLI but emits its removal in previews.
 def is_dot1q_default_mtu_removal(command: str, running_commands: Sequence[str] | set[str]) -> bool:
     """Recognize the inherited jumbo MTU cleanup on an already-proven member.
 

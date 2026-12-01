@@ -327,6 +327,24 @@ notes:
 """
 
 EXAMPLES = r"""
+- name: Merge an NX-OS vPC dot1q-tunnel parent and deploy it
+  cisco.nd.nd_interface_vpc_dot1q_tunnel:
+    fabric_name: my_fabric
+    state: merged
+    config_actions:
+      deploy: true
+    config:
+      - switch_ip: 192.0.2.11
+        interface_name: vpc62
+        config_data:
+          network_os:
+            policy:
+              access_vlan: 262
+              peer1_member_ports: [Ethernet1/37]
+              peer1_port_channel_id: 62
+              peer2_member_ports: [Ethernet1/37]
+              peer2_port_channel_id: 62
+
 - name: Stage an NX-OS vPC dot1q-tunnel parent
   cisco.nd.nd_interface_vpc_dot1q_tunnel:
     fabric_name: my_fabric
@@ -346,6 +364,25 @@ EXAMPLES = r"""
               peer2_member_ports: [Ethernet1/37]
               peer2_port_channel_id: 62
               peer2_port_channel_description: NAC_INT dot1q vPC peer2
+
+# Other managed dot1q vPCs in this fabric are removed.
+- name: Override the fabric's dot1q vPCs with the declared parent
+  cisco.nd.nd_interface_vpc_dot1q_tunnel:
+    fabric_name: my_fabric
+    state: overridden
+    config_actions:
+      deploy: true
+    config:
+      - switch_ip: 192.0.2.11
+        interface_name: vpc62
+        config_data:
+          network_os:
+            policy:
+              access_vlan: 262
+              peer1_member_ports: [Ethernet1/37]
+              peer1_port_channel_id: 62
+              peer2_member_ports: [Ethernet1/37]
+              peer2_port_channel_id: 62
 
 - name: Delete the vPC dot1q-tunnel parent and deploy its removal
   cisco.nd.nd_interface_vpc_dot1q_tunnel:

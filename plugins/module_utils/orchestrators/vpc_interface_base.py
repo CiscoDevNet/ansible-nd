@@ -914,6 +914,7 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                         raise RuntimeError(f"Absent vPC delete preview touches a non-member interface: {line!r}.")
                     reset_members.add(pending_member)
                     continue
+                # TODO(4.3.1) dot1q-member-default-mtu-reset
                 # Dot1q cleanup removes the member's tunnel mode and BPDU
                 # filter only when its own running stanza has those settings.
                 # The inherited jumbo MTU is a separate bounded reset: ND

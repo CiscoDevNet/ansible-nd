@@ -79,6 +79,8 @@ class VpcDot1qTunnelInterfaceOrchestrator(VpcInterfaceBaseOrchestrator):
             return data
         if version != "4.2.1" and not version.startswith("4.2.1."):
             raise ValueError(f"Cannot select the dot1q vPC VLAN payload for Nexus Dashboard version {version!r}; expected 4.2.1 or 4.3.1.")
+        # TODO(4.2.1) vpc-interface-peer-vlan-collapse
+        # ND 4.2.1 requires equal per-peer VLANs instead of one accessVlan.
         converted = deepcopy(data)
         for item in converted.get("interfaces", [converted]):
             policy = ((item.get("configData") or {}).get("networkOS") or {}).get("policy")
@@ -87,6 +89,8 @@ class VpcDot1qTunnelInterfaceOrchestrator(VpcInterfaceBaseOrchestrator):
                 policy.update(peer1AccessVlan=vlan, peer2AccessVlan=vlan)
         return converted
 
+    # TODO(4.3.1) vpc-dot1q-empty-peer-description
+    # ND 4.3.1.175 rejects explicit empty peer descriptions; omit cleared fields.
     @staticmethod
     def _without_empty_peer_descriptions(data: dict | None) -> dict | None:
         """Omit only explicit empty descriptions on dot1q vPC policy bodies.
@@ -116,6 +120,8 @@ class VpcDot1qTunnelInterfaceOrchestrator(VpcInterfaceBaseOrchestrator):
                         policy.pop(field)
         return converted
 
+    # TODO(4.3.1) vpc-dot1q-empty-peer-description
+    # Keep the empty-description workaround on its qualified singular PUT path.
     def _bulk_full_modify_guard(self, model_instance: NDBaseModel, current: dict) -> bool:
         """Keep description clearing on the qualified singular PUT path."""
         config = getattr(model_instance, "config_data", None)

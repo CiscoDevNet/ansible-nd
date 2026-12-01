@@ -242,6 +242,8 @@ class VpcDot1qTunnelPolicyModel(NetflowAtomicMergeMixin, InterfacePolicyStrictBa
         description="Unicast storm control level in packets per second",
     )
 
+    # TODO(4.2.1) vpc-interface-peer-vlan-collapse
+    # Normalize equal legacy peer VLANs to the canonical Ansible access VLAN.
     @model_validator(mode="before")
     @classmethod
     def normalize_peer_access_vlans(cls, data: Any) -> Any:

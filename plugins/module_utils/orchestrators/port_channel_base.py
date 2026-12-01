@@ -1033,6 +1033,7 @@ class PortChannelBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                     raise RuntimeError(f"Absent port-channel delete preview lacks an on-mode detach for {current_member!r}.")
                 detached_members.add(current_member)
                 continue
+            # TODO(4.3.1) dot1q-member-default-mtu-reset
             # Dot1q cleanup may remove tunnel mode and an explicit member MTU.
             # Require those commands in this exact member's running stanza. ND
             # can omit inherited jumbo MTU there; the shared helper permits only
