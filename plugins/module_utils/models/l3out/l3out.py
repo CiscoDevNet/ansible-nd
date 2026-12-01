@@ -124,6 +124,9 @@ class RoutingDetailsModel(NDNestedModel):
     # ND response into the nested bgp/static dicts.
     _BGP_WIRE_KEYS: ClassVar[set] = {"auth", "bfd", "holdInterval", "keepAliveInterval", "fabric1Details", "fabric2Details"}
     _STATIC_WIRE_KEYS: ClassVar[set] = {"fabric1StaticRoutes", "fabric2StaticRoutes"}
+    # BGP fields are flattened into this model's wire/diff dictionary by the
+    # serializer, so deterministic Manage echoes belong at this level.
+    reverse_diff_defaults: ClassVar[Dict[str, Any]] = {"bfd": False}
 
     routing_protocol: str = Field(alias="routingProtocol")
     bgp: Optional[BgpRoutingModel] = Field(default=None)
