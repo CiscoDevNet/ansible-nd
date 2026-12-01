@@ -96,6 +96,20 @@ class FakeRestSend:
         self.response_current = {}
         self.result_current = {}
         self.controller_version = "4.2.1.10"
+        self.path = None
+        self.verb = None
+        self.return_code = 200
+        self.success = True
+        self.error_summary = ""
+        self.commit_handler = None
+
+    def commit(self):
+        """Execute a FabricContext request through the owning FakeND."""
+        if self.commit_handler is None:
+            raise AssertionError("FakeRestSend commit handler is not configured")
+        self.commit_handler(path=self.path, verb=self.verb, data=None)
+        self.return_code = self.response_current.get("RETURN_CODE", 200)
+        self.success = self.result_current.get("success", True)
 
 
 class FakeND:
@@ -109,6 +123,7 @@ class FakeND:
         self._result_current = result_current or {"success": True, "changed": True}
         self._exc = exc
         self.calls = []
+        self.rest_send.commit_handler = self.request
 
     def _get_rest_send(self):
         return self.rest_send
