@@ -186,7 +186,13 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
         for key, value in policy.items():
             if key == "policyType":
                 continue
-            if policy_type == "routedHost" and key == "ptp" and value is not False:
+            if policy_type == "routedHost" and key == "ptp":
+                # TODO(4.3.1) interface-get-field-normalization
+                # ND 4.3.1 echoes the injected `ptp` key as the string "false" where 4.2.1 echoes the boolean (lab-verified
+                # 2026-12-01 on every free border-gateway and spine port). Accept exactly those two forms; without the string
+                # form no default port matches on 4.3.1 and `state: overridden` resets every one of them (issue #722).
+                if value is False or (isinstance(value, str) and value == "false"):
+                    continue
                 return False
             if key not in defaults or value != defaults[key]:
                 return False

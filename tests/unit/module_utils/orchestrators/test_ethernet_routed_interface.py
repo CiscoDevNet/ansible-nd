@@ -231,6 +231,10 @@ NX_DEFAULTS_ONLY_POLICY = {
         ({"qos": True}, False),
         ({"fec": "off"}, False),
         ({"ipRedirects": True}, False),
+        ({"ptp": "false"}, True),
+        ({"ptp": True}, False),
+        ({"ptp": "true"}, False),
+        ({"ptp": 0}, False),
     ],
     ids=[
         "nx_defaults_only",
@@ -250,6 +254,10 @@ NX_DEFAULTS_ONLY_POLICY = {
         "qos_on",
         "fec_nondefault",
         "ip_redirects_on",
+        "ptp_string_false_nd431",
+        "ptp_on",
+        "ptp_string_true",
+        "ptp_zero_not_boolean",
     ],
 )
 def test_ethernet_routed_orchestrator_00200(policy_overrides, expected) -> None:
@@ -260,8 +268,9 @@ def test_ethernet_routed_orchestrator_00200(policy_overrides, expected) -> None:
     routed (lab-verified 2026-07-27: EVERY unused port on a borderGateway defaults to a defaults-only `routedHost`;
     core-router IOS-XE ports default to `iosXeRoutedHost`), this predicate is the only thing keeping those ports out
     of `before[]` - without it, `state: overridden` would normalize every unused port on the switch. Treat any
-    loosening as review-blocking. The ND-injected `ptp` key counts as default; the XE variant's `mtu` default is
-    1500 (per-policy-type defaults).
+    loosening as review-blocking. The ND-injected `ptp` key counts as default as the boolean `False` (ND 4.2.1) or the
+    string `"false"` (ND 4.3.1, issue #722) and as nothing else; the XE variant's `mtu` default is 1500 (per-policy-type
+    defaults).
 
     ## Test
 
@@ -278,6 +287,48 @@ def test_ethernet_routed_orchestrator_00200(policy_overrides, expected) -> None:
     policy.update(policy_overrides)
     iface = {"configData": {"mode": "routed", "networkOS": {"policy": policy}}}
     assert EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(iface) is expected
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {
+            "policyType": "routedHost",
+            "adminState": True,
+            "fec": "auto",
+            "ipRedirects": False,
+            "mtu": 9216,
+            "netflow": False,
+            "pfc": False,
+            "pimSparse": False,
+            "ptp": "false",
+            "qos": False,
+            "speed": "auto",
+        },
+        {"policyType": "routedHost", "adminState": True, "mtu": 9216, "netflow": False, "ptp": False, "speed": "auto"},
+    ],
+    ids=["nd431_border_gateway_and_spine_free_port", "nd421_border_gateway_port_never_modified"],
+)
+def test_ethernet_routed_orchestrator_00201(policy) -> None:
+    """
+    # Summary
+
+    Verify `_is_unconfigured_default` recognizes the role-default routed policies ND echoes for free ports, in the exact wire
+    shapes read from the lab on 2026-12-01 (issue #722). ND 4.3.1.175 echoes `ptp` as the string `"false"` and omits
+    `pimDrPriority`; before the fix every free port on a border gateway and a spine failed the predicate there, so
+    `state: overridden` would have reset all of them to `trunkHost`.
+
+    ## Test
+
+    - The ND 4.3.1.175 free-port policy (border gateway and spine) -> True
+    - The sparse ND 4.2.1.10 policy of a border-gateway port never modified since the switch was added -> True
+
+    ## Classes and Methods
+
+    - EthernetRoutedInterfaceOrchestrator._is_unconfigured_default()
+    """
+    iface = {"configData": {"mode": "routed", "networkOS": {"networkOSType": "nx-os", "policy": policy}}}
+    assert EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(iface) is True
 
 
 # =============================================================================
