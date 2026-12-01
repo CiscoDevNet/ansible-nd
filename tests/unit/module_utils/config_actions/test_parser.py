@@ -13,11 +13,18 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from ansible import template as ansible_template
 from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar
 
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.parser import parse_config_actions
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.policies import FABRIC_CONFIG_ACTIONS, RESOURCE_CONFIG_ACTIONS, SWITCH_CONFIG_ACTIONS
+
+
+def _load_trusted_integration_yaml(loader: DataLoader, path: Path) -> list[dict]:
+    """Load repository-owned integration YAML with template trust preserved."""
+    trust = getattr(ansible_template, "trust_as_template", lambda value: value)
+    return loader.load(trust(path.read_text(encoding="utf-8")), file_name=str(path))
 
 
 def test_config_actions_parser_00000() -> None:
@@ -240,7 +247,7 @@ def test_config_actions_parser_00091() -> None:
     integration_root = repository_root / "tests" / "integration" / "targets" / "nd_manage_networks"
     loader = DataLoader()
 
-    merged_tasks = loader.load_from_file(str(integration_root / "tests" / "standalone" / "merged.yaml"))
+    merged_tasks = _load_trusted_integration_yaml(loader, integration_root / "tests" / "standalone" / "merged.yaml")
     prepared_network_config = next(
         task["ansible.builtin.set_fact"]["nd_network_merged_config"]
         for task in merged_tasks
@@ -248,7 +255,7 @@ def test_config_actions_parser_00091() -> None:
     )
     assert any(item.get("deploy") is False for item in prepared_network_config)
 
-    prep_tasks = loader.load_from_file(str(integration_root / "tasks" / "conf_prep_tasks.yaml"))
+    prep_tasks = _load_trusted_integration_yaml(loader, integration_root / "tasks" / "conf_prep_tasks.yaml")
     prep_facts = next(task["ansible.builtin.set_fact"] for task in prep_tasks if "ansible.builtin.set_fact" in task)
     gathered_expression = next(value for key, value in prep_facts.items() if "_gathered_conf" in key)
     integration_variables = {
@@ -266,7 +273,10 @@ def test_config_actions_parser_00091() -> None:
         "nd_network_l3_vrf_name": "TEST_VRF",
     }
     rendered_prepared_config = Templar(loader=loader, variables=integration_variables).template(prepared_network_config)
-    assert any(attachment.get("deploy") is False for item in rendered_prepared_config for attachment in item.get("attach", []))
+    assert all(isinstance(item, dict) for item in rendered_prepared_config)
+    rendered_attachments = [attachment for item in rendered_prepared_config for attachment in item.get("attach", [])]
+    assert all(isinstance(attachment, dict) for attachment in rendered_attachments)
+    assert any(attachment.get("deploy") is False for attachment in rendered_attachments)
 
     gathered_config = Templar(loader=loader, variables=integration_variables).template(gathered_expression)
 
