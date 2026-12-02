@@ -192,21 +192,35 @@ def _get_requested_virtual_peer_link_pair(proposed_item: Any) -> tuple[Any, Any]
     return switch_id, peer_switch_id
 
 
+def _existing_pair_uses_virtual_peer_link(nrm: Any, proposed_item: Any) -> bool:
+    """Return True when the stored pair, in either switch order, already has useVirtualPeerLink=true."""
+    existing = getattr(nrm, "existing", None)
+    get_identifier_value = getattr(proposed_item, "get_identifier_value", None)
+    if existing is None or not callable(get_identifier_value):
+        return False
+    existing_item = existing.get(get_identifier_value())
+    return getattr(existing_item, "use_virtual_peer_link", None) is True
+
+
 def validate_proposed_fabric_peering_support(nrm: Any, proposed_item: Any) -> None:
     """
     Check fabric peering support for an explicitly requested virtual peer link.
 
     This preflight runs before the state machine computes diffs, in both normal
     and check mode, so the support result is evaluated from raw user intent
-    rather than from the reconciled payload and is reported even when the pair
-    already matches controller state. Only an explicit
+    rather than from the reconciled payload. Only an explicit
     ``use_virtual_peer_link: true`` triggers the lookup; the default or an
-    explicit ``false`` performs no controller request. Unsupported fabric
-    peering produces a warning and never blocks the pair request. Support
-    responses are cached per switch on the state machine for the module run.
+    explicit ``false`` performs no controller request. The lookup is also
+    skipped when the stored pair already uses a virtual peer link: Nexus
+    Dashboard has applied the request, so an unchanged replay makes no extra
+    controller request and reports no warning. Unsupported fabric peering
+    produces a warning and never blocks the pair request. Support responses are
+    cached per switch on the state machine for the module run.
     """
     requested_pair = _get_requested_virtual_peer_link_pair(proposed_item)
     if requested_pair is None:
+        return
+    if _existing_pair_uses_virtual_peer_link(nrm, proposed_item):
         return
     switch_id, peer_switch_id = requested_pair
 

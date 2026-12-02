@@ -123,12 +123,13 @@ def test_manage_vpc_pair_resources_00020_refresh_failure_with_no_logged_change_r
 
 
 @pytest.mark.parametrize("check_mode", [False, True])
-def test_manage_vpc_pair_resources_00030_fabric_peering_check_runs_before_no_diff_decision(check_mode, monkeypatch):
-    """Unsupported fabric peering is reported from raw intent even when the pair needs no write."""
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
+def test_manage_vpc_pair_resources_00035_stored_virtual_peer_link_replay_skips_fabric_peering_check(check_mode, state, monkeypatch):
+    """An unchanged replay of a stored virtual peer link makes no controller request and reports no warning."""
     requested = VpcPairModel.from_config({"switch_id": "SER-A", "peer_switch_id": "SER-B", "use_virtual_peer_link": True})
     existing = VpcPairModel.from_response({"switchId": "SER-A", "peerSwitchId": "SER-B", "useVirtualPeerLink": True})
     warnings = []
-    module = SimpleNamespace(params={"fabric_name": "fab1", "state": "merged"}, check_mode=check_mode, warn=warnings.append)
+    module = SimpleNamespace(params={"fabric_name": "fab1", "state": state}, check_mode=check_mode, warn=warnings.append)
 
     state_machine = object.__new__(VpcPairStateMachine)
     state_machine.module = module
@@ -137,21 +138,16 @@ def test_manage_vpc_pair_resources_00030_fabric_peering_check_runs_before_no_dif
     state_machine.model_orchestrator = Mock()
     state_machine.logs = []
     state_machine.fabric_type = None
-    state_machine.fabric_peering_support = {}
+    nd_factory = Mock()
+    support_lookup = Mock()
+    monkeypatch.setattr(actions, "NDModuleV2", nd_factory)
+    monkeypatch.setattr(validation, "_get_pairing_support_details", support_lookup)
 
-    looked_up = []
+    state_machine._manage_create_update_state(state, [])
 
-    def _support_lookup(nd_v2, fabric_name, switch_id, component_type, timeout=None):
-        looked_up.append(switch_id)
-        return {"isVpcFabricPeeringSupported": False, "status": "Unsupported on this platform"}
-
-    monkeypatch.setattr(actions, "NDModuleV2", lambda module: object())
-    monkeypatch.setattr(validation, "_get_pairing_support_details", _support_lookup)
-
-    state_machine._manage_create_update_state("merged", [])
-
-    assert looked_up == ["SER-A", "SER-B"]
-    assert len([warning for warning in warnings if "VPC fabric peering is not supported" in warning]) == 2
+    nd_factory.assert_not_called()
+    support_lookup.assert_not_called()
+    assert warnings == []
     assert [log["status"] for log in state_machine.logs] == ["no_change"]
     state_machine.model_orchestrator.create.assert_not_called()
     state_machine.model_orchestrator.update.assert_not_called()
@@ -207,9 +203,10 @@ def test_manage_vpc_pair_resources_00040_create_warns_virtual_peer_link_was_igno
 
 def test_manage_vpc_pair_resources_00050_check_mode_warnings_mirror_real_run(monkeypatch):
     """Check mode reports the same status and the same warnings as a real run, without the post-write lookup."""
-    real, real_warnings, _ = _run_unsupported_virtual_peer_link_create(monkeypatch, check_mode=False)
+    real, real_warnings, real_lookups = _run_unsupported_virtual_peer_link_create(monkeypatch, check_mode=False)
     check, check_warnings, check_lookups = _run_unsupported_virtual_peer_link_create(monkeypatch, check_mode=True)
 
+    assert real_lookups == ["SER-A"]
     assert check_lookups == []
     assert [log["status"] for log in check.logs] == [log["status"] for log in real.logs] == ["created"]
     assert len(check_warnings) == len(real_warnings) == 3
