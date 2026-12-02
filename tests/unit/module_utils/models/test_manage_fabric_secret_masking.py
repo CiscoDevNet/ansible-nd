@@ -54,6 +54,22 @@ IBGP_SECRET_FIELDS = [
 ]
 
 
+def test_keychain_containers_keep_masking_secret_leaves() -> None:
+    for model in (FabricIbgpModel, FabricAiIbgpVxlanModel, FabricEbgpModel, FabricAiEbgpVxlanModel):
+        management = model.get_argument_spec()["config"]["options"]["management"]["options"]
+        lists = ("isis_keys", "ospf_keys", "pim_keys") if model in (FabricIbgpModel, FabricAiIbgpVxlanModel) else ("pim_keys",)
+        for name in lists:
+            assert management[name]["no_log"] is False
+            assert management[name]["options"]["key_string"]["no_log"] is True
+
+
+def test_key_management_server_endpoint_is_nonsecret() -> None:
+    for model in (FabricIbgpModel, FabricAiIbgpVxlanModel):
+        management = model.get_argument_spec()["config"]["options"]["management"]["options"]
+        assert management["key_management_entity_server_ip"]["no_log"] is False
+        assert management["key_management_entity_server_port"]["no_log"] is False
+
+
 # =============================================================================
 # eBGP secret handling
 # =============================================================================

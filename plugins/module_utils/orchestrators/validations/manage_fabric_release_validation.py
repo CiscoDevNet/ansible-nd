@@ -138,7 +138,7 @@ class ManageFabricReleaseValidationMixin:
                 raise ValueError(f"Controller default on {path!r} must declare a version boundary")
             if minimum is not None and maximum is not None and minimum >= maximum:
                 raise ValueError(f"Controller default on {path!r} has an invalid version interval")
-            for previous_minimum, previous_maximum, _ in intervals:
+            for previous_minimum, previous_maximum, previous_value in intervals:
                 separated = (maximum is not None and previous_minimum is not None and maximum <= previous_minimum) or (
                     previous_maximum is not None and minimum is not None and previous_maximum <= minimum
                 )

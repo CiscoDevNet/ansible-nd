@@ -91,7 +91,7 @@ def test_address_validation_keeps_defaults_nonnullable_strings_and_ansible_omiss
     schema = management_class.model_json_schema(by_alias=False)["properties"]
     spec = model_class.get_argument_spec()["config"]["options"]["management"]["options"]
 
-    for field, alias, default, _ in ADDRESS_FIELDS:
+    for field, alias, default, explicit_value in ADDRESS_FIELDS:
         assert payload[alias] == default
         assert field not in model.management.model_fields_set
         assert management_class.model_fields[field].annotation is str

@@ -325,7 +325,7 @@ def test_native_defaults_create_and_repeat_without_writes(version: str, state: s
     config = _minimal_config()
     created = _memory_run(backend, config, state, version)
     assert created.output.format()["changed"] is True
-    assert [operation for operation, _ in backend["writes"]] == ["create"]
+    assert [operation for operation, payload in backend["writes"]] == ["create"]
     management = backend["response"]["management"]
     assert management["fabricMtu"] == management["l2HostInterfaceMtu"] == 9198
     assert management["nxapi"] is management["nxapiHttp"] is True
@@ -352,7 +352,7 @@ def test_scoped_out_management_controls_survive_updates_and_repeated_exact_state
     config["management"]["performance_monitoring"] = not backend["response"]["management"]["performanceMonitoring"]
     updated = _memory_run(backend, config, state, version)
     assert updated.output.format()["changed"] is True
-    assert [operation for operation, _ in backend["writes"]] == ["update"]
+    assert [operation for operation, payload in backend["writes"]] == ["update"]
     for alias, value in opaque.items():
         assert backend["response"]["management"][alias] == value
     assert _memory_run(backend, config, state, version).output.format()["changed"] is False
@@ -401,7 +401,7 @@ def test_expanded_asn_fails_before_any_callback_on_4_2_and_repeats_cleanly_on_4_
     assert _memory_run(newer, config, state, "4.3.1").output.format()["changed"] is True
     assert newer["response"]["management"]["bgpAsn"] == bgp_asn
     assert _memory_run(newer, config, state, "4.3.1").output.format()["changed"] is False
-    assert [operation for operation, _ in newer["writes"]] == ["create"]
+    assert [operation for operation, payload in newer["writes"]] == ["create"]
 
 
 @pytest.mark.parametrize("version", ("4.2.1", "4.3.1"))

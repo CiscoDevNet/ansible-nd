@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-import re
-
 from typing import Annotated, Any, ClassVar, Literal
 
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
@@ -1190,6 +1188,7 @@ class VxlanIbgpManagementModel(FabricManagementModel):
         description="Key Management Entity server ipv4 address",
         default=None,
         pattern="^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$",
+        json_schema_extra={"secret": False},
     )
     key_management_entity_server_port: int = Field(
         alias="keyManagementEntityServerPort",
@@ -1197,6 +1196,7 @@ class VxlanIbgpManagementModel(FabricManagementModel):
         default=0,
         ge=0,
         le=65535,
+        json_schema_extra={"secret": False},
     )
     trustpoint_label: str | None = Field(
         alias="trustpointLabel",
@@ -1884,7 +1884,7 @@ class VxlanIbgpManagementModel(FabricManagementModel):
         default=False,
     )
     isis_keys: Annotated[list[KeychainKeyEntryModel] | None, NDMinimumVersion("4.3.1")] = Field(
-        alias="isisKeys", description="IS-IS keychain entries.", default=None
+        alias="isisKeys", description="IS-IS keychain entries.", default=None, json_schema_extra={"secret": False}
     )
     ntp_auth_algorithm: Annotated[Literal["aes128cmac", "md5"] | None, NDMinimumVersion("4.3.1")] = Field(
         alias="ntpAuthAlgorithm",
@@ -1970,7 +1970,7 @@ class VxlanIbgpManagementModel(FabricManagementModel):
         default=40,
     )
     ospf_keys: Annotated[list[KeychainKeyEntryModel] | None, NDMinimumVersion("4.3.1")] = Field(
-        alias="ospfKeys", description="OSPF keychain entries.", default=None
+        alias="ospfKeys", description="OSPF keychain entries.", default=None, json_schema_extra={"secret": False}
     )
     ospf_log_adj_changes: Annotated[bool | None, NDMinimumVersion("4.3.1")] = Field(
         alias="ospfLogAdjChanges",
@@ -1999,7 +1999,7 @@ class VxlanIbgpManagementModel(FabricManagementModel):
         default=False,
     )
     pim_keys: Annotated[list[KeychainKeyEntryModel] | None, NDMinimumVersion("4.3.1")] = Field(
-        alias="pimKeys", description="PIM keychain entries.", default=None
+        alias="pimKeys", description="PIM keychain entries.", default=None, json_schema_extra={"secret": False}
     )
     system_qos_classification: Annotated[bool | None, NDMinimumVersion("4.3.1")] = Field(
         alias="systemQosClassification",

@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Annotated, Any, ClassVar, Literal
 
 from ansible_collections.cisco.nd.plugins.module_utils.models.release_metadata import (
@@ -480,7 +479,10 @@ class VxlanEbgpManagementModel(FabricManagementModel):
     )
     mvpn_vrf_route_import_id_range: str | None = Field(
         alias="mvpnVrfRouteImportIdRange",
-        description="MVPN VRI ID (minimum: 1, maximum: 65535) for vPC, applicable when TRM enabled with IPv6 underlay, or mvpnVrfRouteImportId enabled with IPv4 underlay",
+        description=(
+            "MVPN VRI ID (minimum: 1, maximum: 65535) for vPC, applicable when TRM enabled with IPv6 underlay, "
+            "or mvpnVrfRouteImportId enabled with IPv4 underlay"
+        ),
         default=None,
         pattern="^(\\d{1,5}|[1-9]\\d{0,4}-[1-9]\\d{0,4})(,(\\d{1,5}|[1-9]\\d{0,4}-[1-9]\\d{0,4}))*$",
     )
@@ -905,7 +907,10 @@ class VxlanEbgpManagementModel(FabricManagementModel):
     )
     leaf_tor_vpc_port_channel_id_range: str = Field(
         alias="leafTorVpcPortChannelIdRange",
-        description="Specify vPC/Port-channel ID range (minimum: 1, maximum: 4096), this range is used for auto-allocating vPC/Port-Channel IDs for leaf-tor pairings",
+        description=(
+            "Specify vPC/Port-channel ID range (minimum: 1, maximum: 4096), this range is used for "
+            "auto-allocating vPC/Port-Channel IDs for leaf-tor pairings"
+        ),
         default="1-499",
         json_schema_extra={"nd_integer_range": {"minimum": 1, "maximum": 4096}},
     )
@@ -1136,12 +1141,18 @@ class VxlanEbgpManagementModel(FabricManagementModel):
     # default changed between ND 4.2.1 ("26") and 4.3.1 ("24-31").
     roce_v2: str | None = Field(
         alias="roceV2",
-        description="DSCP for RDMA traffic: numeric (0-63) with ranges/comma, named values (af11,af12,af13,af21,af22,af23,af31,af32,af33,af41,af42,af43,cs1,cs2,cs3,cs4,cs5,cs6,cs7,default,ef)",
+        description=(
+            "DSCP for RDMA traffic: numeric (0-63) with ranges/comma, named values "
+            "(af11,af12,af13,af21,af22,af23,af31,af32,af33,af41,af42,af43,cs1,cs2,cs3,cs4,cs5,cs6,cs7,default,ef)"
+        ),
         default=None,
         max_length=256,
     )
     cnp: str = Field(
-        description="DSCP value for Congestion Notification: numeric (0-63) with ranges/comma, named values (af11,af12,af13,af21,af22,af23,af31,af32,af33,af41,af42,af43,cs1,cs2,cs3,cs4,cs5,cs6,cs7,default,ef)",
+        description=(
+            "DSCP value for Congestion Notification: numeric (0-63) with ranges/comma, named values "
+            "(af11,af12,af13,af21,af22,af23,af31,af32,af33,af41,af42,af43,cs1,cs2,cs3,cs4,cs5,cs6,cs7,default,ef)"
+        ),
         default="48",
         max_length=256,
     )
@@ -1199,20 +1210,29 @@ class VxlanEbgpManagementModel(FabricManagementModel):
     )
     flowlet_aging: int | None = Field(
         alias="flowletAging",
-        description="Flowlet aging timer in microseconds. Valid range depends on platform: Cloud Scale (CS)=1-2000000 (default 500), Silicon One (S1)=1-1024 (default 256)",
+        description=(
+            "Flowlet aging timer in microseconds. Valid range depends on platform: "
+            "Cloud Scale (CS)=1-2000000 (default 500), Silicon One (S1)=1-1024 (default 256)"
+        ),
         default=None,
         ge=1,
         le=2000000,
     )
     flowlet_dscp: str = Field(
         alias="flowletDscp",
-        description="DSCP values for flowlet load balancing: numeric (0-63) with ranges/comma, named values (af11,af12,af13,af21,af22,af23,af31,af32,af33,af41,af42,af43,cs1,cs2,cs3,cs4,cs5,cs6,cs7,default,ef)",
+        description=(
+            "DSCP values for flowlet load balancing: numeric (0-63) with ranges/comma, named values "
+            "(af11,af12,af13,af21,af22,af23,af31,af32,af33,af41,af42,af43,cs1,cs2,cs3,cs4,cs5,cs6,cs7,default,ef)"
+        ),
         default="",
         max_length=256,
     )
     per_packet_dscp: str = Field(
         alias="perPacketDscp",
-        description="DSCP values for per-packet load balancing: numeric (0-63) with ranges/comma, named values (af11,af12,af13,af21,af22,af23,af31,af32,af33,af41,af42,af43,cs1,cs2,cs3,cs4,cs5,cs6,cs7,default,ef)",
+        description=(
+            "DSCP values for per-packet load balancing: numeric (0-63) with ranges/comma, named values "
+            "(af11,af12,af13,af21,af22,af23,af31,af32,af33,af41,af42,af43,cs1,cs2,cs3,cs4,cs5,cs6,cs7,default,ef)"
+        ),
         default="",
         max_length=256,
     )
@@ -1535,7 +1555,7 @@ class VxlanEbgpManagementModel(FabricManagementModel):
         default=False,
     )
     pim_keys: Annotated[list[KeychainKeyEntryModel] | None, NDMinimumVersion("4.3.1")] = Field(
-        alias="pimKeys", description="PIM keychain entries.", default=None
+        alias="pimKeys", description="PIM keychain entries.", default=None, json_schema_extra={"secret": False}
     )
 
     @field_validator("overlay_mode", mode="before")

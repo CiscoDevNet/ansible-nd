@@ -15,18 +15,6 @@
       output_level: '{{ api_key_output_level | default("debug") }}'
 
 #############################################################################
-# CLEANUP - Ensure clean state before tests
-#############################################################################
-- name: Clean up any existing test fabrics before starting tests
-  cisco.nd.nd_manage_fabric_ai_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ ai_ibgp_test_fabric_merged }}"
-      - fabric_name: "{{ ai_ibgp_test_fabric_replaced }}"
-  tags: always
-
-#############################################################################
 # TEST 1: STATE MERGED - Create fabric using merged state
 #############################################################################
 - name: "TEST 1a: Create AI iBGP VXLAN fabric using state merged (first run)"
@@ -222,7 +210,6 @@
       - fabric_name: "{{ ai_ibgp_gathered_exact.gathered[0].fabric_name }}"
         license_tier: "{{ ai_ibgp_gathered_exact.gathered[0].license_tier }}"
         security_domain: "{{ ai_ibgp_gathered_exact.gathered[0].security_domain }}"
-        alert_suspend: "{{ ai_ibgp_gathered_exact.gathered[0].alert_suspend }}"
         telemetry_collection: "{{ ai_ibgp_gathered_exact.gathered[0].telemetry_collection }}"
   register: ai_ibgp_gathered_all_fields
   tags: [test_gathered]
@@ -885,28 +872,6 @@
     fail_msg: "fabric_mtu was mutated by an invalid config_actions run"
     success_msg: "fabric_mtu remained 9216 - invalid config_actions never mutated ND"
   tags: [test_config_actions]
-
-- name: "TEST 4 CLEANUP: Delete config_actions test fabric"
-  cisco.nd.nd_manage_fabric_ai_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ ai_ibgp_test_fabric_config_actions }}"
-  ignore_errors: true
-  tags: [test_config_actions, cleanup, always]
-
-#############################################################################
-# FINAL CLEANUP - Clean up all test fabrics
-#############################################################################
-- name: "CLEANUP: Delete all AI iBGP VXLAN test fabrics"
-  cisco.nd.nd_manage_fabric_ai_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ ai_ibgp_test_fabric_merged }}"
-      - fabric_name: "{{ ai_ibgp_test_fabric_replaced }}"
-  ignore_errors: true
-  tags: [cleanup, always]
 
 #############################################################################
 # TEST SUMMARY

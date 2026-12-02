@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import re
 from enum import Enum
 from ipaddress import IPv4Interface
 from typing import Annotated, Any, ClassVar, Literal

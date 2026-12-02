@@ -114,7 +114,7 @@ def test_ntp_model_defaults_are_omitted_before_their_release(model_class, orches
     orchestrator_class(rest_send=_rest_send(version, "replaced")).preflight([model])
     payload = model.to_payload()["management"]
     argspec = model_class.get_argument_spec()["config"]["options"]["management"]["options"]
-    for name, alias, _ in NTP_DEFAULTS:
+    for name, alias, default in NTP_DEFAULTS:
         assert alias not in payload
         assert name not in model.management.model_fields_set
         assert "default" not in argspec[name]

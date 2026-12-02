@@ -923,13 +923,15 @@ class RestSend:  # pylint: disable=too-many-public-methods
         """
         Controller build version string (e.g. ``"4.2.1.10"``), or ``None`` when unknown.
 
-        Fetched once from the sender's connection (``get_build_version``) and cached. Not all
-        senders expose a connection (the file-based test sender does not), so callers
-        may also set this directly to drive version-gated behaviour in unit tests.
+        Fetched once using the sender's ``get_build_version`` or legacy ``get_version``
+        method and cached. Not all senders expose a connection, so callers may also
+        set this directly to drive version-gated behavior in unit tests.
         """
         if not self._controller_build_version_resolved:
             self._controller_build_version_resolved = True
             getter = getattr(self._sender, "get_build_version", None)
+            if not callable(getter):
+                getter = getattr(self._sender, "get_version", None)
             if callable(getter):
                 try:
                     self._controller_build_version = getter()
@@ -941,6 +943,15 @@ class RestSend:  # pylint: disable=too-many-public-methods
     def controller_build_version(self, value: Optional[str]):
         self._controller_build_version = value
         self._controller_build_version_resolved = True
+
+    @property
+    def controller_version(self) -> Optional[str]:
+        """Return the controller build version for legacy callers."""
+        return self.controller_build_version
+
+    @controller_version.setter
+    def controller_version(self, value: Optional[str]):
+        self.controller_build_version = value
 
     @property
     def controller_product_version(self) -> Optional[str]:

@@ -31,7 +31,7 @@ def test_ibgp_cli_text_preserves_authored_whitespace_across_round_trip() -> None
     proposed = FabricIbgpModel.from_config(
         {
             "fabric_name": "ibgp1",
-            "management": {"bgp_asn": "65001", **{field: AUTHORED_TEXT for field, _ in TEXT_FIELDS}},
+            "management": {"bgp_asn": "65001", **{field: AUTHORED_TEXT for field, wire_field in TEXT_FIELDS}},
         }
     )
     existing = FabricIbgpModel.from_response(
@@ -42,7 +42,7 @@ def test_ibgp_cli_text_preserves_authored_whitespace_across_round_trip() -> None
                 "type": "vxlanIbgp",
                 "bgpAsn": "65001",
                 "siteId": "65001",
-                **{wire_field: AUTHORED_TEXT for _, wire_field in TEXT_FIELDS},
+                **{wire_field: AUTHORED_TEXT for field, wire_field in TEXT_FIELDS},
             },
         }
     )
@@ -59,7 +59,7 @@ def test_ibgp_cli_text_preserves_authored_whitespace_across_round_trip() -> None
     assert proposed.get_diff(existing, exclude_unset=True) is True
 
     options = FabricIbgpModel.get_argument_spec()["config"]["options"]["management"]["options"]
-    assert all(options[field]["type"] == "str" for field, _ in TEXT_FIELDS)
+    assert all(options[field]["type"] == "str" for field, wire_field in TEXT_FIELDS)
 
 
 def test_ibgp_cli_text_preserves_whitespace_on_assignment() -> None:
@@ -67,6 +67,6 @@ def test_ibgp_cli_text_preserves_whitespace_on_assignment() -> None:
     model = FabricIbgpModel.from_config({"fabric_name": "ibgp1", "management": {"bgp_asn": "65001"}})
     assert model.management is not None
 
-    for field, _ in TEXT_FIELDS:
+    for field, wire_field in TEXT_FIELDS:
         setattr(model.management, field, AUTHORED_TEXT)
         assert getattr(model.management, field) == AUTHORED_TEXT

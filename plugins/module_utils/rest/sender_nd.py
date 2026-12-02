@@ -165,6 +165,10 @@ class Sender:
             raise ValueError(msg) from error
 
     def get_build_version(self) -> Optional[str]:
+        """Return the ND controller build version using the sender's version hook."""
+        return self.get_version()
+
+    def get_version(self) -> Optional[str]:
         """Return the ND controller build version (e.g. ``"4.2.1.10"``) via the HttpApi plugin."""
         if self._connection is None:
             self._connection = Connection(self.ansible_module._socket_path)  # pylint: disable=protected-access

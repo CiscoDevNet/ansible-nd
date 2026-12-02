@@ -78,7 +78,7 @@ def test_ebgp_address_checks_preserve_all_defaults_nonnullable_types_and_omissio
     payload = model.to_payload()["management"]
     spec = model_class.get_argument_spec()["config"]["options"]["management"]["options"]
     schema = management_class.model_json_schema(by_alias=False)["properties"]
-    for field, alias, default, _ in ADDRESS_FIELDS:
+    for field, alias, default, explicit_value in ADDRESS_FIELDS:
         assert payload[alias] == default
         assert field not in model.management.model_fields_set
         assert management_class.model_fields[field].annotation is str

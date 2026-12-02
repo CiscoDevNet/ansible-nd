@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -15,6 +16,15 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.validations
     ND_4_3_1,
     parse_controller_product_version,
 )
+
+
+def parse_controller_version(value: object) -> tuple[int, int, int] | None:
+    """Return the ND major/minor/patch tuple from a build-version value."""
+    match = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:\.|$)", str(value or ""))
+    if match is None:
+        return None
+    major, minor, patch = match.groups()
+    return int(major), int(minor), int(patch)
 
 
 class ManageFabricBgpValidationMixin:

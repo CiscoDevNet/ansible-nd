@@ -277,10 +277,10 @@ def _complete_supplied_model_list_items(model: NDBaseModel, data: dict[str, Any]
         if isinstance(value, NDBaseModel) and isinstance(data[alias], dict):
             _complete_supplied_model_list_items(value, data[alias])
             continue
-        annotation, _ = _unwrap_optional(field.annotation)
+        annotation = _unwrap_optional(field.annotation)[0]
         if get_origin(annotation) is not list:
             continue
-        item_type, _ = _unwrap_optional(get_args(annotation)[0])
+        item_type = _unwrap_optional(get_args(annotation)[0])[0]
         if not isinstance(item_type, type) or not issubclass(item_type, NDBaseModel):
             continue
         if not isinstance(value, list) or not isinstance(data[alias], list) or len(value) != len(data[alias]):
@@ -403,6 +403,9 @@ def _build_options_from_model(model_cls, exclude_fields: set[str] | None = None)
         # no_log lets Ansible scrub the real value from task args, results, and error text.
         if _is_secret_field(field_info, inner_type):
             spec["no_log"] = True
+        elif isinstance(field_info.json_schema_extra, dict) and field_info.json_schema_extra.get("secret") is False:
+            # Explicitly classify nonsecret fields with key-like names. Ansible still masks secret suboptions.
+            spec["no_log"] = False
 
         options[field_name] = spec
 

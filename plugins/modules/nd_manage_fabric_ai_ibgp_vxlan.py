@@ -34,7 +34,7 @@ options:
       Criteria within one list item use AND semantics, while multiple list items use OR semantics.
     - Omitted properties are not used as gathered filter criteria, even when those properties have documented defaults.
     - "Supported gathered filter properties: O(config.fabric_name), O(config.license_tier),
-      O(config.security_domain), O(config.alert_suspend), and O(config.telemetry_collection)."
+      O(config.security_domain), and O(config.telemetry_collection)."
     - Other properties, including properties under O(config.management), are not supported as gathered filter criteria.
     type: list
     elements: dict
@@ -2558,7 +2558,6 @@ EXAMPLES = r"""
       - fabric_name: ai_ibgp_fabric_east
       - license_tier: premier
         security_domain: production
-        alert_suspend: disabled
         telemetry_collection: true
   register: filtered_result
 """
