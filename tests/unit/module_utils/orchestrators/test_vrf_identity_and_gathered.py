@@ -116,8 +116,9 @@ def test_bgp_pair_and_sparse_updates_converge_through_actual_state_preparation(m
             assert sum(call["verb"].value == "GET" for call in calls) == 1
             writes = [call for call in calls if call["verb"].value != "GET"]
             assert len(writes) == int(expected and not check)
-            gathered = sm.existing.get(("BLUE", "FAB")).to_gathered_config()
-            assert gathered["bgp_passwd_encrypt"] == intent["bgp_passwd_encrypt"]
+            stored = sm.existing.get(("BLUE", "FAB"))
+            assert "bgp_passwd_encrypt" not in stored.to_gathered_config()
+            assert stored._public_config_with_bgp_key_type()["bgp_passwd_encrypt"] == intent["bgp_passwd_encrypt"]
             if writes:
                 payload = writes[0]["data"]
                 wire_key = {"3des": 3, "type6": 6, "type7": 7}[intent["bgp_passwd_encrypt"]] if version.startswith("4.2.") else intent["bgp_passwd_encrypt"]
@@ -364,6 +365,68 @@ def test_replacement_without_password_preserves_the_controller_credential(monkey
         fabric = writes[0]["data"]["fabricData"]
         assert fabric["bgpPassword"] == "aabbccdd"
         assert fabric["bgpPasswordKeyType"] == observed["fabricData"]["bgpPasswordKeyType"]
+
+
+@pytest.mark.parametrize("version", ["4.2.1.10", "4.3.1.175"])
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize("check", [False, True])
+def test_gathered_vrf_with_a_bgp_password_replays_unchanged_in_every_state(monkeypatch, version, state, check):
+    strategy = _strategy("standalone")
+    observed = _readback(strategy)
+    observed.setdefault("fabricData", {}).update(bgpPassword="aabbccdd", bgpPasswordKeyType=7 if version.startswith("4.2.") else "type7")
+
+    coordinator, calls = _coordinator(monkeypatch, strategy, "gathered", [observed], version=version)
+    gathered = coordinator._handle_standalone_workflow({"fabric_name": "FAB", "state": "gathered", "config": []}, strategy.fabric_type)["gathered"]
+    assert "aabbccdd" not in str(gathered)
+    assert not {"bgp_password", "bgp_passwd_encrypt"}.intersection(gathered[0])
+
+    coordinator, calls = _coordinator(monkeypatch, strategy, state, [observed], check=check, version=version)
+    result = coordinator._handle_standalone_workflow({"fabric_name": "FAB", "state": state, "config": gathered}, strategy.fabric_type)
+    assert result["changed"] is False
+    assert not [call for call in calls if call["verb"].value != "GET" and getattr(call.get("operation_type"), "value", None) != "query"]
+
+
+def _user_defined_readback():
+    return {
+        "fabricName": "FAB",
+        "vrfName": "BLUE",
+        "vrfId": 50001,
+        "vrfType": "userDefined",
+        "vrfTemplateName": "probe359_VRF",
+        "vrfExtensionTemplateName": "Default_VRF_Extension_Universal",
+        "vrfTemplateConfig": {"vrfName": "BLUE", "vrfId": "50001", "vlanId": "2359", "nveId": "1", "bgpPassword": "aabbccdd", "bgpPasswordKeyType": "3"},
+    }
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
+@pytest.mark.parametrize("check", [False, True])
+def test_gathered_user_defined_vrf_keeps_template_config_and_replays_unchanged(monkeypatch, state, check):
+    strategy = _strategy("standalone")
+    observed = _user_defined_readback()
+    coordinator, calls = _coordinator(monkeypatch, strategy, "gathered", [observed], version="4.2.1.10")
+    gathered = coordinator._handle_standalone_workflow({"fabric_name": "FAB", "state": "gathered", "config": []}, strategy.fabric_type)["gathered"]
+    assert "aabbccdd" not in str(gathered)
+    assert gathered[0]["vrf_id"] == 50001
+    assert gathered[0]["vrf_template_config"] == {"vrfName": "BLUE", "vrfId": "50001", "vlanId": "2359", "nveId": "1", "bgpPasswordKeyType": "3"}
+
+    coordinator, calls = _coordinator(monkeypatch, strategy, state, [observed], check=check, version="4.2.1.10")
+    result = coordinator._handle_standalone_workflow({"fabric_name": "FAB", "state": state, "config": gathered}, strategy.fabric_type)
+    assert result["changed"] is False
+    assert not [call for call in calls if call["verb"].value != "GET" and getattr(call.get("operation_type"), "value", None) != "query"]
+
+
+@pytest.mark.parametrize("state", ["replaced", "overridden"])
+def test_replacement_without_template_config_keeps_the_nd_template_config(monkeypatch, state):
+    strategy = _strategy("standalone")
+    observed = _user_defined_readback()
+    coordinator, calls = _coordinator(monkeypatch, strategy, state, [observed], version="4.2.1.10")
+    intent = {"vrf_name": "BLUE", "vrf_id": 50001, "vrf_template_name": "probe359_VRF", "vrf_extension_template_name": "Other_VRF_Extension"}
+    result = coordinator._handle_standalone_workflow({"fabric_name": "FAB", "state": state, "config": [intent]}, strategy.fabric_type)
+    writes = [call for call in calls if call["verb"].value != "GET" and getattr(call.get("operation_type"), "value", None) != "query"]
+    assert result["changed"] is True
+    assert len(writes) == 1
+    assert writes[0]["data"]["vrfExtensionTemplateName"] == "Other_VRF_Extension"
+    assert writes[0]["data"]["vrfTemplateConfig"] == observed["vrfTemplateConfig"]
 
 
 @pytest.mark.parametrize("state", ["replaced", "overridden"])

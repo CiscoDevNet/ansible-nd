@@ -399,7 +399,7 @@ class Results:
 
         # Masks secret-keyed values in the stored public copies of each call's
         # payload and response (the -vvv api_payload/api_response output).
-        self.redactor: Optional[SecretRedactor] = None
+        self.redactor: SecretRedactor | None = None
 
         msg = f"ENTERED {self.class_name}():"
         self.log.debug(msg)

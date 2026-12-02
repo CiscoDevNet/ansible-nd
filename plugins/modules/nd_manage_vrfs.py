@@ -155,6 +155,10 @@ options:
           - Custom VRF template parameters.
           - Supplying custom template fields makes the module use the user-defined VRF schema.
           - Values must be strings as required by the ND schema.
+          - Entries whose keys name a credential, for example C(bgpPassword), are masked in module output and omitted
+            from gathered output. Other entries are returned as is.
+          - With O(state=replaced) or O(state=overridden), omitting this option keeps the template parameters on ND,
+            and omitted credential entries keep their ND values. Set it to V({}) to clear the template parameters.
         type: dict
       default_security_action:
         description:

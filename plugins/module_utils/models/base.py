@@ -7,6 +7,7 @@ from __future__ import absolute_import, division, print_function
 from abc import ABC
 from copy import deepcopy
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Tuple, Union, get_args, get_origin
+import re
 import types
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
@@ -17,6 +18,13 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
     model_validator,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.utils import NO_LOG_PLACEHOLDER, has_removals, issubset
+
+# Credential-named keys inside template mappings. Key types and key-chain names are metadata, not secrets.
+_CREDENTIAL_KEY = re.compile(
+    r"password|passwd|passphrase|secret|psk|token|auth_?key|authentication_?key|key_?string|sec_?key|bgp_?key|private_?key",
+    re.IGNORECASE,
+)
+_CREDENTIAL_METADATA_KEY = re.compile(r"(encryption_?type|key_?type|passwd_?encrypt|keychain_?name|key_?chain_?prefix)$", re.IGNORECASE)
 
 
 def _strip_none_values(data):
@@ -274,6 +282,7 @@ class NDBaseModel(BaseModel, ABC):
             "nested": tuple(nested),
             "has_sensitive": has_sensitive,
             "mask_keys": frozenset(tagged["secret"][0] | tagged["secret"][1] | tagged["sensitive_container"][0] | tagged["sensitive_container"][1]),
+            "container_keys": frozenset(tagged["sensitive_container"][0] | tagged["sensitive_container"][1]),
         }
         cls._nd_sensitive_schema = schema
         return schema
@@ -320,9 +329,10 @@ class NDBaseModel(BaseModel, ABC):
     def sensitive_container_keys(cls, by_alias: bool = False) -> set[str]:
         """Names of fields tagged ``json_schema_extra={"sensitive_container": True}``.
 
-        These are opaque CLI/template blobs, not named passwords. Display dumps
-        replace the whole value with the no-log placeholder; ``to_diff_dict()``
-        and ``to_payload()`` keep the original so a blob change is still a change.
+        These are CLI strings or template mappings, not named passwords. Display
+        dumps replace a CLI string with the no-log placeholder and, in a template
+        mapping, only the credential-named entries; ``to_diff_dict()`` and
+        ``to_payload()`` keep the original so a change is still a change.
         """
         keys = set(cls._direct_sensitive_container_keys(by_alias=by_alias))
         for _field_name, _alias, nested_cls, _is_list in cls._nested_model_fields():
@@ -405,7 +415,7 @@ class NDBaseModel(BaseModel, ABC):
         for key in cls._direct_secret_field_keys(by_alias=False) | cls._direct_secret_field_keys(by_alias=True):
             cls._add_secret_value(values, config_item.get(key))
         for key in cls._direct_sensitive_container_keys(by_alias=False) | cls._direct_sensitive_container_keys(by_alias=True):
-            values.update(cls._secret_strings(config_item.get(key)))
+            values.update(cls._container_secret_strings(config_item.get(key)))
         for field_name, alias, nested_cls, is_list in cls._nested_model_fields():
             raw = config_item.get(field_name)
             if raw is None:
@@ -472,7 +482,7 @@ class NDBaseModel(BaseModel, ABC):
         for field_name in model_cls._direct_secret_field_keys(by_alias=False):
             self._add_secret_value(values, getattr(self, field_name, None))
         for field_name in model_cls._direct_sensitive_container_keys(by_alias=False):
-            values.update(self._secret_strings(getattr(self, field_name, None)))
+            values.update(self._container_secret_strings(getattr(self, field_name, None)))
         for field_name, _alias, _nested_cls, _is_list in model_cls._nested_model_fields():
             value = getattr(self, field_name, None)
             if isinstance(value, NDBaseModel):
@@ -495,6 +505,65 @@ class NDBaseModel(BaseModel, ABC):
         if isinstance(value, (list, tuple, set)):
             return {secret for child in value for secret in NDBaseModel._secret_strings(child)}  # pylint: disable=protected-access
         return set()
+
+    @staticmethod
+    def _is_credential_key(key: Any) -> bool:
+        """True for a template key naming a credential, not its key type or key-chain metadata."""
+        name = str(key)
+        return bool(_CREDENTIAL_KEY.search(name)) and not _CREDENTIAL_METADATA_KEY.search(name)
+
+    @staticmethod
+    def _container_secret_strings(value: Any) -> set[str]:
+        """Secrets in a sensitive container: a CLI string whole, but only the credential-named entries of a template mapping.
+
+        Ansible masks every registered value as a substring of the whole result, so registering ordinary template values
+        such as ``"1"`` would mask every number containing that digit.
+        """
+        if not isinstance(value, dict):
+            return NDBaseModel._secret_strings(value)  # pylint: disable=protected-access
+        values: set[str] = set()
+        for key, child in value.items():
+            if isinstance(child, dict):
+                values.update(NDBaseModel._container_secret_strings(child))  # pylint: disable=protected-access
+            elif NDBaseModel._is_credential_key(key):  # pylint: disable=protected-access
+                values.update(NDBaseModel._secret_strings(child))  # pylint: disable=protected-access
+        return values
+
+    @staticmethod
+    def _mask_container(value: Any) -> Any:
+        """Display copy of a sensitive container: a CLI string becomes the placeholder; a mapping masks credential entries."""
+        if not isinstance(value, dict):
+            return NO_LOG_PLACEHOLDER
+        masked: dict[Any, Any] = {}
+        for key, child in value.items():
+            if isinstance(child, dict):
+                masked[key] = NDBaseModel._mask_container(child)  # pylint: disable=protected-access
+            elif NDBaseModel._is_credential_key(key) and child not in (None, ""):  # pylint: disable=protected-access
+                masked[key] = NO_LOG_PLACEHOLDER
+            else:
+                masked[key] = child
+        return masked
+
+    @staticmethod
+    def _public_container(value: Any) -> Any:
+        """Gathered copy of a sensitive container, or ``None`` to omit it.
+
+        A CLI string is omitted. A mapping keeps its ordinary entries and drops credential-named ones; when nothing is left
+        the key is omitted rather than emitted as ``{}``, because an explicit empty mapping clears the block on replay.
+        """
+        if not isinstance(value, dict):
+            return None
+        public: dict[Any, Any] = {}
+        for key, child in value.items():
+            if isinstance(child, dict):
+                nested = NDBaseModel._public_container(child)  # pylint: disable=protected-access
+                if nested is not None:
+                    public[key] = nested
+            elif not NDBaseModel._is_credential_key(key):  # pylint: disable=protected-access
+                public[key] = child
+        if value and not public:
+            return None
+        return public
 
     def _apply_payload_defaults(self, data: Dict[str, Any], info: SerializationInfo) -> Dict[str, Any]:
         """
@@ -545,7 +614,7 @@ class NDBaseModel(BaseModel, ABC):
         )
         return self._build_payload_nested(data)
 
-    def to_internal_config(self, **kwargs) -> Dict[str, Any]:
+    def to_internal_config(self, **kwargs) -> dict[str, Any]:
         """Return the Ansible config shape with real secret values.
 
         Coordinators and request builders must use this dump, not ``to_config()``.
@@ -566,7 +635,7 @@ class NDBaseModel(BaseModel, ABC):
         """
         return self._dump_config(mask_secrets=True, **kwargs)
 
-    def _dump_config(self, *, mask_secrets: bool, **kwargs) -> Dict[str, Any]:
+    def _dump_config(self, *, mask_secrets: bool, **kwargs) -> dict[str, Any]:
         """Dump snake_case config; optionally replace tagged secrets for display."""
         data = self.model_dump(
             by_alias=False,
@@ -580,7 +649,7 @@ class NDBaseModel(BaseModel, ABC):
         self._apply_config_exclude_scope(data)
         return data
 
-    def _mask_secrets_in_mapping(self, data: Dict[str, Any]) -> None:
+    def _mask_secrets_in_mapping(self, data: dict[str, Any]) -> None:
         """Replace tagged secrets in a snake_case config mapping, including nested models."""
         if not isinstance(data, dict) or not type(self)._has_sensitive_fields():
             return
@@ -605,13 +674,14 @@ class NDBaseModel(BaseModel, ABC):
                     nested_cls.mask_secrets_in_mapping(nested)
 
     @classmethod
-    def mask_secrets_in_mapping(cls, data: Dict[str, Any]) -> None:
+    def mask_secrets_in_mapping(cls, data: dict[str, Any]) -> None:
         """Mask this class's direct secret and sensitive-container keys."""
         if not isinstance(data, dict):
             return
-        for key in cls._sensitive_schema()["mask_keys"]:
+        schema = cls._sensitive_schema()
+        for key in schema["mask_keys"]:
             if key in data and data[key] not in (None, ""):
-                data[key] = NO_LOG_PLACEHOLDER
+                data[key] = cls._mask_container(data[key]) if key in schema["container_keys"] else NO_LOG_PLACEHOLDER
 
     def _apply_config_exclude_scope(self, data: Dict[str, Any]) -> None:
         """Apply each nested model's config exclusions to a config-mode dump.
@@ -637,20 +707,21 @@ class NDBaseModel(BaseModel, ABC):
                     if isinstance(child, NDBaseModel) and isinstance(child_data, dict):
                         child._apply_config_exclude_scope(child_data)  # pylint: disable=protected-access
 
-    def to_gathered_config(self, **kwargs) -> Dict[str, Any]:
+    def to_gathered_config(self, **kwargs) -> dict[str, Any]:
         """Convert the model to replay-safe gathered configuration.
 
         Most resources use the normal Ansible config representation. Models
         containing write-only fields may override this method to omit values that
         cannot be read back from the controller and therefore cannot safely be
-        replayed as declarative input. Sensitive CLI/template containers are
-        omitted because replaying the display placeholder would send it to ND.
+        replayed as declarative input. Sensitive CLI strings, and credential-named
+        entries of template mappings, are omitted because replaying the display
+        placeholder would send it to ND.
         """
         data = self.to_config(**kwargs)
         self._omit_sensitive_containers_in_mapping(data)
         return data
 
-    def _omit_sensitive_containers_in_mapping(self, data: Dict[str, Any]) -> None:
+    def _omit_sensitive_containers_in_mapping(self, data: dict[str, Any]) -> None:
         """Drop sensitive CLI/template containers from a gathered mapping."""
         if not isinstance(data, dict) or not type(self)._has_sensitive_fields():
             return
@@ -675,12 +746,18 @@ class NDBaseModel(BaseModel, ABC):
                     nested_cls.omit_sensitive_containers_in_mapping(nested)
 
     @classmethod
-    def omit_sensitive_containers_in_mapping(cls, data: Dict[str, Any]) -> None:
-        """Remove this class's sensitive-container keys from a dict."""
+    def omit_sensitive_containers_in_mapping(cls, data: dict[str, Any]) -> None:
+        """Remove this class's sensitive CLI strings, and credential entries of its template mappings, from a dict."""
         if not isinstance(data, dict):
             return
         for key in cls._direct_sensitive_container_keys(by_alias=False) | cls._direct_sensitive_container_keys(by_alias=True):
-            data.pop(key, None)
+            if key not in data:
+                continue
+            public = cls._public_container(data[key])
+            if public is None:
+                data.pop(key)
+            else:
+                data[key] = public
 
     # --- Core Deserialization ---
 

@@ -656,6 +656,14 @@ class VrfDataModel(NDBaseModel):
 
     def to_gathered_config(self, **kwargs) -> dict[str, Any]:
         """Return a replay-safe public config shape for gathered output."""
+        data = self._public_config_with_bgp_key_type(**kwargs)
+        # Without the omitted password, the key type alone fails the bgp_password/bgp_passwd_encrypt pair check on
+        # replay. Replaced/overridden restore both from ND (prepare_for_replacement); merged leaves both untouched.
+        data.pop("bgp_passwd_encrypt", None)
+        return data
+
+    def _public_config_with_bgp_key_type(self, **kwargs) -> dict[str, Any]:
+        """Gathered shape that still carries ``bgp_passwd_encrypt``, for the coordinator's effective-config checks."""
         data = self.to_config(**kwargs)
         description = data.pop("description", None)
         if self.vrf_type in (VrfType.EXTERNAL_CONNECTIVITY.value, VrfType.VXLAN_EXTERNAL.value) and description is not None:
@@ -759,16 +767,24 @@ class VrfDataModel(NDBaseModel):
         """
         # Summary
 
-        Keep the controller's BGP password when a replaced/overridden proposal omits it.
+        Keep the controller's BGP password and userDefined template config when a replaced/overridden proposal omits them.
 
         Supplying ``bgp_password`` requests that credential; omitting it preserves the one on ND, as in merged state. The
         password and its key type are copied together so the full PUT re-sends ND's own value instead of clearing it.
+
+        For userDefined VRFs, an omitted ``vrf_template_config`` keeps ND's whole mapping, and a supplied mapping keeps
+        ND's credential-named entries it leaves out, since gathered output omits them. An explicit ``{}`` clears it.
 
         ## Raises
 
         - `TypeError` if `existing` is not a `VrfDataModel`.
         """
         candidate = super().prepare_for_replacement(existing)
+        template_config = candidate._preserved_template_config(existing)  # pylint: disable=protected-access
+        if template_config is not None:
+            if candidate is self:
+                candidate = self.model_copy(deep=True)
+            candidate.vrf_template_config = template_config
         password = existing._fabric_bgp_password()  # pylint: disable=protected-access
         if password is None or candidate._has_explicit_bgp_password():  # pylint: disable=protected-access
             return candidate
@@ -791,6 +807,19 @@ class VrfDataModel(NDBaseModel):
                 fabric["bgpPasswordKeyType"] = key_type
             candidate.fabric_data = fabric
         return candidate
+
+    def _preserved_template_config(self, existing: "VrfDataModel") -> dict[str, str] | None:
+        """Template config to send after preserving ND's values, or ``None`` when the proposal stands as is."""
+        current = existing.vrf_template_config
+        if not current or existing.vrf_type != VrfType.USER_DEFINED.value or self.vrf_type not in (None, VrfType.USER_DEFINED.value):
+            return None
+        proposed = self.vrf_template_config
+        if proposed is None:
+            return dict(current)
+        missing = {key: value for key, value in current.items() if key not in proposed and self._is_credential_key(key)}
+        if not proposed or not missing:
+            return None
+        return {**proposed, **missing}
 
     def get_diff(self, other: NDBaseModel, exclude_unset: bool = False) -> bool:
         """Compare public fields, then BGP passwords privately.
