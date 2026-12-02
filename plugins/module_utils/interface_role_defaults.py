@@ -25,8 +25,10 @@ ResetMode = Literal["trunk", "routed"]
 ResetPlatform = Literal["nx-os", "ios-xe"]
 
 # Roles with a lab-observed or team-decided default, keyed by the lower-cased `switchRole` value.
-# Observed on ND 4.2.1.10 and ND 4.3.1.175 (2026-12-01): leaf and tor free ports are trunk hosts, spine and border gateway free ports are
-# routed hosts, on NX-OS and on IOS-XE (Catalyst 9000v leaf and spine). Super spine and the router roles are decisions, not observations.
+# Observed on ND 4.2.1.10 and ND 4.3.1.175 (2026-12-01 and 2026-12-02): leaf and tor free ports are trunk hosts; spine, super spine and
+# every border role are routed hosts, on NX-OS, and on IOS-XE for the roles a campus fabric offers (Catalyst 9000v leaf, spine, border).
+# The router roles are decisions, not observations: only external-connectivity and classic LAN fabrics offer them, and those give free
+# ports no policy at all.
 _ROLE_RESET_MODES: dict[str, ResetMode] = {
     "leaf": "trunk",
     "tor": "trunk",
