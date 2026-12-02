@@ -26,6 +26,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_membership impo
     EthernetMembershipIndex,
     MembershipValidationError,
     ParentMembershipClaim,
+    is_dot1q_default_mtu_removal,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot import InterfaceStateSnapshot
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
@@ -352,12 +353,19 @@ class InterfaceWorkflowPlanner:
         snapshot: InterfaceStateSnapshot,
         rest_send_factory: RestSendFactory | None = None,
         vpc_pair_by_switch_ip: Mapping[str, str | Iterable[str]] | None = None,
+        vpc_discovered_pairs: Iterable[Iterable[str]] | None = None,
         run_capability_preflight: bool = False,
     ) -> None:
         self.snapshot = snapshot
         self.fabric_context = snapshot.fabric_context
         self.rest_send_factory = rest_send_factory or RestSend
         self.vpc_pair_by_switch_ip = dict(vpc_pair_by_switch_ip or {})
+        # Pairs the switches report (discovered `vpcPairs` view), shared with every vPC orchestrator's pair-readiness gate
+        # (issue #648). The caller reads the view only for a workflow that deploys, so None means the workflow only stages
+        # intent and the gate does not apply.
+        self.vpc_discovered_pairs: set[frozenset[str]] | None = (
+            {frozenset(pair) for pair in vpc_discovered_pairs} if vpc_discovered_pairs is not None else None
+        )
         self.run_capability_preflight = run_capability_preflight
         self._vpc_pair_scope_cache: dict[str, tuple[str, ...]] = {}
         self._vpc_peer_serial_cache: dict[str, str] | None = None
@@ -403,6 +411,9 @@ class InterfaceWorkflowPlanner:
                 orchestrator = adapter.build_orchestrator(rest_send=rest_send, snapshot=self.snapshot, results=results)
                 if isinstance(orchestrator, VpcInterfaceBaseOrchestrator):
                     orchestrator.share_peer_serial_cache(self._shared_vpc_peer_serial_cache())
+                    orchestrator.enforce_pair_discovery(self.vpc_discovered_pairs is not None)
+                    if self.vpc_discovered_pairs is not None:
+                        orchestrator.share_discovered_pairs(self.vpc_discovered_pairs)
                 if isinstance(orchestrator, EthernetBaseOrchestrator):
                     self._register_ethernet_orchestrator(orchestrator)
                 before = self._existing_collection(adapter, orchestrator, proposed)
@@ -635,7 +646,7 @@ class InterfaceWorkflowPlanner:
             response.append(enriched)
         return NDConfigCollection.from_api_response(response_data=response, model_class=adapter.model_class)
 
-    def _validate_dot1q_platforms(self, targets: NDConfigCollection) -> None:
+    def _validate_dot1q_platforms(self, targets: NDConfigCollection, resource_type: str) -> None:
         """Reject known non-NX-OS evidence for explicitly named or selected dot1q targets."""
         inventory = self._inventory()
         for target in targets:
@@ -648,7 +659,7 @@ class InterfaceWorkflowPlanner:
             current_network_os = self._wire_network_os_type(raw)
             if any(value not in (None, "nx-os") for value in (platform_type, current_network_os)):
                 raise InterfaceWorkflowValidationError(
-                    f"Type 'ethernet_dot1q_tunnel_host' supports NX-OS only; {switch_ip}/{name} reports "
+                    f"Type '{resource_type}' supports NX-OS only; {switch_ip}/{name} reports "
                     f"switch platformType {platform_type!r} and interface networkOSType {current_network_os!r}."
                 )
 
@@ -659,11 +670,12 @@ class InterfaceWorkflowPlanner:
         proposed: NDConfigCollection,
     ) -> NDConfigCollection:
         """Select pair-scoped vPC state without name-global query deduplication."""
-        if adapter.resource_type == "ethernet_dot1q_tunnel_host":
+        dot1q_family = adapter.resource_type in {"ethernet_dot1q_tunnel_host", "port_channel_dot1q_tunnel_host", "vpc_dot1q_tunnel"}
+        if dot1q_family:
             # Identifier-only deletes have no network OS in their input. Check
             # the cached switch and interface records before treating one as
             # an already-reset port or building another platform's reset.
-            self._validate_dot1q_platforms(proposed)
+            self._validate_dot1q_platforms(proposed, adapter.resource_type)
         if adapter.ownership_domain == "ethernet" and orchestrator.rest_send.params.get("state") == "deleted":
             # A filtered default must not manufacture a successful reset after
             # model parsing silently omits an unmodeled controller field.
@@ -682,14 +694,17 @@ class InterfaceWorkflowPlanner:
                     )
         if adapter.ownership_domain != "vpc":
             existing = adapter.existing_collection(orchestrator)
-            if adapter.resource_type == "ethernet_dot1q_tunnel_host" and orchestrator.rest_send.params.get("state") == "overridden":
+            if dot1q_family and orchestrator.rest_send.params.get("state") == "overridden":
                 # Omitted override targets are selected from existing state,
                 # so validating only proposed would miss their platform evidence.
-                self._validate_dot1q_platforms(existing)
+                self._validate_dot1q_platforms(existing, adapter.resource_type)
             return existing
 
         orchestrator.validate_prerequisites()
-        return self.pair_scoped_vpc_collection(inventory=self._inventory(), adapter=adapter, orchestrator=orchestrator, proposed=proposed)
+        existing = self.pair_scoped_vpc_collection(inventory=self._inventory(), adapter=adapter, orchestrator=orchestrator, proposed=proposed)
+        if dot1q_family and orchestrator.rest_send.params.get("state") == "overridden":
+            self._validate_dot1q_platforms(existing, adapter.resource_type)
+        return existing
 
     @classmethod
     def _desired_policy_type(cls, model: NDBaseModel) -> str | None:
@@ -1489,7 +1504,14 @@ class InterfaceWorkflowPlanner:
         """
 
         family = resource.adapter.resource_type
-        if resource.state != "deleted" or family not in {"svi", "loopback", "port_channel_access", "port_channel_trunk_host", "port_channel_routed"}:
+        if resource.state != "deleted" or family not in {
+            "svi",
+            "loopback",
+            "port_channel_access",
+            "port_channel_dot1q_tunnel_host",
+            "port_channel_trunk_host",
+            "port_channel_routed",
+        }:
             return False
         if len(current_records) != 1:
             return False
@@ -1624,14 +1646,20 @@ class InterfaceWorkflowPlanner:
                     if current_po_id == own_po_id
                     else self._staged_parent_member_commands_cache.get((switch_id, current_po_id), {}).get(current_member, set())
                 )
-                remove_known_member_setting = (
-                    current_member in proven_members
-                    and line[3:] in prior_commands
+                remove_known_member_setting = current_member in proven_members and (
+                    line[3:] in prior_commands
                     and (
                         re.fullmatch(r"no mtu ([0-9]+)", line) is not None
                         and 576 <= int(line.split()[-1]) <= 9216
                         or re.fullmatch(r"no switchport (?:mode trunk|trunk allowed vlan [0-9,-]+)", line) is not None
+                        or family == "port_channel_dot1q_tunnel_host"
+                        and line == "no switchport mode dot1q-tunnel"
                     )
+                    # The default jumbo MTU is omitted from scoped ND
+                    # running CLI. This exact dot1q retirement can still
+                    # reset it without allowing another unseen MTU value.
+                    or family == "port_channel_dot1q_tunnel_host"
+                    and is_dot1q_default_mtu_removal(line, prior_commands)
                 )
                 raw_member = inventory.get((switch_id, current_member)) or {}
                 routed_default_command = (
@@ -3102,6 +3130,11 @@ class InterfaceWorkflowPlanner:
                     *resource.operations.creates,
                 ]
                 resource.orchestrator.preflight_safety(mutation_candidates)
+                resource.orchestrator.preflight_upserts(mutation_candidates)
+                if isinstance(resource.orchestrator, VpcInterfaceBaseOrchestrator):
+                    # A deploying workflow also ships requested vPC intent an earlier run staged. Those items are no mutation
+                    # candidates, so the pair-readiness gate covers the complete requested set (cached read, no request).
+                    resource.orchestrator.preflight_pair_discovery(list(resource.proposed))
                 if self.run_capability_preflight:
                     resource.orchestrator.validate_switches_capable(mutation_candidates)
                 # The removal guard compares the complete desired set, including
