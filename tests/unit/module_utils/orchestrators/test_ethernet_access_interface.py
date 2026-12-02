@@ -1384,7 +1384,7 @@ def test_ethernet_access_orchestrator_00730() -> None:
 
     - EthernetBaseOrchestrator._xe_reset_payload()
     """
-    payload = EthernetAccessInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB")
+    payload = EthernetAccessInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB", "trunk")
     assert payload["interfaceName"] == "GigabitEthernet1/0/1"
     assert payload["interfaceType"] == "ethernet"
     assert payload["switchId"] == "FDO22222BBB"
@@ -1422,7 +1422,7 @@ def test_ethernet_access_orchestrator_00740() -> None:
         orchestrator.delete_bulk([_build_xe_access_model({"access_vlan": 20})], existing_data={"interfaceName": "probe", "operData": {"portChannelId": -1}})
         orchestrator.remove_pending()
     assert orchestrator._pending_xe_resets == []
-    assert orchestrator.rest_send.committed_payload == EthernetAccessInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB")
+    assert orchestrator.rest_send.committed_payload == EthernetAccessInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB", "trunk")
 
 
 def test_ethernet_access_orchestrator_00750() -> None:
