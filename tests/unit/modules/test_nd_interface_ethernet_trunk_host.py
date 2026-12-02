@@ -707,3 +707,73 @@ def test_gathered_policy_filter_00310_rejects_explicit_network_os_type():
             normalize_filter=EthernetTrunkHostInterfaceModel.normalize_gathered_filter,
             supported_properties=EthernetTrunkHostInterfaceModel.gathered_filter_properties,
         )
+
+
+class _RoleDefaultsModuleExited(BaseException):
+    """Signal that main() reached exit_json."""
+
+
+@pytest.mark.parametrize("state", ["replaced", "overridden", "merged"])
+def test_role_defaults_entrypoint_00300_hook_runs_before_manage_state(monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    """
+    # Summary
+
+    Verify `main()` hands the proposed items and the task state to the orchestrator's role-default hook before any state is managed
+    (issue #731).
+
+    ## Test
+
+    - `main()` runs with a stand-in state machine whose orchestrator records its calls
+    - `apply_role_defaults` is called once, with the state machine's proposed items and the task's state
+    - It is called before `manage_state`
+
+    ## Classes and Methods
+
+    - nd_interface_ethernet_trunk_host.main()
+    - EthernetTrunkHostInterfaceOrchestrator.apply_role_defaults
+    """
+    calls: list[tuple[Any, ...]] = []
+    proposed = object()
+    orchestrator = nd_interface_ethernet_trunk_host.EthernetTrunkHostInterfaceOrchestrator.model_construct()
+    orchestrator_class = type(orchestrator)
+    monkeypatch.setattr(orchestrator_class, "apply_role_defaults", lambda self, items, task_state: calls.append(("apply_role_defaults", items, task_state)))
+    monkeypatch.setattr(orchestrator_class, "apply_config_actions", lambda self, params: False)
+    monkeypatch.setattr(orchestrator_class, "remove_pending", lambda self: calls.append(("remove_pending",)))
+    monkeypatch.setattr(orchestrator_class, "deploy_pending", lambda self: calls.append(("deploy_pending",)))
+
+    class _Output:
+        @staticmethod
+        def format() -> dict[str, Any]:
+            return {}
+
+    class _StateMachine:
+        def __init__(self, *, module, model_orchestrator) -> None:
+            del module, model_orchestrator
+            self.model_orchestrator = orchestrator
+            self.proposed = proposed
+            self.output = _Output()
+
+        @staticmethod
+        def manage_state() -> None:
+            calls.append(("manage_state",))
+
+    def _exit(_module, **kwargs: Any) -> None:
+        raise _RoleDefaultsModuleExited()
+
+    monkeypatch.setattr(nd_interface_ethernet_trunk_host, "require_pydantic", lambda _module: None)
+    monkeypatch.setattr(nd_interface_ethernet_trunk_host, "setup_logging", lambda _module: None)
+    monkeypatch.setattr(nd_interface_ethernet_trunk_host, "NDStateMachine", _StateMachine)
+    monkeypatch.setattr(nd_interface_ethernet_trunk_host.AnsibleModule, "exit_json", _exit)
+    monkeypatch.setattr(nd_interface_ethernet_trunk_host.AnsibleModule, "fail_json", _raise_gathered_module_failed)
+    _set_gathered_module_args(
+        monkeypatch,
+        {"fabric_name": "fabric-1", "state": state, "config": [{"switch_ip": "192.0.2.10", "interface_names": ["Ethernet1/1"]}]},
+    )
+
+    with pytest.raises(_RoleDefaultsModuleExited):
+        nd_interface_ethernet_trunk_host.main()
+
+    names = [call[0] for call in calls]
+    assert names.count("apply_role_defaults") == 1
+    assert calls[names.index("apply_role_defaults")] == ("apply_role_defaults", proposed, state)
+    assert names.index("apply_role_defaults") < names.index("manage_state")
