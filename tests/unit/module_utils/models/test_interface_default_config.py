@@ -141,6 +141,34 @@ def test_interface_default_config_00110() -> None:
     assert payload["configData"]["networkOS"]["policy"] == {"adminState": True, "policyType": "trunkHost", "allowedVlans": "none"}
 
 
+def test_interface_default_config_00120() -> None:
+    """
+    # Summary
+
+    Verify `to_routed_reset_payload` builds the per-interface PUT-as-replace body that lands an NX-OS port on a defaults-only `routedHost`.
+
+    ## Test
+
+    - Payload carries interfaceName/interfaceType/switchId, mode "routed", networkOSType "nx-os"
+    - Policy is exactly {policyType: routedHost, adminState: true, mtu: 9216}: the one body ND 4.2.1 and 4.3.1 both accept
+    - No build-specific keys (`ptp`, `pimDrPriority`) are sent
+
+    ## Classes and Methods
+
+    - InterfaceDefaultConfig.to_routed_reset_payload()
+    """
+    payload = InterfaceDefaultConfig.to_routed_reset_payload("Ethernet1/60", "FDO11111AAA")
+    assert payload == {
+        "interfaceName": "Ethernet1/60",
+        "interfaceType": "ethernet",
+        "switchId": "FDO11111AAA",
+        "configData": {
+            "mode": "routed",
+            "networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "routedHost", "adminState": True, "mtu": 9216}},
+        },
+    }
+
+
 @pytest.mark.parametrize(
     "residue",
     [

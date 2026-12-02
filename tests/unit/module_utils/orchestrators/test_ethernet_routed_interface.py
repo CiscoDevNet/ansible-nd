@@ -451,7 +451,7 @@ def test_ethernet_routed_orchestrator_00315() -> None:
 
     - EthernetRoutedInterfaceOrchestrator._xe_reset_payload()
     """
-    payload = EthernetRoutedInterfaceOrchestrator._xe_reset_payload("GigabitEthernet2", "FDO22222BBB")
+    payload = EthernetRoutedInterfaceOrchestrator._xe_reset_payload("GigabitEthernet2", "FDO22222BBB", "routed")
     assert payload["interfaceName"] == "GigabitEthernet2"
     assert payload["interfaceType"] == "ethernet"
     assert payload["switchId"] == "FDO22222BBB"

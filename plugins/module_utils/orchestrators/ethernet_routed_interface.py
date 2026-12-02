@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import ResetMode
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.enums import (
     EthernetRoutedPolicyTypeEnum,
@@ -100,7 +101,7 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
 
     The IOS-XE delete-side contract (merge-only under `overridden`, per-interface reset PUT under `deleted`) is inherited
     from `EthernetBaseOrchestrator`; this module sets the reset target to a defaults-only `iosXeRoutedHost` in `routed` mode
-    (`XE_RESET_MODE` / `XE_RESET_POLICY_TYPE`, lab-verified on C8000V); the fabric-link endpoint check on that path is
+    (lab-verified on C8000V); the fabric-link endpoint check on that path is
     inherited too.
 
     ## Raises
@@ -123,9 +124,7 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
     interface_mode: ClassVar[str] = ""
 
     # The lab-verified C8000V reset target: a defaults-only `iosXeRoutedHost` in routed mode (probe 2026-07-27, HTTP 204).
-    XE_RESET_MODE: ClassVar[str] = "routed"
-    XE_RESET_POLICY_TYPE: ClassVar[str] = "iosXeRoutedHost"
-    XE_RESET_POLICY_DEFAULTS: ClassVar[dict[str, Any]] = XeEthernetRoutedPolicyModel.payload_defaults
+    _XE_MODULE_RESET_MODE: ClassVar[ResetMode] = "routed"
 
     def _managed_policy_types(self) -> set[str]:
         """
@@ -205,12 +204,8 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
         config_data = existing_data.get("configData") or {}
         network_os = config_data.get("networkOS") or {}
         policy = network_os.get("policy") or {}
-        if network_os.get("networkOSType") == "ios-xe" and policy.get("policyType") == cls.XE_RESET_POLICY_TYPE:
-            return (
-                existing_data.get("interfaceType") == "ethernet"
-                and config_data.get("mode") == cls.XE_RESET_MODE
-                and cls._is_unconfigured_default(existing_data)
-            )
+        if network_os.get("networkOSType") == "ios-xe" and policy.get("policyType") == "iosXeRoutedHost":
+            return existing_data.get("interfaceType") == "ethernet" and config_data.get("mode") == "routed" and cls._is_unconfigured_default(existing_data)
         return super()._is_absent_delete_reset_target(existing_data)
 
     def query_all(self, model_instance: NDBaseModel | None = None, **kwargs) -> ResponseType:

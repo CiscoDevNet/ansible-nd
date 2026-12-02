@@ -21,6 +21,7 @@ import ipaddress
 from typing import ClassVar
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import Field
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_routed_interface import NexusEthernetRoutedPolicyModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_trunk_host_interface import EthernetTrunkHostPolicyModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.nested import NDNestedModel
 
@@ -289,6 +290,38 @@ class InterfaceDefaultConfig(NDNestedModel):
             payload["configData"]["networkOS"]["policy"].pop("description", None)
         payload["switchInterfaces"] = [{"interfaceName": name, "switchId": switch_id} for name, switch_id in switch_interfaces]
         return payload
+
+    @classmethod
+    def to_routed_reset_payload(cls, interface_name: str, switch_id: str) -> dict:
+        """
+        # Summary
+
+        Build the per-interface PUT request body that resets an NX-OS ethernet interface to a defaults-only `routedHost` policy, the
+        reset target on switch roles whose free-port default is routed (spine and border roles; issue #723).
+
+        The PUT is a true replace: the body carries only `policyType`, `adminState` and the template-required `mtu`, and ND fills the
+        remaining defaults, so the interface reads back exactly like an untouched default routed port on ND 4.2.1 and 4.3.1 from a
+        `trunkHost` policy and from a configured `routedHost` policy alike. Lab-verified 2026-12-01 on both releases.
+
+        ## Raises
+
+        None
+        """
+        # TODO(4.2.1) normalize-retains-routed-fields
+        # interfaceActions/normalize cannot do this reset: with a routed template it answers 207 success but merges, leaving `ip` /
+        # `prefix` (both releases) and the previous trunk policy's keys on the record. Only this PUT lands on the default signature.
+        return {
+            "configData": {
+                "mode": "routed",
+                "networkOS": {
+                    "networkOSType": "nx-os",
+                    "policy": {"adminState": True, "policyType": "routedHost", **NexusEthernetRoutedPolicyModel.payload_defaults},
+                },
+            },
+            "interfaceName": interface_name,
+            "interfaceType": "ethernet",
+            "switchId": switch_id,
+        }
 
     @classmethod
     def to_reset_payload(cls, interface_name: str, switch_id: str, retain_auto_negotiation: bool = False) -> dict:
