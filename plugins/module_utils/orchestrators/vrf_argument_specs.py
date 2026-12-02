@@ -88,7 +88,9 @@ def vrf_base_argument_spec():
         vrf_template_name=dict(type="str"),
         vrf_extension_template_name=dict(type="str"),
         service_vrf_template_name=dict(type="str"),
-        vrf_template_config=dict(type="dict", no_log=True),
+        # Not no_log: Ansible would register every template value, and short ones such as "1" mask unrelated output.
+        # Credential-named entries are registered by the VRF models instead.
+        vrf_template_config=dict(type="dict"),
         # Security group
         default_security_action=dict(
             type="str",

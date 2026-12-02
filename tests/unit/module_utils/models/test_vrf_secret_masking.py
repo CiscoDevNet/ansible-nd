@@ -105,7 +105,8 @@ def test_get_echoed_password_is_registered_and_omitted_from_gathered():
     assert existing.collect_model_secret_values() == {ECHO}
     gathered = existing.to_gathered_config()
     assert "bgp_password" not in gathered
-    assert gathered["bgp_passwd_encrypt"] == "type7"
+    assert "bgp_passwd_encrypt" not in gathered
+    assert existing._public_config_with_bgp_key_type()["bgp_passwd_encrypt"] == "type7"
     display = existing.to_config()
     fabric = display["fabric_data"]
     assert MASK in (fabric.get("bgp_password"), fabric.get("bgpPassword"))
@@ -141,10 +142,11 @@ def test_vrf_cli_and_template_containers_are_tagged_not_as_secrets():
     assert "freeform_config" in VrfConfigModel.sensitive_container_keys(by_alias=False)
 
 
-def test_vrf_argument_spec_marks_cli_and_template_no_log():
+def test_vrf_argument_spec_marks_cli_no_log_but_not_the_template_mapping():
     assert vrf_standalone_argument_spec()["attach"]["options"]["freeform_config"]["no_log"] is True
-    assert vrf_standalone_argument_spec()["vrf_template_config"]["no_log"] is True
     assert vrf_parent_argument_spec()["attach"]["options"]["freeform_config"]["no_log"] is True
+    # Ansible would register every template value, and a short one such as "1" masks unrelated output.
+    assert not vrf_standalone_argument_spec()["vrf_template_config"].get("no_log")
 
 
 def test_freeform_config_is_hidden_in_display_kept_for_request_and_diff():
@@ -171,54 +173,70 @@ def test_freeform_config_is_hidden_in_display_kept_for_request_and_diff():
     assert not model.get_diff(changed, exclude_unset=True)
 
 
-def test_vrf_template_config_is_hidden_in_display_kept_for_request_and_diff():
-    raw = {
-        "vrf_name": "BLUE",
-        "vrf_template_name": "CustomTemplate1",
-        "vrf_template_config": {"secret_param": TEMPLATE_CANARY},
-    }
+TEMPLATE_PUBLIC = {"vrfName": "BLUE", "vrfSegmentId": "50010", "nveId": "1", "bgpPasswordKeyType": "3"}
+TEMPLATE = {**TEMPLATE_PUBLIC, "bgpPassword": TEMPLATE_CANARY}
+
+
+def _user_defined(template_config=None, **extra):
+    data = {"fabricName": "AK-VXLAN", "vrfName": "BLUE", "vrfType": "userDefined", "vrfTemplateName": "CustomTemplate1", **extra}
+    if template_config is not None:
+        data["vrfTemplateConfig"] = template_config
+    return VrfDataModel.from_config(data)
+
+
+def test_vrf_template_config_masks_only_credential_entries_and_keeps_request_and_diff():
+    raw = {"vrf_name": "BLUE", "vrf_template_name": "CustomTemplate1", "vrf_template_config": TEMPLATE}
     assert VrfConfigModel.collect_secret_values(raw) == {TEMPLATE_CANARY}
     model = VrfConfigModel.from_config(raw, context={"state": "merged"})
-    assert model.to_config()["vrf_template_config"] == MASK
+    assert model.to_config()["vrf_template_config"] == {**TEMPLATE_PUBLIC, "bgpPassword": MASK}
     assert TEMPLATE_CANARY not in str(model.to_config())
-    assert model.to_internal_config()["vrf_template_config"] == {"secret_param": TEMPLATE_CANARY}
-    assert model.to_payload()["vrfTemplateConfig"] == {"secret_param": TEMPLATE_CANARY}
-    assert model.to_diff_dict()["vrfTemplateConfig"] == {"secret_param": TEMPLATE_CANARY}
-    assert "vrf_template_config" not in model.to_gathered_config()
+    assert model.to_internal_config()["vrf_template_config"] == TEMPLATE
+    assert model.to_payload()["vrfTemplateConfig"] == TEMPLATE
+    assert model.to_diff_dict()["vrfTemplateConfig"] == TEMPLATE
+    assert model.to_gathered_config()["vrf_template_config"] == TEMPLATE_PUBLIC
 
-    data = VrfDataModel.from_config(
-        {
-            "fabricName": "AK-VXLAN",
-            "vrfName": "BLUE",
-            "vrfType": "userDefined",
-            "vrfTemplateName": "CustomTemplate1",
-            "vrfTemplateConfig": {"secret_param": TEMPLATE_CANARY},
-        }
-    )
+    data = _user_defined(TEMPLATE)
     assert data.collect_model_secret_values() == {TEMPLATE_CANARY}
-    assert data.to_config()["vrf_template_config"] == MASK
-    assert data.to_payload()["vrfTemplateConfig"]["secret_param"] == TEMPLATE_CANARY
-    assert "vrf_template_config" not in data.to_gathered_config()
-    same = VrfDataModel.from_config(
-        {
-            "fabricName": "AK-VXLAN",
-            "vrfName": "BLUE",
-            "vrfType": "userDefined",
-            "vrfTemplateName": "CustomTemplate1",
-            "vrfTemplateConfig": {"secret_param": TEMPLATE_CANARY},
-        }
-    )
-    changed = VrfDataModel.from_config(
-        {
-            "fabricName": "AK-VXLAN",
-            "vrfName": "BLUE",
-            "vrfType": "userDefined",
-            "vrfTemplateName": "CustomTemplate1",
-            "vrfTemplateConfig": {"secret_param": "other"},
-        }
-    )
-    assert data.get_diff(same, exclude_unset=True)
-    assert not data.get_diff(changed, exclude_unset=True)
+    assert data.to_config()["vrf_template_config"] == {**TEMPLATE_PUBLIC, "bgpPassword": MASK}
+    assert data.to_payload()["vrfTemplateConfig"]["bgpPassword"] == TEMPLATE_CANARY
+    assert data.to_gathered_config()["vrf_template_config"] == TEMPLATE_PUBLIC
+    assert data.get_diff(_user_defined(dict(TEMPLATE)), exclude_unset=True)
+    assert not data.get_diff(_user_defined({**TEMPLATE, "nveId": "2"}), exclude_unset=True)
+    assert not data.get_diff(_user_defined({**TEMPLATE, "bgpPassword": "other"}), exclude_unset=True)
+
+
+def test_registered_template_values_do_not_mask_unrelated_output():
+    remove_values = pytest.importorskip("ansible.module_utils.basic").remove_values
+    values = _user_defined(TEMPLATE).collect_model_secret_values() | VrfDataModel.collect_secret_values({"vrf_template_config": TEMPLATE})
+    result = {"vrf_id": 50010, "vlan_id": 2310, "vrf_int_mtu": 9216, "vrf_name": "probe359_VRF", "note": TEMPLATE_CANARY}
+    assert remove_values(result, values) == {**result, "note": MASK}
+
+
+def test_replacement_keeps_nd_template_config_when_omitted():
+    candidate = _user_defined().prepare_for_replacement(_user_defined(TEMPLATE))
+    assert candidate.vrf_template_config == TEMPLATE
+
+
+def test_replacement_restores_nd_credential_entries_left_out_of_a_gathered_replay():
+    existing = _user_defined(TEMPLATE)
+    replay = _user_defined(existing.to_gathered_config()["vrf_template_config"])
+    candidate = replay.prepare_for_replacement(existing)
+    assert candidate.vrf_template_config == TEMPLATE
+    assert existing.get_diff(candidate)
+    assert replay.vrf_template_config == TEMPLATE_PUBLIC
+
+
+def test_replacement_with_explicit_template_values_wins_and_empty_mapping_clears():
+    existing = _user_defined(TEMPLATE)
+    rotated = _user_defined({**TEMPLATE_PUBLIC, "bgpPassword": "c0ffee"}).prepare_for_replacement(existing)
+    assert rotated.vrf_template_config["bgpPassword"] == "c0ffee"
+    assert _user_defined({}).prepare_for_replacement(existing).vrf_template_config == {}
+
+
+def test_replacement_does_not_add_template_config_to_other_vrf_types():
+    existing = VrfDataModel.from_response({"fabricName": "AK-VXLAN", "vrfName": "BLUE", "vrfType": "vxlanIbgp", "vrfTemplateConfig": TEMPLATE})
+    proposed = VrfDataModel.from_config({"fabricName": "AK-VXLAN", "vrfName": "BLUE", "vrfType": "vxlanIbgp"})
+    assert proposed.prepare_for_replacement(existing).vrf_template_config is None
 
 
 def _typed_password_models():

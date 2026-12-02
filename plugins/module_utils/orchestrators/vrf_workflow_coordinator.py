@@ -432,7 +432,7 @@ class VrfWorkflowCoordinator:
             ):
                 VrfConfigModel.from_config({**entry, "l3vni_wo_vlan": True}, context={"state": state})
             VrfDataModel.normalize_no_vlan(effective_payload)
-            public = VrfDataModel.from_config(effective_payload).to_gathered_config()
+            public = VrfDataModel.from_config(effective_payload)._public_config_with_bgp_key_type()  # pylint: disable=protected-access
             public_fields = set(getattr(VrfConfigModel, "model_fields", {}))
             public = {key: value for key, value in public.items() if key in public_fields}
             # Gathered omits the write-only password. Restore it only for the
@@ -465,7 +465,7 @@ class VrfWorkflowCoordinator:
             if proposed.vrf_type in VXLAN_VRF_TYPES:
                 cls._resolve_l3vni_mode(proposed, current, entry, fabric_default)
             effective = current.model_copy(deep=True).merge(proposed) if state == "merged" and current is not None else proposed
-            public = effective.to_gathered_config()
+            public = effective._public_config_with_bgp_key_type()  # pylint: disable=protected-access
             child_fields = set(getattr(VrfChildConfigModel, "model_fields", {}))
             public = {key: value for key, value in public.items() if key in child_fields}
             public["fabric_name"] = strategy.fabric_name

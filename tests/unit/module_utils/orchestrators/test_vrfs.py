@@ -1057,7 +1057,7 @@ def test_vrf_bgp_key_type_is_converted_only_at_the_request_boundary(key_type, nu
             getattr(orchestrator, operation)(model)
         assert calls == []
         assert model.model_dump() == original
-        assert model.to_gathered_config()["bgp_passwd_encrypt"] == key_type
+        assert model._public_config_with_bgp_key_type()["bgp_passwd_encrypt"] == key_type
         return
 
     getattr(orchestrator, operation)(model)
@@ -1068,7 +1068,7 @@ def test_vrf_bgp_key_type_is_converted_only_at_the_request_boundary(key_type, nu
     assert payload["fabricData"]["bgpPasswordKeyType"] == (number if version == "4.2.1.10" else key_type)
     assert payload["fabricData"]["bgpPassword"] == "aabbccdd"
     assert model.model_dump() == original
-    assert model.to_gathered_config()["bgp_passwd_encrypt"] == key_type
+    assert model._public_config_with_bgp_key_type()["bgp_passwd_encrypt"] == key_type
 
 
 @pytest.mark.parametrize("version", ["4.2.0.1", "4.2.1.10", "4.2.9.99", "4.3.1.175"])
@@ -1109,7 +1109,7 @@ def test_public_vrf_type6_is_rejected_before_nd42_writes_and_retained_on_nd43(ve
         payload = calls[0]["data"] if is_child or operation == "update" else calls[0]["data"]["vrfs"][0]
         assert payload["fabricData"]["bgpPasswordKeyType"] == "type6"
     assert model.model_dump() == original
-    assert model.to_gathered_config()["bgp_passwd_encrypt"] == "type6"
+    assert model._public_config_with_bgp_key_type()["bgp_passwd_encrypt"] == "type6"
 
 
 @pytest.mark.parametrize("key_type,number", [("3des", 3), ("type6", 6), ("type7", 7)])
@@ -1135,9 +1135,10 @@ def test_vrf_bgp_readback_is_canonical_and_replayable_without_mutating_the_respo
     assert response["fabricData"]["bgpPasswordKeyType"] == key_type
     gathered = VrfDataModel.from_response(response).to_gathered_config()
     assert "bgp_password" not in gathered
-    assert gathered["bgp_passwd_encrypt"] == key_type
-    replay = VrfConfigModel.from_config(gathered, context={"defer_dependencies": True})
-    assert replay.bgp_passwd_encrypt == key_type
+    assert "bgp_passwd_encrypt" not in gathered
+    for state in ("merged", "replaced", "overridden", "staged"):
+        replay = VrfConfigModel.from_config(gathered, context={"state": state})
+        assert replay.bgp_password is None and replay.bgp_passwd_encrypt is None
     proposed = VrfDataModel.from_config(_transform({"vrf_name": "BLUE", "bgp_password": str(password), "bgp_passwd_encrypt": key_type}))
     current = VrfDataModel.from_response(response)
     assert current.get_diff(proposed, exclude_unset=True)

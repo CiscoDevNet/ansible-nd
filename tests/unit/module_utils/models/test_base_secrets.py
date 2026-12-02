@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+import pytest
+
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import Field
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 
@@ -106,29 +108,52 @@ class TestBaseSecretHandling:
 
     def test_sensitive_container_is_masked_but_kept_for_diff_and_payload(self):
         cli = "interface loopback10\n description POC-CLI-CANARY-359"
-        raw = {"name": "c1", "cli": cli, "template": {"param": "POC-TMPL-CANARY-359"}}
+        template = {"param": "1", "bgpPassword": "POC-TMPL-CANARY-359", "bgpPasswordKeyType": "3"}
+        raw = {"name": "c1", "cli": cli, "template": template}
         assert _ContainerModel.sensitive_container_keys(by_alias=False) == {"cli", "template"}
         assert "cli" not in _ContainerModel.secret_field_keys(by_alias=False)
         assert _ContainerModel.collect_secret_values(raw) == {cli, "POC-TMPL-CANARY-359"}
         model = _ContainerModel.from_config(raw)
         display = model.to_config()
         assert display["cli"] == "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
-        assert display["template"] == "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
+        assert display["template"] == {"param": "1", "bgpPassword": "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER", "bgpPasswordKeyType": "3"}
         internal = model.to_internal_config()
         assert internal["cli"] == cli
-        assert internal["template"] == {"param": "POC-TMPL-CANARY-359"}
+        assert internal["template"] == template
         payload = model.to_payload()
         assert payload["extraConfig"] == cli
-        assert payload["templateConfig"] == {"param": "POC-TMPL-CANARY-359"}
+        assert payload["templateConfig"] == template
         diff = model.to_diff_dict()
         assert diff["extraConfig"] == cli
-        assert diff["templateConfig"] == {"param": "POC-TMPL-CANARY-359"}
+        assert diff["templateConfig"] == template
         gathered = model.to_gathered_config()
         assert "cli" not in gathered
-        assert "template" not in gathered
+        assert gathered["template"] == {"param": "1", "bgpPasswordKeyType": "3"}
         other = _ContainerModel.from_config({"name": "c1", "cli": "hostname changed"})
         assert not model.get_diff(other, exclude_unset=True)
         assert model.collect_model_secret_values() == {cli, "POC-TMPL-CANARY-359"}
+
+    def test_template_mapping_with_only_credentials_is_omitted_from_gathered(self):
+        model = _ContainerModel.from_config({"name": "c1", "template": {"bgpPassword": "POC-TMPL-CANARY-359"}})
+        assert "template" not in model.to_gathered_config()
+        assert _ContainerModel.from_config({"name": "c1", "template": {}}).to_gathered_config()["template"] == {}
+
+    @pytest.mark.parametrize(
+        ("key", "credential"),
+        [
+            ("bgpPassword", True),
+            ("BGP_PASSWORD", True),
+            ("authKey", True),
+            ("secret_param", True),
+            ("bgpPasswordKeyType", False),
+            ("bgp_passwd_encrypt", False),
+            ("keychainName", False),
+            ("nveId", False),
+            ("vrfSegmentId", False),
+        ],
+    )
+    def test_credential_key_names_in_template_mappings(self, key, credential):
+        assert NDBaseModel._is_credential_key(key) is credential  # pylint: disable=protected-access
 
     def test_sensitive_schema_is_cached_per_class(self):
         first = _DemoModel._sensitive_schema()
