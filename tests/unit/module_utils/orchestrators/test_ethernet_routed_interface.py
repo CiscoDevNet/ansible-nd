@@ -613,7 +613,7 @@ def test_ethernet_routed_orchestrator_00410() -> None:
     "policy_type,policy_cls,injected",
     [
         ("routedHost", NexusEthernetRoutedPolicyModel, {"ptp": False}),
-        ("iosXeRoutedHost", XeEthernetRoutedPolicyModel, {}),
+        ("iosXeRoutedHost", XeEthernetRoutedPolicyModel, {"ptp": False}),
     ],
     ids=["routedHost", "iosXeRoutedHost"],
 )
@@ -622,7 +622,7 @@ def test_ethernet_routed_orchestrator_00210(policy_type, policy_cls, injected) -
     # Summary
 
     The orchestrator's unconfigured-default signature for each managed policy type is the policy model's
-    `reverse_diff_defaults` table plus the ND-injected read keys the model never declares (`ptp` on `routedHost`),
+    `reverse_diff_defaults` table plus the ND-injected read keys the model never declares (`ptp`),
     so the query-scope filter and the replaced/overridden reverse pass can never drift apart.
 
     ## Test
@@ -1928,6 +1928,8 @@ def _scale_normalize_orchestrator(switch_count: int) -> EthernetRoutedInterfaceO
     complete inventory, mirroring the state after `query_all` on a fabric where every leaf has that port.
     """
     orchestrator = _build_orchestrator(ResponseGenerator(iter(())), params={"state": "deleted"})
+    # No switch inventory is served: an identity-only context reports no switch role, so every reset target is the trunk default.
+    orchestrator.fabric_context._switch_map = {}
     for index in range(switch_count):
         switch_id = f"FDO{index:08d}"
         response = _switch_inventory_response(switch_id)
