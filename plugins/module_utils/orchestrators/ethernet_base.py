@@ -66,6 +66,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults i
     known_reset_mode_for_role,
     reset_mode_for_role,
     reset_policy_type,
+    trunk_edge_port_default,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import (
@@ -1877,8 +1878,44 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             switch_id = self.fabric_context.switch_map.get(str(iface.get("switchIp") or ""), "")
         return self.fabric_context.get_switch_role(switch_id)
 
+    def _edge_trunk_default(self, switch_id: str) -> bool:
+        """
+        # Summary
+
+        Return the `portTypeEdgeTrunk` value of the trunk default on a switch: `False` when its role is aggregation, `True` otherwise
+        and for an unknown switch (`trunk_edge_port_default`, issue #728).
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        return trunk_edge_port_default(self.fabric_context.get_switch_role(switch_id) if switch_id else None)
+
+    def _interface_edge_trunk_default(self, iface: dict) -> bool:
+        """
+        # Summary
+
+        Return `_edge_trunk_default` for the switch an interface record belongs to, identified by the record's `switchId` or, when the
+        record carries only `switchIp`, by resolving that address. A record that names no switch is `True` and reads nothing.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        switch_id = iface.get("switchId")
+        if not isinstance(switch_id, str) or not switch_id:
+            switch_ip = iface.get("switchIp")
+            if not isinstance(switch_ip, str) or not switch_ip:
+                return True
+            switch_id = self.fabric_context.switch_map.get(switch_ip, "")
+        return self._edge_trunk_default(switch_id)
+
     @classmethod
-    def _is_absent_delete_reset_target(cls, existing_data: dict, mode: ResetMode) -> bool:
+    def _is_absent_delete_reset_target(cls, existing_data: dict, mode: ResetMode, edge_trunk_default: bool = True) -> bool:
         """
         # Summary
 
@@ -1913,7 +1950,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         if mode == "routed":
             return is_default_routed_host_policy(policy)
         if network_os_type == "nx-os":
-            defaults = InterfaceDefaultPolicyModel().model_dump(by_alias=True)
+            # The trunk default of an aggregation switch has `portTypeEdgeTrunk` false (issue #728).
+            defaults = InterfaceDefaultPolicyModel().model_dump(by_alias=True) | {"portTypeEdgeTrunk": edge_trunk_default}
         else:
             defaults = XeEthernetTrunkHostPolicyModel.reverse_diff_defaults
         # TODO(4.3.1) interface-get-field-normalization
@@ -2239,7 +2277,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             or policy.get("negotiateAuto") is not True
         ):
             return False
-        if self._is_retained_reset_candidate(current):
+        if self._is_retained_reset_candidate(current, self._edge_trunk_default(switch_id)):
             self._reset_auto_negotiation_retained.add(key)
             # A previous invocation may have accepted this override and then
             # failed its CLI guard. In-memory deployment blocks do not survive
@@ -2251,7 +2289,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             return True
         if not refresh and key in self._reset_auto_negotiation_checked:
             return key in self._reset_auto_negotiation_retained
-        is_reset = self._is_absent_delete_reset_target(current, self._reset_mode(switch_id))
+        is_reset = self._is_absent_delete_reset_target(current, self._reset_mode(switch_id), self._edge_trunk_default(switch_id))
         if is_reset and not refresh:
             # The switch inventory's cached inSync flag can lag staging. Only
             # the fabric deployment preview can rule out old cleanup entities.
@@ -2276,7 +2314,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         return retain
 
     @staticmethod
-    def _is_retained_reset_candidate(current: dict) -> bool:
+    def _is_retained_reset_candidate(current: dict, edge_trunk_default: bool = True) -> bool:
         """Find retained policies that the existing default filter could hide.
 
         Known non-default fields still make this ordinary configured intent
@@ -2291,7 +2329,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             EthernetTrunkHostInterfaceOrchestrator,
         )
 
-        return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current)
+        return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current, edge_trunk_default)
 
     def requires_reset_auto_negotiation(self, model_instance: ModelType, current: dict | None) -> bool:
         """Plan a bounded repair only for an exact accepted default reset echo."""
@@ -2300,12 +2338,12 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         switch_id = self._resolve_switch_id(model_instance.switch_ip)
         if self._reset_mode(switch_id) == "routed":
             return False
-        if self._is_retained_reset_candidate(current):
+        if self._is_retained_reset_candidate(current, self._edge_trunk_default(switch_id)):
             # A loose family filter can ignore unknown API fields. Do not let
             # its no-op result bypass strict verification on a later process.
             self._retain_reset_auto_negotiation(model_instance.interface_name, switch_id, current, refresh=True)
             return False
-        if not self._is_absent_delete_reset_target(current, self._reset_mode(switch_id)):
+        if not self._is_absent_delete_reset_target(current, self._reset_mode(switch_id), self._edge_trunk_default(switch_id)):
             return False
         self._retain_reset_auto_negotiation(model_instance.interface_name, switch_id, current)
         return self._member_key(switch_id, model_instance.interface_name) in self._reset_auto_negotiation_repairs
@@ -2411,7 +2449,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 current = self._existing_interface(name, switch_id)
                 if (
                     current is None
-                    or not self._is_absent_delete_reset_target(current, self._reset_mode(switch_id))
+                    or not self._is_absent_delete_reset_target(current, self._reset_mode(switch_id), self._edge_trunk_default(switch_id))
                     or not has_retained_reset_auto_negotiation(current.get("configData") or {})
                 ):
                     raise RuntimeError(f"Reset negotiation correction did not reach exact default intent for {switch_id}/{name}")
@@ -2439,7 +2477,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             switch_id = record_switch_id if isinstance(record_switch_id, str) else ""
         elif record_switch_id not in (None, switch_id):
             return False
-        eligible = self._is_absent_delete_reset_target(existing_data, self._reset_mode(switch_id))
+        eligible = self._is_absent_delete_reset_target(existing_data, self._reset_mode(switch_id), self._edge_trunk_default(switch_id))
         if eligible and has_retained_reset_auto_negotiation(existing_data.get("configData") or {}):
             # Standalone Ethernet modules use this entry point rather than the
             # workflow planner for an accepted reset whose deploy is pending.
@@ -2750,16 +2788,19 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         case); when the same name is queued on more than one switch the queue is grouped per switch (queue order preserved), which
         makes every response item unambiguous at the cost of one POST per switch.
 
+        One request carries one policy, so pairs are also grouped by the trunk default of their switch role (`_edge_trunk_default`):
+        aggregation switches, whose default has `portTypeEdgeTrunk` false, never share a request with other roles (issue #728).
+
         ## Raises
 
         None
         """
         names = [name.lower() for name, _switch_id in self._pending_normalizes]
         unique_names = len(set(names)) == len(names)
-        groups: dict[tuple[str, bool], list[tuple[str, str]]] = defaultdict(list)
+        groups: dict[tuple[str, bool, bool], list[tuple[str, str]]] = defaultdict(list)
         for name, switch_id in self._pending_normalizes:
             retain = self._retain_reset_auto_negotiation(name, switch_id, self._existing_interface(name, switch_id))
-            groups[("" if unique_names else switch_id, retain)].append((name, switch_id))
+            groups[("" if unique_names else switch_id, retain, self._edge_trunk_default(switch_id))].append((name, switch_id))
         return list(groups.values())
 
     def _normalize_interfaces(self) -> list[ResponseType]:
@@ -2875,7 +2916,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             self._check_fabric_ownership(model, current)
             if self._has_blocking_child_subinterfaces(name, switch_id):
                 raise RuntimeError(f"Normalized reset {switch_id}/{name} acquired child subinterfaces; refusing correction")
-            if self._is_absent_delete_reset_target(current, self._reset_mode(switch_id)):
+            if self._is_absent_delete_reset_target(current, self._reset_mode(switch_id), self._edge_trunk_default(switch_id)):
                 continue
             if not has_typed_routed_sibling_residue(current.get("configData")):
                 raise RuntimeError(f"Normalized reset has unexpected fresh policy fields for {switch_id}/{name}")
@@ -2883,7 +2924,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             policy = without_residue["configData"]["networkOS"]["policy"]
             for field in ROUTED_SIBLING_RESET_FIELDS:
                 policy.pop(field, None)
-            if not self._is_absent_delete_reset_target(without_residue, self._reset_mode(switch_id)):
+            if not self._is_absent_delete_reset_target(without_residue, self._reset_mode(switch_id), self._edge_trunk_default(switch_id)):
                 raise RuntimeError(f"Normalized reset changed beyond typed routed residue for {switch_id}/{name}")
             if (switch_id, name.casefold()) in self._fabric_link_endpoints():
                 raise RuntimeError(f"Normalized reset {switch_id}/{name} is a fabric-link endpoint; refusing correction")
@@ -2897,7 +2938,9 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             self._refresh_retained_reset_context([(name, switch_id)])
             if retain:
                 self._reset_auto_negotiation_deploy_blocks.add(self._member_key(switch_id, name))
-            payload = InterfaceDefaultConfig.to_reset_payload(name, switch_id, retain_auto_negotiation=retain)
+            payload = InterfaceDefaultConfig.to_reset_payload(
+                name, switch_id, retain_auto_negotiation=retain, port_type_edge_trunk=self._edge_trunk_default(switch_id)
+            )
             results.append(self._request(path=endpoint.path, verb=endpoint.verb, data=payload))
         if corrections:
             self.state_snapshot.refresh(list(dict.fromkeys(switch_id for _name, switch_id in corrections)))
@@ -2908,7 +2951,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                     current is None
                     or current.get("switchId") != switch_id
                     or current.get("interfaceName") != name
-                    or not self._is_absent_delete_reset_target(current, self._reset_mode(switch_id))
+                    or not self._is_absent_delete_reset_target(current, self._reset_mode(switch_id), self._edge_trunk_default(switch_id))
                 ):
                     raise RuntimeError(f"Routed residue correction did not reach exact fresh reset intent for {switch_id}/{name}")
                 if self._membership_index().claiming_parents(switch_id, name):
@@ -2945,10 +2988,13 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         retain = all(self._member_key(switch_id, name) in self._reset_auto_negotiation_retained for name, switch_id in group)
         if retain:
             self._reset_auto_negotiation_deploy_blocks.update(self._member_key(switch_id, name) for name, switch_id in group)
+        # Every pair of a group has the same role default (`_normalize_request_groups`).
+        edge_trunk = self._edge_trunk_default(group[0][1])
         payload = InterfaceDefaultConfig.to_normalize_payload(
             group,
             omit_description=self._normalize_omits_description,
             retain_auto_negotiation=retain,
+            port_type_edge_trunk=edge_trunk,
         )
         response_count = self.rest_send.response_count
         try:
@@ -2962,7 +3008,9 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             # `ethernet_dot1q_tunnel_host_interface.py` carries the same marker.
             if not self._normalize_omits_description and self._rejected_empty_description(response_count):
                 self._normalize_omits_description = True
-                payload = InterfaceDefaultConfig.to_normalize_payload(group, omit_description=True, retain_auto_negotiation=retain)
+                payload = InterfaceDefaultConfig.to_normalize_payload(
+                    group, omit_description=True, retain_auto_negotiation=retain, port_type_edge_trunk=edge_trunk
+                )
                 return self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload)
             raise
 
@@ -3056,7 +3104,9 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             else:
                 retain = self._retain_reset_auto_negotiation(interface_name, switch_id, self._existing_interface(interface_name, switch_id))
                 self._refresh_retained_reset_context([(interface_name, switch_id)])
-                payload = InterfaceDefaultConfig.to_reset_payload(interface_name, switch_id, retain_auto_negotiation=retain)
+                payload = InterfaceDefaultConfig.to_reset_payload(
+                    interface_name, switch_id, retain_auto_negotiation=retain, port_type_edge_trunk=self._edge_trunk_default(switch_id)
+                )
                 if retain:
                     self._reset_auto_negotiation_deploy_blocks.add(self._member_key(switch_id, interface_name))
             try:
