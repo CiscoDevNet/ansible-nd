@@ -62,6 +62,9 @@
     - name: Run nd_interface_ethernet_access deleted state tests
       ansible.builtin.include_tasks: deleted.yaml
 
+    - name: Run nd_interface_ethernet_access switch-role default reset tests
+      ansible.builtin.include_tasks: role_default.yaml
+
     - name: Run IOS-XE tests (requires nd_test_xe_switch_ip)
       ansible.builtin.include_tasks: xe.yaml
       when: nd_test_xe_switch_ip is defined and nd_test_xe_switch_ip | length > 0

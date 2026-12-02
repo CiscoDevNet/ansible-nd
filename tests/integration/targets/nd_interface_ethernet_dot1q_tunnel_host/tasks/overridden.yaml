@@ -45,7 +45,7 @@
           accessVlan: "{{ (test_access_vlan | int) + 3 }}"
           description: ansible-dot1q-overridden
       - name: "{{ test_interface_names[2] }}"
-        policy_type: trunkHost
+        policy_type: "{{ test_role_default_policy_type }}"
         policy:
           description: ''
 
@@ -93,13 +93,13 @@
       - nm_dot1q_override_empty is changed
       - nm_dot1q_override_empty.after | length == 0
 
-- name: OVERRIDDEN EMPTY | Verify all three ports are physical default trunks
+- name: OVERRIDDEN EMPTY | Verify all three ports are at the switch-role default
   ansible.builtin.include_tasks: verify.yaml
   vars:
     dot1q_expected:
-      - {name: "{{ test_interface_names[0] }}", policy_type: trunkHost, policy: {description: ''}}
-      - {name: "{{ test_interface_names[1] }}", policy_type: trunkHost, policy: {description: ''}}
-      - {name: "{{ test_interface_names[2] }}", policy_type: trunkHost, policy: {description: ''}}
+      - {name: "{{ test_interface_names[0] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
+      - {name: "{{ test_interface_names[1] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
+      - {name: "{{ test_interface_names[2] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
 
 - name: OVERRIDDEN EMPTY | Replay the empty override
   cisco.nd.nd_interface_ethernet_dot1q_tunnel_host: *dot1q_override_empty

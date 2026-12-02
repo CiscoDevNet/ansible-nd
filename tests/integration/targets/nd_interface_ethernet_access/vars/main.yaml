@@ -222,3 +222,57 @@ xe_access_fabric_link:
         admin_state: true
         access_vlan: 100
         description: "Ansible integration test XE fabric-link guard"
+
+# --- Switch-role default reset coverage (issue #723) ---
+# role_default.yaml always runs on test_switch_ip. Set nd_test_leaf_switch_ip to a leaf, nd_test_xe_leaf_switch_ip and
+# nd_test_xe_spine_switch_ip to Catalyst (IOS-XE) switches of those roles, to cover the other role default; a case whose switch is unset is skipped
+# with a message. The interface must exist on the switch, be down or unused, and must not be a port-channel member or a fabric link.
+# Switch roles whose default interface mode is a routed host; any other role starting with "border" is routed too, and every other
+# role defaults to a trunk host.
+test_routed_default_roles: [spine, superSpine, borderGateway, coreRouter, edgeRouter]
+test_role_default_interface_name: "{{ nd_test_role_default_interface_name | default('Ethernet1/58') }}"
+test_xe_role_default_interface_name: "{{ nd_test_xe_role_default_interface_name | default('GigabitEthernet1/0/22') }}"
+
+role_default_cases:
+  - label: test switch
+    fabric_name: "{{ test_fabric_name }}"
+    switch_ip: "{{ test_switch_ip }}"
+    interface_name: "{{ test_role_default_interface_name }}"
+    network_os_type: nx-os
+  - label: NX-OS leaf
+    fabric_name: "{{ test_fabric_name }}"
+    switch_ip: "{{ nd_test_leaf_switch_ip | default('') }}"
+    interface_name: "{{ test_role_default_interface_name }}"
+    network_os_type: nx-os
+  - label: IOS-XE leaf
+    fabric_name: "{{ test_xe_fabric_name }}"
+    switch_ip: "{{ nd_test_xe_leaf_switch_ip | default('') }}"
+    interface_name: "{{ test_xe_role_default_interface_name }}"
+    network_os_type: ios-xe
+  - label: IOS-XE spine
+    fabric_name: "{{ test_xe_fabric_name }}"
+    switch_ip: "{{ nd_test_xe_spine_switch_ip | default('') }}"
+    interface_name: "{{ test_xe_role_default_interface_name }}"
+    network_os_type: ios-xe
+
+role_default_nx_config:
+  switch_ip: "{{ rd_case.switch_ip }}"
+  interface_names: ["{{ rd_case.interface_name }}"]
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        admin_state: true
+        access_vlan: 100
+        description: "Ansible role-default test"
+
+role_default_xe_config:
+  switch_ip: "{{ rd_case.switch_ip }}"
+  interface_names: ["{{ rd_case.interface_name }}"]
+  config_data:
+    network_os:
+      network_os_type: ios-xe
+      policy:
+        admin_state: true
+        access_vlan: 100
+        description: "Ansible role-default test"
