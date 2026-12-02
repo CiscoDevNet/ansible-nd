@@ -1161,22 +1161,22 @@ def test_ethernet_routed_orchestrator_00430() -> None:
     """
     # Summary
 
-    Verify the `state: deleted` scope for named defaults-only interfaces is per-OS: a named defaults-only NX-OS `routedHost` stays
-    in scope (its reset target is the `trunkHost` template, a real mode flip), while a named defaults-only IOS-XE `iosXeRoutedHost`
-    is dropped because the XE reset lands exactly on that signature — keeping it would re-reset it and report a change on every
-    `deleted` run (found by the SITE1/ISN lab run of the XE delete-idempotency scenario).
+    Verify the `state: deleted` scope for named defaults-only interfaces follows the switch role (issue #723): a named defaults-only
+    `routedHost` on a leaf stays in scope (its reset target is the trunk default, a real mode flip), while a named defaults-only
+    `iosXeRoutedHost` on a core router is dropped because the reset lands exactly on that signature; keeping it would re-reset it
+    and report a change on every `deleted` run (found by the SITE1/ISN lab run of the XE delete-idempotency scenario).
 
     ## Test
 
     - state is `deleted`; config names Ethernet1/20 (NX, defaults-only) and GigabitEthernet4 (XE, defaults-only)
-    - Switch 1 (NX) returns configured Ethernet1/7 and defaults-only Ethernet1/20; switch 2 (XE) returns configured
+    - Switch 1 (NX leaf) returns configured Ethernet1/7 and defaults-only Ethernet1/20; switch 2 (XE core router) returns configured
       GigabitEthernet3 and defaults-only GigabitEthernet4
     - Result keeps Ethernet1/7, Ethernet1/20 and GigabitEthernet3; GigabitEthernet4 is dropped
 
     ## Classes and Methods
 
     - EthernetRoutedInterfaceOrchestrator.query_all()
-    - EthernetRoutedInterfaceOrchestrator._is_ios_xe()
+    - EthernetBaseOrchestrator._interface_reset_mode()
     """
 
     def responses():
