@@ -1072,9 +1072,9 @@ class PortChannelBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         """
         # Summary
 
-        Hook called by the base `query_all` template once per switch. Returns the base managed port-channel records, followed by the
+        Hook called by the base `query_all` template once per switch. Returns the managed port-channel records, followed by the
         policy-less IOS-XE port-channel records the user explicitly named under `state: deleted` (`_requested_policy_less_records`), each
-        stamped with `switchIp`. The unfiltered port-channel list is re-read from the `_switch_interfaces` cache, so no request is added.
+        a shallow copy stamped with `switchIp`. Both sets come from one `_switch_interfaces` read, so the inventory is consulted once per switch.
 
         ## Raises
 
@@ -1082,9 +1082,9 @@ class PortChannelBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
 
         - Via `_switch_interfaces` if the interface-list API request fails.
         """
-        records = super()._managed_records(switch_ip, switch_id, managed_types)
-        port_channels = [iface for iface in self._switch_interfaces(switch_id).values() if iface.get("interfaceType") == "portChannel"]
-        extra = self._requested_policy_less_records(port_channels, switch_ip)
-        for iface in extra:
-            iface["switchIp"] = switch_ip
-        return records + extra
+        port_channels = [iface for iface in self._switch_interfaces(switch_id).values() if iface.get("interfaceType") == self.query_interface_type]
+        records = [dict(iface) for iface in port_channels if self._policy_type_of(iface) in managed_types]
+        records.extend(self._requested_policy_less_records(port_channels, switch_ip))
+        for record in records:
+            record["switchIp"] = switch_ip
+        return records
