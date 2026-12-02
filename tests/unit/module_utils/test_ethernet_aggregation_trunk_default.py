@@ -343,3 +343,108 @@ def test_ethernet_aggregation_trunk_default_00130(switch_id, policy, expected) -
 
     assert orchestrator._is_absent_delete_reset_target(record, "trunk", orchestrator._edge_trunk_default(switch_id)) is expected
     assert orchestrator._can_replay_absent_delete(record) is expected
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        ({"switchId": SN_AGG}, False),
+        ({"switchIp": IP_AGG}, False),
+        ({"switchId": SN_LEAF}, True),
+        ({"switchIp": IP_LEAF}, True),
+        ({"switchIp": "198.51.100.9"}, True),
+        ({}, True),
+    ],
+    ids=["id-aggregation", "ip-aggregation", "id-leaf", "ip-leaf", "unknown-ip", "no-identifier"],
+)
+def test_ethernet_aggregation_trunk_default_00140(record, expected) -> None:
+    """
+    # Summary
+
+    Verify the role lookup for an interface record resolves `switchId` or `switchIp`, falls back to true, and sends nothing.
+
+    ## Test
+
+    - A record names its switch by `switchId`, by `switchIp` only, by an address no switch has, or not at all
+    - The aggregation switch gives false; the leaf, an unknown address and a record without an identifier give true
+    - No request is sent
+
+    ## Classes and Methods
+
+    - EthernetBaseOrchestrator._interface_edge_trunk_default
+    """
+    orchestrator = _two_switches(EthernetTrunkHostInterfaceOrchestrator)
+
+    assert orchestrator._interface_edge_trunk_default(record) is expected
+    assert orchestrator.rest_send.response_count == 0
+
+
+def test_ethernet_aggregation_trunk_default_00150(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the post-normalize routed-residue check accepts a port that reads back at the aggregation default.
+
+    ## Test
+
+    - A port on the aggregation switch was normalized from a routed host and reads back as a clean trunk default with
+      `portTypeEdgeTrunk` false
+    - `_correct_normalized_routed_residue` sends no correction and does not raise
+    - The same read-back with `portTypeEdgeTrunk` true is not the role default and has no routed residue: it raises
+
+    ## Classes and Methods
+
+    - EthernetBaseOrchestrator._correct_normalized_routed_residue
+    """
+    monkeypatch.setattr(FabricContext, "validate_for_read", lambda self: None)
+    orchestrator = _two_switches(EthernetTrunkHostInterfaceOrchestrator)
+    pair = ("Ethernet1/1", SN_AGG)
+    _seed(orchestrator, SN_AGG, AGG_DEFAULT, "Ethernet1/1")
+    # The fresh read-back is the seeded record; only the re-read itself is skipped.
+    monkeypatch.setattr(orchestrator.state_snapshot, "refresh", lambda serials: None)
+
+    assert orchestrator._correct_normalized_routed_residue([pair]) == []
+    assert orchestrator.rest_send.response_count == 0
+
+    wrong = _two_switches(EthernetTrunkHostInterfaceOrchestrator)
+    _seed(wrong, SN_AGG, NX_TRUNK_421, "Ethernet1/1")
+    monkeypatch.setattr(wrong.state_snapshot, "refresh", lambda serials: None)
+    with pytest.raises(RuntimeError, match="unexpected fresh policy fields"):
+        wrong._correct_normalized_routed_residue([pair])
+
+
+@pytest.mark.parametrize(
+    ("switch_ip", "switch_id", "policy", "reaches_preview"),
+    [
+        (IP_AGG, SN_AGG, AGG_DEFAULT, True),
+        (IP_AGG, SN_AGG, NX_TRUNK_421, False),
+        (IP_LEAF, SN_LEAF, NX_TRUNK_421, True),
+        (IP_LEAF, SN_LEAF, AGG_DEFAULT, False),
+    ],
+    ids=["aggregation-false", "aggregation-true", "leaf-true", "leaf-false"],
+)
+def test_ethernet_aggregation_trunk_default_00160(monkeypatch, switch_ip, switch_id, policy, reaches_preview) -> None:
+    """
+    # Summary
+
+    Verify the negotiation-repair planning treats only the switch role's trunk default as an accepted reset echo.
+
+    ## Test
+
+    - A full defaults-only trunk record sits on the aggregation switch or the leaf with `portTypeEdgeTrunk` true or false
+    - `requires_reset_auto_negotiation` consults the negotiation preview only when the record is the role's default
+
+    ## Classes and Methods
+
+    - EthernetBaseOrchestrator.requires_reset_auto_negotiation
+    """
+    orchestrator = _two_switches(EthernetTrunkHostInterfaceOrchestrator)
+    record = _seed(orchestrator, switch_id, policy, "Ethernet1/1")
+    model = orchestrator.model_class.from_config({"switch_ip": switch_ip, "interface_name": "Ethernet1/1"}, context={"state": "deleted"})
+    previewed: list = []
+    monkeypatch.setattr(
+        EthernetBaseOrchestrator, "_retain_reset_auto_negotiation", lambda self, name, sid, current, **kwargs: previewed.append((name, sid)) or False
+    )
+
+    assert orchestrator.requires_reset_auto_negotiation(model, record) is False
+    assert previewed == ([("Ethernet1/1", switch_id)] if reaches_preview else [])
