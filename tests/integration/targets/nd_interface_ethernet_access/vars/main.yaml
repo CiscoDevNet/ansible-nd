@@ -276,3 +276,38 @@ role_default_xe_config:
         admin_state: true
         access_vlan: 100
         description: "Ansible role-default test"
+
+# --- Overridden tests ---
+# The seven fixture interfaces on test_switch_ip. Every other accessHost interface in the fabric is a bystander
+# that tasks/overridden.yaml replays unchanged.
+
+overridden_fixture_interface_names:
+  - Ethernet1/41
+  - Ethernet1/42
+  - Ethernet1/43
+  - Ethernet1/44
+  - Ethernet1/45
+  - Ethernet1/46
+  - Ethernet1/47
+
+overridden_eth41:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_names:
+    - Ethernet1/41
+  config_data:
+    network_os:
+      policy:
+        admin_state: true
+        access_vlan: 900
+        description: "Overridden Ethernet1/41"
+
+overridden_eth42:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_names:
+    - Ethernet1/42
+  config_data:
+    network_os:
+      policy:
+        admin_state: true
+        access_vlan: 901
+        description: "Overridden Ethernet1/42"
