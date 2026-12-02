@@ -318,3 +318,42 @@ def test_ethernet_overridden_role_scope_00160(monkeypatch) -> None:
     # The sender has no responses to serve, so a real request would have raised: the one recorded response is RestSend's simulation.
     assert [response.get("CHECK_MODE") for response in orchestrator.rest_send.responses] == [True]
     assert orchestrator._pending_resets == []
+
+
+@pytest.mark.parametrize(
+    ("orchestrator_class", "role", "mode", "policy"),
+    [(EthernetRoutedInterfaceOrchestrator, "leaf", "routed", NX_ROUTED_421), (EthernetTrunkHostInterfaceOrchestrator, "borderGateway", "trunk", NX_TRUNK_431)],
+    ids=["routed-on-leaf", "trunk-on-border-gateway"],
+)
+def test_ethernet_overridden_role_scope_00170(monkeypatch, orchestrator_class, role, mode, policy) -> None:
+    """
+    # Summary
+
+    Verify a wrong-mode defaults-only port that is the parent of a subinterface is not swept: it is in use, and the reset would be
+    refused or would strand the child.
+
+    ## Test
+
+    - `Ethernet1/60` and `Ethernet1/61` are unnamed wrong-mode defaults; the inventory also holds the subinterface `Ethernet1/60.10`
+    - Only `Ethernet1/61` is in scope under `overridden`
+
+    ## Classes and Methods
+
+    - EthernetBaseOrchestrator._in_default_scope
+    """
+    _quiet_context(monkeypatch)
+    orchestrator = _orchestrator(orchestrator_class, role, state="overridden")
+    orchestrator.rest_send.params["config"] = []
+    _existing(orchestrator, mode, policy, "Ethernet1/60")
+    _existing(orchestrator, mode, policy, "Ethernet1/61")
+    child = {
+        "interfaceName": "Ethernet1/60.10",
+        "interfaceType": "subInterface",
+        "switchId": SWITCH_ID,
+        "configData": {"mode": "managed", "networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "subInterface"}}},
+    }
+    snapshot = orchestrator.state_snapshot
+    snapshot._interfaces_by_switch[SWITCH_ID]["ethernet1/60.10"] = child
+    snapshot._original_interfaces_by_switch[SWITCH_ID]["ethernet1/60.10"] = dict(child)
+
+    assert _names(orchestrator) == ["Ethernet1/61"]
