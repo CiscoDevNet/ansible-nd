@@ -14,8 +14,8 @@ model class and managed policy types, and filters unconfigured trunk defaults of
 
 from __future__ import annotations
 
-from functools import lru_cache
 from collections.abc import Iterable
+from functools import lru_cache
 from typing import Any, ClassVar
 
 from ansible_collections.cisco.nd.plugins.module_utils.gathered_filter import GatheredLuceneSpec
@@ -177,7 +177,9 @@ class EthernetTrunkHostInterfaceOrchestrator(EthernetBaseOrchestrator):
             policy = getattr(getattr(getattr(item, "config_data", None), "network_os", None), "policy", None)
             if not isinstance(policy, EthernetTrunkHostPolicyModel) or policy.port_type_edge_trunk is not None:
                 continue
-            if not self._edge_trunk_default(self.fabric_context.get_switch_id(item.switch_ip)):
+            # An address no switch has is left for the preflight to report, with its own message.
+            switch_id = self.fabric_context.switch_map.get(item.switch_ip)
+            if switch_id and not self._edge_trunk_default(switch_id):
                 policy.port_type_edge_trunk = False
 
     def _is_role_unconfigured_default(self, iface: dict) -> bool:
