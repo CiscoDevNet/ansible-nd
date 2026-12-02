@@ -99,8 +99,9 @@ options:
           IOS-XE physical Ethernet families retain the standalone modules' merge-only override behavior; unlisted IOS-XE ports are
           not reset. Explicitly name a port with V(deleted) to reset it.
         - V(deleted) acts on each explicitly listed identity regardless of its current policy family, provided the current interface is in
-          the same structural domain and is safe to delete. Physical Ethernet interfaces are reset to the unconfigured fabric-default
-          policy; deletable logical interfaces are removed.
+          the same structural domain and is safe to delete. Physical Ethernet interfaces are reset to the unconfigured default
+          for their switch role (a trunk host on leaf and ToR switches, a routed host on spine and border switches); deletable logical
+          interfaces are removed.
         - All fifteen interface adapters support all four values.
         type: str
         choices: [ merged, replaced, overridden, deleted ]

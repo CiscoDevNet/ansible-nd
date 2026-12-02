@@ -414,16 +414,17 @@ options:
       C(poMember), C(iosXeTrunkPoMember), or C(vpcMember) is rejected; use O(state=merged) for its member-safe fields.
     - Use O(state=overridden) to enforce the configuration as the single source of truth. Named interfaces are
       modified to exactly match the configuration. For NX-OS, every C(trunkHost) interface in the fabric that is not
-      present in the configuration is reset to its fabric default (fabric-wide remove-omitted semantics); use with
+      present in the configuration is reset to the default for its switch role (fabric-wide remove-omitted semantics); use with
       extra caution. Specifying an empty O(config) list resets every NX-OS trunkHost interface in the fabric, not only
       the interfaces named in prior tasks. IOS-XE interfaces are merge-only under this state, so named
       C(iosXeTrunkHost) interfaces converge but omitted IOS-XE interfaces are left untouched and must be reset
       explicitly with O(state=deleted). Omitted member interfaces remain outside the managed C(trunkHost) scope,
       while an explicitly named C(poMember), C(iosXeTrunkPoMember), or C(vpcMember) is rejected.
-    - Use O(state=deleted) to reset the specified interfaces to their fabric default configuration. Physical
-      ethernet interfaces cannot be truly deleted from a switch. NX-OS interfaces reset via the
-      C(interfaceActions/normalize) API, the equivalent of the NX-OS C(default interface) CLI command; IOS-XE
-      interfaces reset to a default trunk configuration with all policy fields cleared. An explicitly named
+    - Use O(state=deleted) to reset the specified interfaces to their default configuration. Physical
+      ethernet interfaces cannot be truly deleted from a switch. Each interface is reset to the default for its switch
+      role, on NX-OS and IOS-XE alike. That is a default trunk host on leaf and ToR switches and a default routed host on spine,
+      super spine, border, border gateway, core router and edge router switches. A switch with any other role is reset
+      to a default trunk host. An interface already at its role default is left unchanged. An explicitly named
       C(poMember), C(iosXeTrunkPoMember), or C(vpcMember) is rejected because resetting it would change its membership.
     - Use O(state=gathered) to read all user-managed trunkHost interfaces in the fabric without making changes.
       The result is returned under C(gathered) in a format that can be reused as O(config).
