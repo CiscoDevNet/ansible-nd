@@ -3,13 +3,16 @@
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
 # Supply these through inventory or extra-vars; no controller or physical ports
-# are selected by default. Use three dedicated, down, default-trunk NX-OS ports.
+# are selected by default. Use three dedicated, down, default NX-OS ports.
 test_fabric_name: "{{ nd_test_fabric_name | default('') }}"
 test_switch_ip: "{{ nd_test_switch_ip | default('') }}"
 test_interface_names: "{{ nd_test_dot1q_interface_names | default([]) }}"
 test_expected_release: "{{ nd_test_expected_release | default('') }}"
 test_deploy: "{{ nd_test_deploy | default(false) | bool }}"
 test_access_vlan: "{{ nd_test_dot1q_vlan | default(150) | int }}"
+# Switch roles whose default interface mode is a routed host; any other role starting with "border" is routed too, and every other
+# role defaults to a trunk host (issue #723).
+test_routed_default_roles: [spine, superSpine, borderGateway, coreRouter, edgeRouter]
 test_output_level: "{{ nd_test_output_level | default('debug') }}"
 test_storm_transition: "{{ nd_test_dot1q_storm_transition | default(false) | bool }}"
 test_verify_cli: "{{ nd_test_verify_cli | default(false) | bool }}"
@@ -67,3 +70,34 @@ dot1q_override:
       policy:
         access_vlan: "{{ (test_access_vlan | int) + 3 }}"
         description: ansible-dot1q-overridden
+
+# --- Switch-role default reset coverage (issue #723) ---
+# role_default.yaml always runs on test_switch_ip. Set nd_test_leaf_switch_ip to a leaf
+# to cover the other role default; a case whose switch is unset is skipped
+# with a message. The interface must exist on the switch, be down or unused, and must not be a port-channel member or a fabric link.
+test_role_default_interface_name: "{{ nd_test_role_default_interface_name | default('Ethernet1/58') }}"
+
+role_default_cases:
+  - label: test switch
+    fabric_name: "{{ test_fabric_name }}"
+    switch_ip: "{{ test_switch_ip }}"
+    interface_name: "{{ test_role_default_interface_name }}"
+    network_os_type: nx-os
+  - label: NX-OS leaf
+    fabric_name: "{{ test_fabric_name }}"
+    switch_ip: "{{ nd_test_leaf_switch_ip | default('') }}"
+    interface_name: "{{ test_role_default_interface_name }}"
+    network_os_type: nx-os
+
+role_default_nx_config:
+  switch_ip: "{{ rd_case.switch_ip }}"
+  interface_names: ["{{ rd_case.interface_name }}"]
+  config_data:
+    network_os:
+      policy:
+        admin_state: true
+        access_vlan: 150
+        description: "Ansible role-default test"
+
+# This module is NX-OS only; the reference keeps role_default_case.yaml identical across the ethernet targets.
+role_default_xe_config: "{{ role_default_nx_config }}"

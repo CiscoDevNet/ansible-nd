@@ -26,7 +26,7 @@
     that:
       - >-
         (is_dot1q and 'switchport mode dot1q-tunnel' in cli)
-        or (not is_dot1q and 'switchport mode trunk' in cli)
+        or (not is_dot1q and (('switchport mode trunk' in cli) if test_role_default_mode == 'trunk' else ('no switchport' in cli)))
       - >-
         not is_dot1q or 'accessVlan' not in expected_policy
         or ('switchport access vlan ' ~ (expected_policy.accessVlan | string)) in cli

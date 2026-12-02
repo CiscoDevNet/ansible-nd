@@ -42,6 +42,9 @@
         - name: Test identifier-only deletion and grouped reset
           ansible.builtin.import_tasks: deleted.yaml
 
+        - name: Test the reset to the switch-role default
+          ansible.builtin.include_tasks: role_default.yaml
+
         - name: Test rejected inputs without changing controller intent
           ansible.builtin.import_tasks: negative.yaml
 
