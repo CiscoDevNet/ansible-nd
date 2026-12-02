@@ -594,6 +594,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         None
         """
         name, switch_id = iface.get("interfaceName"), iface.get("switchId")
+        if not isinstance(switch_id, str) and isinstance(iface.get("switchIp"), str):
+            switch_id = self.fabric_context.get_switch_id(iface["switchIp"])
         if not isinstance(name, str) or not isinstance(switch_id, str):
             return False
         prefix = name.casefold() + "."

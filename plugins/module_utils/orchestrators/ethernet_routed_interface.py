@@ -62,11 +62,14 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
     borderGateway defaults to a defaults-only `routedHost` (and core-router IOS-XE ports to `iosXeRoutedHost`).
     Without the `_is_unconfigured_default` filter, all of those ports would land in `before[]` and
     `state: overridden` would normalize every unused port on the switch. Treat any loosening of this filter
-    as review-blocking, alongside the managed-set filter above. The one carve-out is an interface the task
+    as review-blocking, alongside the managed-set filter above. The filter is role-relative under `overridden`
+    (issue #725): an unnamed defaults-only routed port is hidden only where a routed host is the switch-role
+    default; on a trunk-default role (leaf, tor) it is a wrong-mode port, stays in scope, and is returned to the
+    trunk default (`EthernetBaseOrchestrator._in_default_scope`). The one carve-out is an interface the task
     names explicitly: a defaults-only routed interface whose `(switch_ip, interface_name)` appears in the
     config is retained, so "make this port routed with all defaults" converges on the second run instead of
     re-creating forever, and a defaults-only borderGateway port named in the task is matched rather than
-    re-created (PR #550 review). Unnamed defaults stay excluded, so the `overridden` blast radius is unchanged.
+    re-created (PR #550 review). Unnamed role-default ports stay excluded, so `overridden` never touches a free port that is already at its role default.
 
     A mode flip (trunk -> routed) needs no special handling: a trunk-intent interface is invisible to
     `before[]` (not in the managed set), so the state machine classifies the task as a create, and the
