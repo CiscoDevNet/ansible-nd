@@ -540,9 +540,9 @@ class InterfaceWorkflowPlanner:
         Return the physical ports other resource groups claim, as `(switch_ip, canonical interface name)` pairs.
 
         An `overridden` trunk-host or routed group returns an unnamed wrong-mode default port to the switch-role default (issue #725),
-        but its orchestrator sees only its own group's config. A port that another group with a state other than `deleted` names
-        directly, takes as a port-channel or vPC member, or uses as the parent of a subinterface is spoken for in this task and must
-        not be swept from under it.
+        but its orchestrator sees only its own group's config. A port that another ethernet group names in any state (a `deleted`
+        group resets it to the same role default), or that a group with a state other than `deleted` takes as a port-channel or
+        vPC member or uses as the parent of a subinterface, is spoken for in this task and must not be swept from under it.
         """
         claimed: set[tuple[str, str]] = set()
 
@@ -551,14 +551,19 @@ class InterfaceWorkflowPlanner:
                 claimed.update((switch_ip, normalize_ethernet_interface_name(name)) for name in names)
 
         for other_index, adapter, state, proposed in validated:
-            if other_index == resource_index or state == "deleted":
+            if other_index == resource_index:
                 continue
             for item in proposed:
                 switch_ip = getattr(item, "switch_ip", None)
                 interface_name = getattr(item, "interface_name", None)
                 if adapter.ownership_domain == "ethernet":
+                    # A `deleted` ethernet group resets the port to the same role default, so it owns that reset.
                     claim(switch_ip, self._member_names(interface_name))
-                elif isinstance(interface_name, str) and "." in interface_name:
+                if state == "deleted":
+                    continue
+                if adapter.ownership_domain == "ethernet":
+                    continue
+                if isinstance(interface_name, str) and "." in interface_name:
                     # A subinterface claims its parent port: sweeping the parent to a trunk default would strand the child.
                     claim(switch_ip, self._member_names(interface_name.rsplit(".", 1)[0]))
                 if not adapter.safety.owns_physical_members:
