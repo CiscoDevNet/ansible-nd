@@ -1080,7 +1080,7 @@ api_payload:
     returned: verbosity >= 3 (-vvv)
 """
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.module_args import FabricAnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import require_pydantic
@@ -1094,10 +1094,11 @@ from ansible_collections.cisco.nd.plugins.module_utils.config_actions.raw_args i
 
 def main():
     argument_spec = nd_argument_spec()
-    argument_spec.update(FabricCampusIbgpVxlanModel.get_argument_spec())
+    argument_spec.update(FabricCampusIbgpVxlanModel.get_argument_spec(include_defaults=True))
 
-    module = AnsibleModule(
+    module = FabricAnsibleModule(
         argument_spec=argument_spec,
+        sparse_config_spec=FabricCampusIbgpVxlanModel.get_argument_spec()["config"],
         supports_check_mode=True,
     )
 

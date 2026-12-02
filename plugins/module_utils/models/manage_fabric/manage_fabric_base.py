@@ -304,13 +304,25 @@ def _controller_default_field_owner(model: NDBaseModel, path: tuple[str, ...]) -
     return owner if isinstance(owner, NDBaseModel) else None
 
 
-def _build_options_from_model(model_cls, exclude_fields: set[str] | None = None) -> dict[str, Any]:
+def _ansible_default(value: Any) -> Any:
+    """Convert a concrete model default to plain Ansible values."""
+    if isinstance(value, enum.Enum):
+        return _ansible_default(value.value)
+    if isinstance(value, (list, tuple)):
+        return [_ansible_default(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _ansible_default(item) for key, item in value.items()}
+    return value
+
+
+def _build_options_from_model(model_cls, exclude_fields: set[str] | None = None, *, include_defaults: bool = False) -> dict[str, Any]:
     """
     Build Ansible argument spec options dict from a pydantic model's fields.
 
     Recursively handles nested models and list[Model] fields.
     Auto-excludes single-value Literal fields.
-    Respects _argspec_exclude_fields ClassVar on model classes.
+    Respects _argspec_exclude_fields ClassVar on model classes. Includes
+    deterministic defaults when requested for public Ansible validation.
     """
     if not HAS_PYDANTIC:
         return {}
@@ -350,7 +362,7 @@ def _build_options_from_model(model_cls, exclude_fields: set[str] | None = None)
                     element_type = get_args(element_type)[0]
                 if _is_pydantic_model(element_type):
                     spec["elements"] = "dict"
-                    nested_options = _build_options_from_model(element_type)
+                    nested_options = _build_options_from_model(element_type, include_defaults=include_defaults)
                     if nested_options:
                         spec["options"] = nested_options
                 elif _is_mapping_type(element_type):
@@ -366,7 +378,7 @@ def _build_options_from_model(model_cls, exclude_fields: set[str] | None = None)
         elif _is_pydantic_model(inner_type):
             # Nested model → dict with options
             spec["type"] = "dict"
-            nested_options = _build_options_from_model(inner_type)
+            nested_options = _build_options_from_model(inner_type, include_defaults=include_defaults)
             if nested_options:
                 spec["options"] = nested_options
         else:
@@ -384,13 +396,7 @@ def _build_options_from_model(model_cls, exclude_fields: set[str] | None = None)
                 else:
                     spec["type"] = _python_type_to_ansible(inner_type)
 
-        # Handle required fields only.
-        # Non-required fields intentionally have NO default in the arg spec.
-        # Ansible will pass None for unspecified options, which from_config()
-        # strips before pydantic validation. This ensures:
-        # - Pydantic uses its own defaults (not Ansible-injected values)
-        # - Fields not provided by the user stay out of model_fields_set
-        # - Merged state only diffs/merges user-specified fields
+        # The sparse spec preserves supplied-field tracking for fabric state processing.
         if field_info.is_required() and not is_optional:
             identifiers = getattr(model_cls, "identifiers", None) or []
             gathered_filter_properties = getattr(model_cls, "gathered_filter_properties", ())
@@ -398,6 +404,11 @@ def _build_options_from_model(model_cls, exclude_fields: set[str] | None = None)
             identifier_is_gathered_filter = supports_gathered_filtering and field_name in identifiers and field_name in gathered_filter_properties
             if not identifier_is_gathered_filter:
                 spec["required"] = True
+        if include_defaults and not field_info.is_required():
+            if field_info.default_factory is list:
+                spec["default"] = []
+            elif field_info.default_factory is None and field_info.default is not None:
+                spec["default"] = _ansible_default(field_info.default)
 
         # Secrets: metadata {"secret": True} is authoritative; SecretStr is a backstop.
         # no_log lets Ansible scrub the real value from task args, results, and error text.
@@ -643,15 +654,16 @@ class FabricBaseModel(NDBaseModel):
         ]
 
     @classmethod
-    def get_argument_spec(cls) -> dict:
+    def get_argument_spec(cls, *, include_defaults: bool = False) -> dict:
         """Auto-generate Ansible argument spec from pydantic model fields.
 
         Introspects the model's field definitions to produce a complete
-        argument spec with proper types, defaults, choices, and nested options.
+        argument spec with types, choices, and nested options. Public module
+        validation can request defaults while sparse callers track supplied input.
         Single-value Literal fields and fields listed in _argspec_exclude_fields
         are automatically excluded.
         """
-        config_options = _build_options_from_model(cls)
+        config_options = _build_options_from_model(cls, include_defaults=include_defaults)
         states = ["merged", "replaced", "deleted", "overridden"]
         if cls.supports_gathered_filtering:
             states.append("gathered")

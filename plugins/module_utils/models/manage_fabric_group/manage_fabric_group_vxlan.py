@@ -526,15 +526,15 @@ class FabricGroupVxlanModel(NDBaseModel):
         return self
 
     @classmethod
-    def get_argument_spec(cls) -> dict:
+    def get_argument_spec(cls, *, include_defaults: bool = False) -> dict:
         """Auto-generate the Ansible argument spec from the pydantic model fields.
 
         Mirrors ``FabricBaseModel.get_argument_spec`` so the module exposes the
-        full nested management option tree (types, choices, defaults) and the
-        shared ``config_actions`` save/deploy controls. Single-value Literal
-        fields (``category``, ``management.type``) are auto-excluded.
+        full nested management option tree with optional defaults and the shared
+        ``config_actions`` save/deploy controls. Single-value Literal fields
+        (``category``, ``management.type``) are auto-excluded.
         """
-        config_options = _build_options_from_model(cls)
+        config_options = _build_options_from_model(cls, include_defaults=include_defaults)
         return dict(
             state={
                 "type": "str",
