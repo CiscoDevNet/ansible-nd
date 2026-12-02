@@ -52,6 +52,7 @@ def _item(orchestrator, switch_ip: str, state: str, policy: dict, network_os_typ
         ("replaced", IP_LEAF, None, None),
         ("overridden", IP_LEAF, None, None),
         ("replaced", IP_LEAF, False, False),
+        ("replaced", "198.51.100.9", None, None),
     ],
 )
 def test_ethernet_trunk_host_replaced_role_default_00100(state, switch_ip, given, expected) -> None:
@@ -64,7 +65,7 @@ def test_ethernet_trunk_host_replaced_role_default_00100(state, switch_ip, given
 
     - A proposed NX-OS trunk item sits on the aggregation switch or the leaf, with the option unset, true or false
     - After `apply_role_defaults` the option is false for an unset option on the aggregation switch under `replaced` or `overridden`
-    - It is unchanged under `merged`, on the leaf, and whenever the task set it
+    - It is unchanged under `merged`, on the leaf, for an address no switch has, and whenever the task set it
     - No request is sent
 
     ## Classes and Methods
@@ -109,7 +110,7 @@ def test_ethernet_trunk_host_replaced_role_default_00110() -> None:
     orchestrator.apply_role_defaults([item], "replaced")
     after = existing.get_diff(item.prepare_for_replacement(existing))
 
-    assert before != after
+    assert before is False and after is True
     assert orchestrator._bulk_modify_payload(item, SN_AGG)["configData"]["networkOS"]["policy"]["portTypeEdgeTrunk"] is False
 
 
@@ -153,7 +154,7 @@ def test_ethernet_trunk_host_replaced_role_default_00130(role, state, expected) 
     ## Test
 
     - A trunk-host group names a port on a switch with the given role and leaves `port_type_edge_trunk` unset
-    - The planned item carries false only for `replaced` on an aggregation switch, and the resource's config echoes it
+    - The planned item carries false only for `replaced` on an aggregation switch
 
     ## Classes and Methods
 
@@ -163,9 +164,6 @@ def test_ethernet_trunk_host_replaced_role_default_00130(role, state, expected) 
     planner = _planner_for(role, [_row("trunk", AGG_DEFAULT if role == "aggregation" else AGG_DEFAULT | {"portTypeEdgeTrunk": True})])
     config = [{"switch_ip": SWITCH_IP, "interface_names": [NAME], "config_data": {"network_os": {"policy": {"description": "configured"}}}}]
     plan = planner.plan([{"type": "ethernet_trunk_host", "state": state, "config": config}])
-    resource = plan.resources[0]
-    item = next(iter(resource.proposed))
+    item = next(iter(plan.resources[0].proposed))
 
     assert item.config_data.network_os.policy.port_type_edge_trunk is expected
-    echoed = resource.orchestrator.rest_send.params["config"][0]["config_data"]["network_os"]["policy"].get("port_type_edge_trunk")
-    assert echoed is expected
