@@ -13,9 +13,9 @@
 # a no-op.
 #
 # state: overridden is fabric-wide. Every other interface in this module's managed
-# scope is replayed unchanged, and the scenario stops before the first write if the
-# check-mode run would remove anything except the seeded port (another wrong-mode
-# default port somewhere in the fabric). Every write is staged
+# scope is replayed unchanged, including any other wrong-mode default port the
+# discovery run reports, and the scenario stops before the first write if the
+# check-mode run would still remove anything except the seeded port. Every write is staged
 # (config_actions.deploy false).
 #
 # rd_case: {label, fabric_name, switch_ip, interface_name, network_os_type}
@@ -24,7 +24,7 @@
 - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Seed, sweep and verify"
   block:
     - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Seed the port as a defaults-only routed host"
-      cisco.nd.nd_interface_ethernet_routed: &rdo_seed
+      cisco.nd.nd_interface_ethernet_routed:
         output_level: "{{ nd_info.output_level }}"
         fabric_name: "{{ rd_case.fabric_name }}"
         config:
@@ -44,6 +44,13 @@
         that:
           - rdo_seeded.current.configData.networkOS.policy.policyType == 'routedHost'
           - rdo_seeded.current.configData.networkOS.policy.description | default('') == ''
+          # Defaults-only: none of the fields a configured routed host carries is set.
+          - rdo_seeded.current.configData.networkOS.policy.ip is not defined
+          - rdo_seeded.current.configData.networkOS.policy.prefix is not defined
+          - rdo_seeded.current.configData.networkOS.policy.ipv6 is not defined
+          - rdo_seeded.current.configData.networkOS.policy.routingTag | default('') == ''
+          - rdo_seeded.current.configData.networkOS.policy.vrfInterface | default('') in ['', 'default']
+          - rdo_seeded.current.configData.networkOS.policy.adminState | bool
 
     - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Discover the managed scope without mutation"
       cisco.nd.nd_interface_ethernet_routed:
@@ -100,7 +107,7 @@
           - rdo_before_keys | difference(rdo_after_keys) == [rd_case.switch_ip ~ ' ' ~ rd_case.interface_name]
         fail_msg: >-
           The override would remove {{ rdo_before_keys | difference(rdo_after_keys) }}; expected only the seeded port.
-          Another interface in the fabric is at the defaults of the wrong mode for its switch role. Nothing was written.
+          The bystander replay did not preserve every other managed interface. Nothing was written.
 
     - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Override without naming the seeded port (normal mode)"
       cisco.nd.nd_interface_ethernet_routed: *rdo_override
