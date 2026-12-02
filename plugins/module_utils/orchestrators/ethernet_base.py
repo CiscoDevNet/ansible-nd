@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -1877,6 +1877,18 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         if not isinstance(switch_id, str) or not switch_id:
             switch_id = self.fabric_context.switch_map.get(str(iface.get("switchIp") or ""), "")
         return self.fabric_context.get_switch_role(switch_id)
+
+    def apply_role_defaults(self, proposed: Iterable[Any], state: str | None) -> None:  # pylint: disable=unused-argument
+        """
+        # Summary
+
+        Hook: fill options the task left unset with the value the switch role gives an unconfigured interface, before the proposed
+        items are diffed and written. The base implementation changes nothing; a family whose default differs by role overrides it.
+
+        ## Raises
+
+        None
+        """
 
     def _edge_trunk_default(self, switch_id: str) -> bool:
         """

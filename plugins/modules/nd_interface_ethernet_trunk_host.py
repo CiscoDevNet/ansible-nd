@@ -473,6 +473,7 @@ notes:
   every unconfigured trunk host interface to a routed host, one interface update per port.
 - The default for a switch role includes O(config.config_data.network_os.policy.port_type_edge_trunk). An unconfigured interface
   on an aggregation switch has it disabled, and a reset returns the interface to that value. On every other role it is enabled.
+  O(state=replaced) and O(state=overridden) use the same value when the option is not set.
 - IOS-XE interfaces are merge-only under O(state=overridden), they are converged when named in O(config) and
   are never reset when absent from it. To reset an IOS-XE interface, name it explicitly under O(state=deleted).
 - The ND 4.3.1 C(deviceTrackingPolicy) and C(flowMonitors) properties of the C(iosXeTrunkHost) policy are intentionally not exposed.
@@ -933,6 +934,8 @@ def main() -> None:
         # visible to Pylance and validated at runtime.
         if not isinstance(nd_state_machine.model_orchestrator, NDBaseInterfaceOrchestrator):
             raise AssertionError(f"Expected NDBaseInterfaceOrchestrator, got {type(nd_state_machine.model_orchestrator)}")
+        if isinstance(nd_state_machine.model_orchestrator, EthernetTrunkHostInterfaceOrchestrator):
+            nd_state_machine.model_orchestrator.apply_role_defaults(nd_state_machine.proposed, module.params["state"])
         deploy = nd_state_machine.model_orchestrator.apply_config_actions(module.params)
 
         module_log.debug(
