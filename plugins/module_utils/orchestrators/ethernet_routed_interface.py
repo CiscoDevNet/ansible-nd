@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import ResetMode, is_default_routed_host_policy, routed_default_signature
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import is_default_routed_host_policy, routed_default_signature
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.enums import (
     EthernetRoutedPolicyTypeEnum,
@@ -101,9 +101,6 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
     # Opting in with ("ethernet", "routed") would veto every switch for an operation the API accepts.
     interface_type: ClassVar[str] = ""
     interface_mode: ClassVar[str] = ""
-
-    # The lab-verified C8000V reset target: a defaults-only `iosXeRoutedHost` in routed mode (probe 2026-07-27, HTTP 204).
-    _XE_MODULE_RESET_MODE: ClassVar[ResetMode] = "routed"
 
     def _managed_policy_types(self) -> set[str]:
         """
