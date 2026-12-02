@@ -417,6 +417,8 @@ class InterfaceWorkflowPlanner:
                         orchestrator.share_discovered_pairs(self.vpc_discovered_pairs)
                 if isinstance(orchestrator, EthernetBaseOrchestrator):
                     self._register_ethernet_orchestrator(orchestrator)
+                    if state == "overridden":
+                        orchestrator.share_role_sweep_exclusions(self._role_sweep_exclusions(validated, resource_index))
                 before = self._existing_collection(adapter, orchestrator, proposed)
                 planning_before = self._planning_before_for_policy_transitions(adapter=adapter, before=before, proposed=proposed, state=state)
                 operations = adapter.plan(before=planning_before, proposed=proposed, state=state)
@@ -530,6 +532,49 @@ class InterfaceWorkflowPlanner:
         if fabric_wide:
             return tuple(dict.fromkeys(self.fabric_context.switch_map.values()))
         return tuple(dict.fromkeys(switch_ids))
+
+    def _role_sweep_exclusions(
+        self, validated: list[tuple[int, InterfaceFamilyAdapter, str, NDConfigCollection]], resource_index: int
+    ) -> set[tuple[str, str]]:
+        """
+        Return the physical ports other resource groups claim, as `(switch_ip, canonical interface name)` pairs.
+
+        An `overridden` trunk-host or routed group returns an unnamed wrong-mode default port to the switch-role default (issue #725),
+        but its orchestrator sees only its own group's config. A port that another group with a state other than `deleted` names
+        directly, takes as a port-channel or vPC member, or uses as the parent of a subinterface is spoken for in this task and must
+        not be swept from under it.
+        """
+        claimed: set[tuple[str, str]] = set()
+
+        def claim(switch_ip: Any, names: Iterable[str]) -> None:
+            if isinstance(switch_ip, str):
+                claimed.update((switch_ip, normalize_ethernet_interface_name(name)) for name in names)
+
+        for other_index, adapter, state, proposed in validated:
+            if other_index == resource_index or state == "deleted":
+                continue
+            for item in proposed:
+                switch_ip = getattr(item, "switch_ip", None)
+                interface_name = getattr(item, "interface_name", None)
+                if adapter.ownership_domain == "ethernet":
+                    claim(switch_ip, self._member_names(interface_name))
+                elif isinstance(interface_name, str) and "." in interface_name:
+                    # A subinterface claims its parent port: sweeping the parent to a trunk default would strand the child.
+                    claim(switch_ip, self._member_names(interface_name.rsplit(".", 1)[0]))
+                if not adapter.safety.owns_physical_members:
+                    continue
+                policy = self._policy(item)
+                if adapter.ownership_domain == "port_channel":
+                    claim(switch_ip, self._member_names(getattr(policy, "ports", None)))
+                    continue
+                claim(switch_ip, self._member_names(getattr(policy, "peer1_member_ports", None)))
+                peer_members = self._member_names(getattr(policy, "peer2_member_ports", None))
+                if peer_members and isinstance(switch_ip, str):
+                    primary_id = self.fabric_context.get_switch_id(switch_ip)
+                    peer_ids = [switch_id for switch_id in self._vpc_pair_scope(switch_ip) if switch_id != primary_id]
+                    if len(peer_ids) == 1:
+                        claim(self.fabric_context.switch_map_by_id.get(peer_ids[0]), peer_members)
+        return claimed
 
     def _vpc_pair_scope(self, switch_ip: str) -> tuple[str, ...]:
         """Return an unordered pair of switch IDs, or a primary-only fallback."""
