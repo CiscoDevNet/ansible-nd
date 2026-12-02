@@ -265,6 +265,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         super().model_post_init(__context)
         self._pending_normalizes: list[tuple[str, str]] = []
         self._pending_resets: list[tuple[str, str]] = []
+        # `(switch_ip, interface_name)` pairs another nd_interfaces_workflow resource group claims; never swept by `overridden` (#725).
+        self._role_sweep_exclusions: set[tuple[str, str]] = set()
         self._pending_xe_resets: list[tuple[str, str]] = []
         self._fabric_link_endpoints_cache: dict[tuple[str, str], dict] | None = None
         self._fabric_link_evidence_generation: int | None = None
@@ -538,6 +540,43 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         """
         network_os = getattr(getattr(model_instance, "config_data", None), "network_os", None)
         return getattr(network_os, "network_os_type", None) == "ios-xe"
+
+    def share_role_sweep_exclusions(self, pairs: set[tuple[str, str]]) -> None:
+        """
+        # Summary
+
+        Record the `(switch_ip, interface_name)` pairs that `state: overridden` must not sweep to the switch-role default even though
+        this task does not name them. `nd_interfaces_workflow` shares the physical ports its other resource groups claim, directly
+        or as port-channel or vPC members, because each group's orchestrator sees only its own config. Interface names must be in
+        the canonical form `_named_interfaces` returns. The set is held by reference.
+
+        ## Raises
+
+        None
+        """
+        self._role_sweep_exclusions = pairs
+
+    def _in_default_scope(self, iface: dict, module_mode: ResetMode, named: set[tuple[str, str]], state: str | None) -> bool:
+        """
+        # Summary
+
+        Decide whether an interface that matches this module's unconfigured-default signature is in scope. `module_mode` is the mode
+        this module manages (`trunk` or `routed`); the interface is the default for its switch role when the role's reset mode equals it.
+
+        - Named in the task: in scope, except under `state: deleted` when it is the role default (already at its reset target, #723).
+        - Not named: in scope only under `state: overridden`, on NX-OS, when it is NOT the role default and no other workflow
+          resource group claims it. Such a port sits at the defaults of the wrong mode for its switch role, so `overridden` deletes
+          it and the reset returns it to the role default (#725). IOS-XE is merge-only under `overridden`.
+
+        ## Raises
+
+        None
+        """
+        key = (iface.get("switchIp"), iface.get("interfaceName"))
+        role_default = self._interface_reset_mode(iface) == module_mode
+        if key in named:
+            return not (state == "deleted" and role_default)
+        return state == "overridden" and not role_default and not self._is_ios_xe(iface) and key not in self._role_sweep_exclusions
 
     def _named_interfaces(self) -> set[tuple[str, str]]:
         """
