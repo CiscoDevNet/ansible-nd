@@ -1183,3 +1183,65 @@ def test_fabric_context_00540() -> None:
     match = r"GET /api/v1/manage/fabrics/fabric_1 failed"
     with pytest.raises(RuntimeError, match=match):
         result = instance.fabric_details  # pylint: disable=unused-variable
+
+
+def test_fabric_context_00550() -> None:
+    """
+    # Summary
+
+    Verify `get_switch_role` reads the role from the cached switch inventory without another GET.
+
+    ## Test
+
+    - The switch list is fetched once (a second GET would exhaust the response generator)
+    - A record's `switchRole` is returned
+    - An unknown switch, a record without the key and a non-string role return `None`
+
+    ## Classes and Methods
+
+    - FabricContext.get_switch_role
+    """
+    method_name = "test_fabric_context_00200"
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+    instance = FabricContext(rest_send=rest_send, fabric_name="fabric_1")
+
+    assert instance.switch_map["192.168.12.151"] == "FDO12345ABC"
+    instance._switch_records_by_id = {
+        "FDO12345ABC": {"switchId": "FDO12345ABC", "switchRole": "borderGateway"},
+        "FDO12345ABD": {"switchId": "FDO12345ABD"},
+        "FDO12345ABE": {"switchId": "FDO12345ABE", "switchRole": 7},
+    }
+
+    assert instance.get_switch_role("FDO12345ABC") == "borderGateway"
+    assert instance.get_switch_role("FDO12345ABC") == "borderGateway"
+    assert instance.get_switch_role("FDO12345ABD") is None
+    assert instance.get_switch_role("FDO12345ABE") is None
+    assert instance.get_switch_role("UNKNOWN") is None
+
+
+def test_fabric_context_00560() -> None:
+    """
+    # Summary
+
+    Verify `get_switch_role` returns `None` for a context whose identity maps were injected without switch records.
+
+    ## Test
+
+    - `_switch_map` is injected, `_switch_records_by_id` stays `None`
+    - `get_switch_role` returns `None` and sends no request
+
+    ## Classes and Methods
+
+    - FabricContext.get_switch_role
+    """
+    gen_responses = ResponseGenerator(iter(()))
+    rest_send = _build_rest_send(gen_responses)
+    instance = FabricContext(rest_send=rest_send, fabric_name="fabric_1")
+    instance._switch_map = {"192.0.2.1": "SERIAL1"}
+
+    assert instance.get_switch_role("SERIAL1") is None
