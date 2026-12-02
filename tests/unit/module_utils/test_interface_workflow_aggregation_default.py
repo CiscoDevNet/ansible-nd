@@ -127,3 +127,29 @@ def _find(node, *keys):
             if found is not None:
                 return found
     return None
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [("aggregation", ("trunk", False)), ("access", ("trunk", True)), ("leaf", ("trunk", True)), ("spine", ("routed", True))],
+)
+def test_interface_workflow_aggregation_default_00130(role, expected) -> None:
+    """
+    # Summary
+
+    Verify the coordinator derives the reset mode and the trunk default's edge-port value from the switch role of a planned delete.
+
+    ## Test
+
+    - A `deleted` trunk-host group names a configured port on a switch with the given role
+    - `_role_reset_defaults` returns the role's reset mode and `portTypeEdgeTrunk` default: false only on aggregation
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowCoordinator._role_reset_defaults
+    """
+    planner = _planner_for(role, [_row("trunk", NX_TRUNK_421 | {"description": "configured"})])
+    plan = planner.plan([{"type": "ethernet_trunk_host", "state": "deleted", "config": [{"switch_ip": SWITCH_IP, "interface_names": [NAME]}]}])
+    resource = plan.resources[0]
+
+    assert InterfaceWorkflowCoordinator._role_reset_defaults(resource, next(iter(resource.proposed))) == expected
