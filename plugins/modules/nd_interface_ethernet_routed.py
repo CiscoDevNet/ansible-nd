@@ -253,14 +253,16 @@ options:
       C(l3PoMember) or C(iosXeL3PoMember) is rejected; use O(state=merged) for its member-safe fields.
     - Use O(state=overridden) to enforce the configuration as the single source of truth. Named interfaces are
       modified to exactly match the configuration. For NX-OS, every C(routedHost) interface in the fabric that is not
-      present in the configuration is reset to its fabric default (fabric-wide remove-omitted semantics); use with
+      present in the configuration is reset to the default for its switch role (fabric-wide remove-omitted semantics); use with
       extra caution. IOS-XE interfaces are merge-only under this state, so named C(iosXeRoutedHost) interfaces converge
       but omitted IOS-XE interfaces are left untouched and must be reset explicitly with O(state=deleted). Routed
       port-channel members remain outside remove-omitted scope and are rejected when explicitly named.
-    - Use O(state=deleted) to reset the specified interfaces to their fabric default configuration. Physical
-      ethernet interfaces cannot be truly deleted from a switch. NX-OS interfaces reset to the fabric default
-      C(trunkHost) policy, taking them out of routed mode; IOS-XE interfaces reset to a default routed
-      configuration with all policy fields cleared. An explicitly named C(l3PoMember) or C(iosXeL3PoMember) is
+    - Use O(state=deleted) to reset the specified interfaces to their default configuration. Physical
+      ethernet interfaces cannot be truly deleted from a switch. Each interface is reset to the default for its switch
+      role, on NX-OS and IOS-XE alike. That is a default trunk host on leaf and ToR switches and a default routed host on spine,
+      super spine, border, border gateway, core router and edge router switches. A switch with any other role is reset
+      to a default trunk host. An interface already at its role default is left unchanged. On a leaf or ToR switch
+      this takes the interface out of routed mode. An explicitly named C(l3PoMember) or C(iosXeL3PoMember) is
       rejected because reset would change its port-channel membership.
     type: str
     default: merged

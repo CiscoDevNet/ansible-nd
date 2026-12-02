@@ -1,0 +1,71 @@
+---
+# Switch-role default reset tests for nd_interface_ethernet_routed (issue #723)
+# Copyright: (c) 2026, Allen Robel (@allenrobel)
+
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+# state: deleted returns a physical port to the default for its switch role, not
+# always to a trunk host. The cases come from role_default_cases in vars/main.yaml.
+
+- name: "ROLE DEFAULT: Report the role cases that are not configured in the inventory"
+  ansible.builtin.debug:
+    msg: "SKIPPED role-default case '{{ item.label }}': its switch IP variable is not set in the inventory."
+  loop: "{{ role_default_cases | selectattr('switch_ip', 'equalto', '') | list }}"
+  loop_control:
+    label: "{{ item.label }}"
+
+- name: "ROLE DEFAULT: Run each configured role case"
+  ansible.builtin.include_tasks: role_default_case.yaml
+  loop: "{{ role_default_cases | rejectattr('switch_ip', 'equalto', '') | list }}"
+  loop_control:
+    loop_var: rd_case
+    label: "{{ rd_case.label }}"
+
+- name: "ROLE DEFAULT UNTOUCHED: Read the test switch's role"
+  cisco.nd.nd_rest:
+    method: get
+    path: "/api/v1/manage/fabrics/{{ test_fabric_name | urlencode | replace('/', '%2F') }}/switches"
+  register: rd_test_switches
+
+- name: "ROLE DEFAULT UNTOUCHED: Run when the test switch's role default is a routed host"
+  vars:
+    rd_test_role: "{{ (rd_test_switches.current.switches | selectattr('fabricManagementIp', 'equalto', test_switch_ip) | first).switchRole | default('') }}"
+    role_default_untouched_enabled: >-
+      {{ (nd_test_role_default_untouched_interface_name | default('') | length > 0)
+         and (rd_test_role in test_routed_default_roles or rd_test_role is match('border')) }}
+  block:
+    # A named port that already is the routed default on a spine or border switch is
+    # out of scope for deleted: nothing is reset and nothing is reported as changed.
+
+    - name: "ROLE DEFAULT UNTOUCHED: Name an untouched port on the test switch under deleted (check mode)"
+      cisco.nd.nd_interface_ethernet_routed: &role_default_untouched
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config:
+          - switch_ip: "{{ test_switch_ip }}"
+            interface_name: "{{ nd_test_role_default_untouched_interface_name | default('') }}"
+        config_actions:
+          deploy: false
+        state: deleted
+      check_mode: true
+      register: cm_rd_untouched
+      when: role_default_untouched_enabled
+
+    - name: "ROLE DEFAULT UNTOUCHED: Name an untouched port on the test switch under deleted (normal mode)"
+      cisco.nd.nd_interface_ethernet_routed: *role_default_untouched
+      register: nm_rd_untouched
+      when: role_default_untouched_enabled
+
+    - name: "ROLE DEFAULT UNTOUCHED: Verify an untouched routed-default port is left alone"
+      ansible.builtin.assert:
+        that:
+          - cm_rd_untouched is not changed
+          - nm_rd_untouched is not changed
+      when: role_default_untouched_enabled
+
+    - name: "ROLE DEFAULT UNTOUCHED: Report the skipped scenario"
+      ansible.builtin.debug:
+        msg: >-
+          SKIPPED: set nd_test_role_default_untouched_interface_name to a never-configured port on a spine or border test switch
+          to verify that deleted leaves an untouched routed-default port alone.
+      when: not role_default_untouched_enabled

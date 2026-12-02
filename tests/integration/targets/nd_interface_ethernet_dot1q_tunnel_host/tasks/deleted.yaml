@@ -40,7 +40,7 @@
   ansible.builtin.include_tasks: verify.yaml
   vars:
     dot1q_expected:
-      - {name: "{{ test_interface_names[0] }}", policy_type: trunkHost, policy: {description: ''}}
+      - {name: "{{ test_interface_names[0] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
       - name: "{{ test_interface_names[1] }}"
         policy_type: dot1qTunnelHost
         policy: {accessVlan: "{{ (test_access_vlan | int) + 1 }}", description: ansible-dot1q-fanout}
@@ -98,9 +98,9 @@
   ansible.builtin.include_tasks: verify.yaml
   vars:
     dot1q_expected:
-      - {name: "{{ test_interface_names[0] }}", policy_type: trunkHost, policy: {description: ''}}
-      - {name: "{{ test_interface_names[1] }}", policy_type: trunkHost, policy: {description: ''}}
-      - {name: "{{ test_interface_names[2] }}", policy_type: trunkHost, policy: {description: ''}}
+      - {name: "{{ test_interface_names[0] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
+      - {name: "{{ test_interface_names[1] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
+      - {name: "{{ test_interface_names[2] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
 
 - name: DELETED GROUP | Replay the grouped reset
   cisco.nd.nd_interface_ethernet_dot1q_tunnel_host: *dot1q_delete_group
