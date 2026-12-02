@@ -53,14 +53,18 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manag
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_links import (
     EpManageLinksListGet,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import FabricContext
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
+from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import FabricContext
 from ansible_collections.cisco.nd.plugins.module_utils.interface_membership import (
     EthernetMembershipIndex,
-    MissingPeerInventoryError,
     MissingPeerIdentityError,
+    MissingPeerInventoryError,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import ResetMode, reset_policy_type
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import (
+    normalize_ethernet_interface_name,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_member_interface import (
     MemberPolicyDisposition,
     build_member_update_payload,
@@ -69,16 +73,14 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.etherne
     normalize_safe_member_updates,
     parse_member_interface_response,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import (
-    normalize_ethernet_interface_name,
-)
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_routed_interface import XeEthernetRoutedPolicyModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_trunk_host_interface import (
     XeEthernetTrunkHostPolicyModel,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.interface_default_config import (
+    ROUTED_SIBLING_RESET_FIELDS,
     InterfaceDefaultConfig,
     InterfaceDefaultPolicyModel,
-    ROUTED_SIBLING_RESET_FIELDS,
     has_retained_reset_auto_negotiation,
     has_typed_routed_sibling_residue,
 )
@@ -124,7 +126,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
     - Under `state: overridden`, IOS-XE interfaces are merge-only: `query_all` drops every `ios-xe` interface the task does not
       name, so the state machine never computes delete intent for them, and `delete_bulk` skips any that still arrive.
     - An IOS-XE interface the user names under `state: deleted` is reset by a per-interface PUT carrying a defaults-only policy
-      (`_xe_reset_payload`, built from `XE_RESET_MODE` / `XE_RESET_POLICY_TYPE`), flushed by `remove_pending` ahead of the NX-OS
+      (`_xe_reset_payload`), flushed by `remove_pending` ahead of the NX-OS
       normalize/reset queues and tracked in `_pending_xe_resets`. `interfaceActions/normalize` cannot be used: its body is the
       NX-shaped `int_trunk_host` template. `_check_xe_fabric_link` refuses an XE fabric-link endpoint before it is queued.
     - IOS-XE fabric ownership is not visible on the interface record: a fabric-link endpoint can read as a plain defaults-only
@@ -226,19 +228,22 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         }
     )
 
-    # The defaults-only policy an IOS-XE interface is reset to under `state: deleted` (`_xe_reset_payload`). The host-facing
-    # modules use the XE mirror of the NX-OS normalize target (`int_trunk_host` -> `iosXeTrunkHost`), so a reset Catalyst port
-    # lands on the unconfigured-default trunk signature and leaves both the access and trunk modules' managed scope. The routed
-    # module overrides both to `routed` / `iosXeRoutedHost` (lab-verified on C8000V; see its class docstring).
-    XE_RESET_MODE: ClassVar[str] = "trunk"
-    XE_RESET_POLICY_TYPE: ClassVar[str] = "iosXeTrunkHost"
+    # The defaults-only policy an IOS-XE interface is reset to under `state: deleted` (`_xe_reset_payload`) is chosen by reset mode,
+    # and the mode comes from the switch role, not from the module (issue #723): `trunk` -> `iosXeTrunkHost`, `routed` ->
+    # `iosXeRoutedHost`. Both bodies are accepted on either role's switch (lab-verified 2026-12-01 on the CAMPUS1 Catalyst 9000v leaf
+    # and spine, ND 4.2.1 and 4.3.1).
     # TODO(4.3.1) ethernet-create-required-fields-431
     # ND 4.3.1 rejects the XE reset PUT unless it carries the policy's template-required fields (`allowedVlans`, `mtu` for
     # iosXeTrunkHost; `mtu` for iosXeRoutedHost), where 4.2.1 accepted the defaults-only body and injected them on the echo.
-    # Lab-verified 2026-09-14 on the CAMPUS1 Catalyst 9000v (400 without, 204 with). Sourced from the XE policy model's
+    # Lab-verified 2026-09-14 on the CAMPUS1 Catalyst 9000v (400 without, 204 with). Sourced from the XE policy models'
     # `payload_defaults` so the reset body and the create body share one table; the values are the template defaults, so the
     # reset lands on the same unconfigured-default signature on both releases.
-    XE_RESET_POLICY_DEFAULTS: ClassVar[dict[str, Any]] = XeEthernetTrunkHostPolicyModel.payload_defaults
+    XE_RESET_POLICY_DEFAULTS_BY_MODE: ClassVar[dict[ResetMode, dict[str, Any]]] = {
+        "trunk": XeEthernetTrunkHostPolicyModel.payload_defaults,
+        "routed": XeEthernetRoutedPolicyModel.payload_defaults,
+    }
+    # Transitional: the reset mode each module used before the switch role decided it.
+    _XE_MODULE_RESET_MODE: ClassVar[ResetMode] = "trunk"
 
     def model_post_init(self, __context) -> None:
         """
@@ -370,37 +375,39 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             self._pending_xe_resets.append(pair)
 
     @classmethod
-    def _xe_reset_payload(cls, interface_name: str, switch_id: str) -> dict:
+    def _xe_reset_payload(cls, interface_name: str, switch_id: str, mode: ResetMode) -> dict:
         """
         # Summary
 
-        Build the per-interface PUT body that resets an IOS-XE interface to its fabric default: a defaults-only
-        `XE_RESET_POLICY_TYPE` policy in `XE_RESET_MODE` carrying only `adminState` plus the template-required fields in
-        `XE_RESET_POLICY_DEFAULTS`. ND injects the remaining schema defaults (`speed: "auto"`, ...) on the echo, landing the
+        Build the per-interface PUT body that resets an IOS-XE interface to the default for reset `mode`: a defaults-only
+        `iosXeTrunkHost` (`trunk`) or `iosXeRoutedHost` (`routed`) policy carrying only `adminState` plus the template-required fields
+        in `XE_RESET_POLICY_DEFAULTS_BY_MODE`. ND injects the remaining schema defaults (`speed: "auto"`, ...) on the echo, landing the
         interface on the unconfigured-default signature so it leaves the module's managed scope.
 
         ## Raises
 
-        None
+        ### KeyError
+
+        - If `mode` is not a supported reset mode.
         """
         # TODO(4.2.1) c8000v-rejects-per-port-mtu
         # interfaceActions/normalize is structurally unusable for IOS-XE: its body requires mtu (schema validation
         # rejects an mtu-less body) and C8000V rejects the per-port mtu it carries. The lab-verified reset recipe is
         # this per-interface PUT (HTTP 204; probe 2026-07-27 with mtu omitted). ND 4.3.1 now requires the template-required
-        # fields on this PUT too (`XE_RESET_POLICY_DEFAULTS`, issue #564); the C8000V rejection was observed on the normalize
+        # fields on this PUT too (`XE_RESET_POLICY_DEFAULTS_BY_MODE`, issue #564); the C8000V rejection was observed on the normalize
         # template only, and create/update PUTs carrying mtu succeeded on it in the same 2026-07-27 session.
         return {
             "interfaceName": interface_name,
             "interfaceType": "ethernet",
             "switchId": switch_id,
             "configData": {
-                "mode": cls.XE_RESET_MODE,
+                "mode": mode,
                 "networkOS": {
                     "networkOSType": "ios-xe",
                     "policy": {
-                        "policyType": cls.XE_RESET_POLICY_TYPE,
+                        "policyType": reset_policy_type(mode, "ios-xe"),
                         "adminState": True,
-                        **cls.XE_RESET_POLICY_DEFAULTS,
+                        **cls.XE_RESET_POLICY_DEFAULTS_BY_MODE[mode],
                     },
                 },
             },
@@ -1761,7 +1768,11 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         policy_type = policy.get("policyType")
         if network_os_type == "nx-os" and policy_type == "trunkHost" and config_data.get("mode") == "trunk":
             defaults = InterfaceDefaultPolicyModel().model_dump(by_alias=True)
-        elif network_os_type == "ios-xe" and policy_type == cls.XE_RESET_POLICY_TYPE and config_data.get("mode") == cls.XE_RESET_MODE:
+        elif (
+            network_os_type == "ios-xe"
+            and policy_type == reset_policy_type(cls._XE_MODULE_RESET_MODE, "ios-xe")
+            and config_data.get("mode") == cls._XE_MODULE_RESET_MODE
+        ):
             defaults = XeEthernetTrunkHostPolicyModel.reverse_diff_defaults
         else:
             return False
@@ -2516,7 +2527,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         are then reset in a single bulk `interfaceActions/normalize` POST using the `int_trunk_host` template; interfaces queued
         via `_queue_reset` (those whose wire state carries an unresettable Class C field) are reset one-at-a-time via
         PUT-as-replace. After all paths run, the NX-OS interfaces share `policyType: "trunkHost"` (and the IOS-XE ones
-        `XE_RESET_POLICY_TYPE`) and are invisible to subsequent `query_all()` calls on the type-specific filters.
+        the reset policy type) and are invisible to subsequent `query_all()` calls on the type-specific filters.
 
         Fail-fast across the stages: an XE reset failure stops before the NX-OS queues are attempted.
 
@@ -2925,7 +2936,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         for index, (interface_name, switch_id) in enumerate(pending):
             api_endpoint = self._configure_endpoint(self.update_endpoint(), switch_sn=switch_id)
             api_endpoint.set_identifiers(interface_name)
-            payload = self._xe_reset_payload(interface_name, switch_id)
+            payload = self._xe_reset_payload(interface_name, switch_id, self._XE_MODULE_RESET_MODE)
             try:
                 results.append(self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload))
             except Exception as e:

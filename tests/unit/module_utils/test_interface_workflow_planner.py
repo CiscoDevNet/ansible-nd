@@ -294,25 +294,21 @@ def test_adapter_policy_sets_match_standalone_orchestrator_contracts() -> None:
     }
 
 
+@pytest.mark.parametrize("resource_type", ["ethernet_access", "ethernet_trunk_host", "ethernet_routed"])
 @pytest.mark.parametrize(
-    ("resource_type", "expected_mode", "expected_policy_type"),
+    ("mode", "expected_policy"),
     [
-        ("ethernet_access", "trunk", "iosXeTrunkHost"),
-        ("ethernet_trunk_host", "trunk", "iosXeTrunkHost"),
-        ("ethernet_routed", "routed", "iosXeRoutedHost"),
+        ("trunk", {"policyType": "iosXeTrunkHost", "adminState": True, "allowedVlans": "none", "mtu": 1500}),
+        ("routed", {"policyType": "iosXeRoutedHost", "adminState": True, "mtu": 1500}),
     ],
 )
-def test_ethernet_adapters_retain_family_correct_ios_xe_reset_profiles(
-    resource_type: str,
-    expected_mode: str,
-    expected_policy_type: str,
-) -> None:
-    """The aggregate registry points at the standalone class that owns each reset payload."""
-    payload = INTERFACE_FAMILY_ADAPTERS[resource_type].orchestrator_class._xe_reset_payload("GigabitEthernet3", "SERIAL1")
+def test_ethernet_adapters_build_the_ios_xe_reset_for_the_requested_mode(resource_type: str, mode: str, expected_policy: dict) -> None:
+    """Every Ethernet family builds the same IOS-XE reset body for a mode: the switch role, not the module, picks the mode (issue #723)."""
+    payload = INTERFACE_FAMILY_ADAPTERS[resource_type].orchestrator_class._xe_reset_payload("GigabitEthernet3", "SERIAL1", mode)
 
-    assert payload["configData"]["mode"] == expected_mode
-    assert payload["configData"]["networkOS"]["policy"]["policyType"] == expected_policy_type
-    assert payload["configData"]["networkOS"]["policy"]["adminState"] is True
+    assert payload["configData"]["mode"] == mode
+    assert payload["configData"]["networkOS"]["networkOSType"] == "ios-xe"
+    assert payload["configData"]["networkOS"]["policy"] == expected_policy
 
 
 def test_registry_declares_generic_transition_delete_and_structural_safety_metadata() -> None:
