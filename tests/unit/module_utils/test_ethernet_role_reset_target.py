@@ -20,9 +20,13 @@ from copy import deepcopy
 
 import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
+from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import FabricContext
 from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import is_default_routed_host_policy
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_access_interface import EthernetAccessInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_base import EthernetBaseOrchestrator
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_dot1q_tunnel_host_interface import (
+    EthernetDot1qTunnelHostInterfaceOrchestrator,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_routed_interface import EthernetRoutedInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.interface_default_config import InterfaceDefaultConfig
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_trunk_host_interface import EthernetTrunkHostInterfaceOrchestrator
@@ -441,3 +445,67 @@ def test_ethernet_role_reset_target_00240(orchestrator_class, bulk, mode, policy
     assert orchestrator._pending_resets == []
     assert orchestrator._pending_normalizes == []
     assert orchestrator._pending_deploys == []
+
+
+# =============================================================================
+# A named port already at its role default under state: deleted
+# =============================================================================
+
+SCOPE_CASES = [
+    # (module, role, mode, policy, name, expected in scope)
+    (EthernetRoutedInterfaceOrchestrator, "borderGateway", "routed", NX_ROUTED_421, "Ethernet1/60", False),
+    (EthernetRoutedInterfaceOrchestrator, "borderGateway", "routed", NX_ROUTED_431, "Ethernet1/60", False),
+    (EthernetRoutedInterfaceOrchestrator, "spine", "routed", NX_ROUTED_431, "Ethernet1/60", False),
+    (EthernetRoutedInterfaceOrchestrator, "leaf", "routed", NX_ROUTED_421, "Ethernet1/60", True),
+    (EthernetRoutedInterfaceOrchestrator, None, "routed", NX_ROUTED_421, "Ethernet1/60", True),
+    (EthernetTrunkHostInterfaceOrchestrator, "leaf", "trunk", NX_TRUNK_421, "Ethernet1/60", False),
+    (EthernetTrunkHostInterfaceOrchestrator, None, "trunk", NX_TRUNK_431, "Ethernet1/60", False),
+    (EthernetTrunkHostInterfaceOrchestrator, "borderGateway", "trunk", NX_TRUNK_421, "Ethernet1/60", True),
+    (EthernetTrunkHostInterfaceOrchestrator, "borderGateway", "trunk", NX_TRUNK_431, "Ethernet1/60", True),
+    (EthernetAccessInterfaceOrchestrator, "borderGateway", "trunk", NX_TRUNK_421, "Ethernet1/60", False),
+    (EthernetDot1qTunnelHostInterfaceOrchestrator, "borderGateway", "trunk", NX_TRUNK_421, "Ethernet1/60", False),
+    (EthernetRoutedInterfaceOrchestrator, "spine", "routed", XE_ROUTED_421, "GigabitEthernet1/0/22", False),
+    (EthernetRoutedInterfaceOrchestrator, "spine", "routed", XE_ROUTED_431, "GigabitEthernet1/0/22", False),
+    (EthernetRoutedInterfaceOrchestrator, "spine", "routed", XE_ROUTED_AFTER_RESET, "GigabitEthernet1/0/22", False),
+    (EthernetRoutedInterfaceOrchestrator, "leaf", "routed", XE_ROUTED_AFTER_RESET, "GigabitEthernet1/0/22", True),
+    (EthernetTrunkHostInterfaceOrchestrator, "leaf", "trunk", XE_TRUNK, "GigabitEthernet1/0/22", False),
+    (EthernetTrunkHostInterfaceOrchestrator, "spine", "trunk", XE_TRUNK, "GigabitEthernet1/0/22", True),
+]
+
+
+@pytest.mark.parametrize(
+    ("orchestrator_class", "role", "mode", "policy", "name", "in_scope"),
+    SCOPE_CASES,
+    ids=[f"{case[0].__name__[8:-21]}-{case[1]}-{case[3]['policyType']}-{index}" for index, case in enumerate(SCOPE_CASES)],
+)
+def test_ethernet_role_reset_target_00300(monkeypatch, orchestrator_class, role, mode, policy, name, in_scope) -> None:
+    """
+    # Summary
+
+    Verify `query_all` under `state: deleted` keeps a named defaults-only port out of scope exactly when it already is the default
+    for its switch role, so a second `deleted` run is a no-op, and keeps it in scope when the role default is the other mode.
+
+    ## Test
+
+    - One defaults-only port is in the switch inventory and named in the task under `state: deleted`
+    - Routed module: out of scope on spine and border roles, in scope on a leaf or a role-less switch (reset to trunk)
+    - Trunk module: out of scope on a leaf or a role-less switch, in scope on a border gateway or spine (reset to routed)
+    - Access and dot1q modules never see a defaults-only `trunkHost` port: it is not their policy type
+    - No request is sent beyond the seeded inventory
+
+    ## Classes and Methods
+
+    - EthernetTrunkHostInterfaceOrchestrator.query_all
+    - EthernetRoutedInterfaceOrchestrator.query_all
+    """
+    monkeypatch.setattr(FabricContext, "validate_for_read", lambda self: None)
+    monkeypatch.setattr(FabricContext, "validate_for_mutation", lambda self: None)
+    orchestrator = _orchestrator(orchestrator_class, role)
+    orchestrator.rest_send.params["config"] = [{"switch_ip": SWITCH_IP, "interface_name": name}]
+    _existing(orchestrator, mode, policy, name)
+
+    result = orchestrator.query_all()
+
+    names = [iface.get("interfaceName") for iface in result]
+    assert names == ([name] if in_scope else [])
+    assert orchestrator.rest_send.response_count == 0

@@ -132,8 +132,9 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
       name, so the state machine never computes delete intent for them, and `delete_bulk` skips any that still arrive.
     - An IOS-XE interface the user names under `state: deleted` is reset by a per-interface PUT carrying the defaults-only policy
       for its switch role (`_xe_reset_payload`: `iosXeTrunkHost` on leaf-like roles, `iosXeRoutedHost` on spine and border roles),
-      flushed by `remove_pending` ahead of the NX-OS normalize/reset queues and tracked in `_pending_xe_resets`. `interfaceActions/normalize` cannot be used: its body is the
-      NX-shaped `int_trunk_host` template. `_check_xe_fabric_link` refuses an XE fabric-link endpoint before it is queued.
+      flushed by `remove_pending` ahead of the NX-OS normalize/reset queues and tracked in `_pending_xe_resets`.
+      `interfaceActions/normalize` cannot be used: its body is the NX-shaped `int_trunk_host` template. `_check_xe_fabric_link`
+      refuses an XE fabric-link endpoint before it is queued.
     - IOS-XE fabric ownership is not visible on the interface record: a fabric-link endpoint can read as a plain defaults-only
       `iosXeRoutedHost` (lab-verified 2026-09-03: WAN1 `GigabitEthernet3`, endpoint of the ISN->SITE2 `ebgpVrfLite` link), which
       is in `CONVERTIBLE_POLICY_TYPES`. So `_check_fabric_ownership` (create/update/preflight) and the XE delete path additionally
@@ -1763,6 +1764,24 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         - If the switches API query fails.
         """
         return reset_mode_for_role(self.fabric_context.get_switch_role(switch_id))
+
+    def _interface_reset_mode(self, iface: dict) -> ResetMode:
+        """
+        # Summary
+
+        Return the reset mode for the switch an interface record belongs to (`_reset_mode`), identified by the record's `switchId`
+        or, when the record carries only `switchIp`, by resolving that address. A record that identifies no known switch is `"trunk"`.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        switch_id = iface.get("switchId")
+        if not isinstance(switch_id, str) or not switch_id:
+            switch_id = self.fabric_context.switch_map.get(str(iface.get("switchIp") or ""), "")
+        return self._reset_mode(switch_id)
 
     @classmethod
     def _is_absent_delete_reset_target(cls, existing_data: dict, mode: ResetMode) -> bool:
