@@ -154,8 +154,23 @@ class EthernetTrunkHostInterfaceOrchestrator(EthernetBaseOrchestrator):
         fields.extend("configData.networkOS.policy." + str(key) for key in policy if key not in known_policy)
         return tuple(sorted(fields))
 
+    def _is_role_unconfigured_default(self, iface: dict) -> bool:
+        """
+        # Summary
+
+        Return `_is_unconfigured_default` for an interface record, judged against the trunk default of the record's own switch role
+        (issue #728).
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        return self._is_unconfigured_default(iface, self._interface_edge_trunk_default(iface))
+
     @staticmethod
-    def _is_unconfigured_default(iface: dict) -> bool:
+    def _is_unconfigured_default(iface: dict, edge_trunk_default: bool = True) -> bool:
         """
         # Summary
 
@@ -174,6 +189,10 @@ class EthernetTrunkHostInterfaceOrchestrator(EthernetBaseOrchestrator):
         rejects 0/null for them); leaving them out of this filter would hide a configured-but-stuck
         interface from `state: deleted` and prevent the orchestrator from dispatching it to the
         per-interface PUT-as-replace reset path.
+
+        `edge_trunk_default` is the `portTypeEdgeTrunk` value of the trunk default on the interface's switch role
+        (`trunk_edge_port_default`): `False` on an aggregation switch, `True` elsewhere (issue #728). An NX-OS record whose
+        `portTypeEdgeTrunk` differs from it is configured intent. A caller that does not know the switch gets `True`.
 
         ## Raises
 
@@ -218,6 +237,8 @@ class EthernetTrunkHostInterfaceOrchestrator(EthernetBaseOrchestrator):
                 continue
             if field == "extraConfig" and has_retained_reset_auto_negotiation(iface.get("configData") or {}):
                 continue
+            if field == "portTypeEdgeTrunk":
+                default = edge_trunk_default
             if not _wire_value_matches_default(policy[field], default):
                 return False
         # TODO(4.2.1) normalize-unresettable-policy-fields
@@ -289,8 +310,8 @@ class EthernetTrunkHostInterfaceOrchestrator(EthernetBaseOrchestrator):
         if not isinstance(result, list):
             return result
         if self.rest_send.params.get("state") == "gathered":
-            return [iface for iface in result if not self._is_unconfigured_default(iface)]
+            return [iface for iface in result if not self._is_role_unconfigured_default(iface)]
         named = self._named_interfaces()
         state = self.rest_send.params.get("state")
-        in_scope = [iface for iface in result if not self._is_unconfigured_default(iface) or self._in_default_scope(iface, "trunk", named, state)]
+        in_scope = [iface for iface in result if not self._is_role_unconfigured_default(iface) or self._in_default_scope(iface, "trunk", named, state)]
         return self._append_named_member_projections(in_scope)

@@ -510,9 +510,9 @@ def test_ethernet_trunk_host_orchestrator_00410(monkeypatch) -> None:
     filtered: list[dict] = []
     original_filter = EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default
 
-    def spy(iface: dict) -> bool:
+    def spy(iface: dict, edge_trunk_default: bool = True) -> bool:
         filtered.append(iface)
-        return original_filter(iface)
+        return original_filter(iface, edge_trunk_default)
 
     monkeypatch.setattr(EthernetTrunkHostInterfaceOrchestrator, "_is_unconfigured_default", staticmethod(spy))
 

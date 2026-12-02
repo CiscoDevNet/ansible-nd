@@ -53,7 +53,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_planne
     InterfaceWorkflowPlanner,
     InterfaceWorkflowValidationError,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import ResetMode, reset_mode_for_role
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import ResetMode, reset_mode_for_role, trunk_edge_port_default
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.interface_default_config import (
     InterfaceDefaultConfig,
 )
@@ -959,6 +959,7 @@ class InterfaceWorkflowCoordinator:
         *,
         retain_auto_negotiation: bool = False,
         mode: ResetMode = "trunk",
+        edge_trunk_default: bool = True,
     ) -> dict[str, Any]:
         """
         # Summary
@@ -979,11 +980,33 @@ class InterfaceWorkflowCoordinator:
             raw = InterfaceDefaultConfig.to_routed_reset_payload(interface_name, "")
         else:
             raw = InterfaceDefaultConfig().to_payload()
+            # The trunk default of an aggregation switch has `portTypeEdgeTrunk` false (issue #728).
+            raw["configData"]["networkOS"]["policy"]["portTypeEdgeTrunk"] = edge_trunk_default
             if retain_auto_negotiation:
                 raw["configData"]["networkOS"]["policy"]["extraConfig"] = "negotiate auto"
         raw["interfaceName"] = interface_name
         raw["interfaceType"] = "ethernet"
         return cls._serialize_raw_target(raw, switch_ip)
+
+    @staticmethod
+    def _role_reset_defaults(resource, desired) -> tuple[ResetMode, bool]:
+        """
+        # Summary
+
+        Return the reset mode and the trunk default's `portTypeEdgeTrunk` for the switch role of a desired ethernet item (issues #723
+        and #728). A resource without an ethernet orchestrator gets the generic trunk default.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        if not isinstance(resource.orchestrator, EthernetBaseOrchestrator):
+            return "trunk", True
+        context = resource.orchestrator.fabric_context
+        role = context.get_switch_role(context.get_switch_id(getattr(desired, "switch_ip")))
+        return reset_mode_for_role(role), trunk_edge_port_default(role)
 
     def _planned_target_after(self, resource) -> list[dict[str, Any]]:
         """Return target-scoped prospective state without changing the shared snapshot."""
@@ -1009,11 +1032,8 @@ class InterfaceWorkflowCoordinator:
                     retain = isinstance(resource.orchestrator, EthernetBaseOrchestrator) and resource.orchestrator.retains_reset_auto_negotiation(
                         desired, current
                     )
-                    mode: ResetMode = "trunk"
-                    if isinstance(resource.orchestrator, EthernetBaseOrchestrator):
-                        context = resource.orchestrator.fabric_context
-                        mode = reset_mode_for_role(context.get_switch_role(context.get_switch_id(getattr(desired, "switch_ip"))))
-                    projected.append(self._default_ethernet_target(desired, current, retain_auto_negotiation=retain, mode=mode))
+                    mode, edge_trunk = self._role_reset_defaults(resource, desired)
+                    projected.append(self._default_ethernet_target(desired, current, retain_auto_negotiation=retain, mode=mode, edge_trunk_default=edge_trunk))
                 continue
             if isinstance(resource.orchestrator, EthernetBaseOrchestrator):
                 switch_id = resource.orchestrator.fabric_context.get_switch_id(getattr(desired, "switch_ip"))
