@@ -419,6 +419,8 @@ class InterfaceWorkflowPlanner:
                     self._register_ethernet_orchestrator(orchestrator)
                     if state == "overridden":
                         orchestrator.share_role_sweep_exclusions(self._role_sweep_exclusions(validated, resource_index))
+                    orchestrator.apply_role_defaults(proposed, state)
+                    params["config"] = proposed.to_ansible_config()
                 before = self._existing_collection(adapter, orchestrator, proposed)
                 planning_before = self._planning_before_for_policy_transitions(adapter=adapter, before=before, proposed=proposed, state=state)
                 operations = adapter.plan(before=planning_before, proposed=proposed, state=state)
