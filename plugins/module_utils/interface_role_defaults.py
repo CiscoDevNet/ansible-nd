@@ -89,6 +89,24 @@ def reset_mode_for_role(role: object) -> ResetMode:
     return known_reset_mode_for_role(role) or "trunk"
 
 
+def trunk_edge_port_default(role: object) -> bool:
+    """
+    # Summary
+
+    Return the `portTypeEdgeTrunk` value of the defaults-only NX-OS `trunkHost` policy on a switch with the given `switchRole`: `False`
+    for `aggregation`, `True` for every other role and for a missing or non-string role. Matching ignores case and surrounding whitespace.
+
+    Observed on ND 4.2.1.10 and ND 4.3.1.175 (2026-12-02): in an Enhanced Classic LAN fabric the free ports of an aggregation switch
+    carry `portTypeEdgeTrunk: false`, those of an access switch `true`, and it is the only field in which the two defaults differ
+    (issue #728).
+
+    ## Raises
+
+    None
+    """
+    return not (isinstance(role, str) and role.strip().lower() == "aggregation")
+
+
 def reset_policy_type(mode: ResetMode, platform: ResetPlatform) -> str:
     """
     # Summary
