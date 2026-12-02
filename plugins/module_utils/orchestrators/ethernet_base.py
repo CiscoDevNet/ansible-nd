@@ -566,7 +566,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         - Named in the task: in scope, except under `state: deleted` when it is the role default (already at its reset target, #723).
         - Not named: in scope only under `state: overridden`, on NX-OS, when it is NOT the role default and no other workflow
           resource group claims it. Such a port sits at the defaults of the wrong mode for its switch role, so `overridden` deletes
-          it and the reset returns it to the role default (#725). IOS-XE is merge-only under `overridden`.
+          it and the reset returns it to the role default (#725). IOS-XE is merge-only under `overridden`. A port that parents a
+          subinterface is in use and is not swept.
 
         ## Raises
 
@@ -576,7 +577,27 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         role_default = self._interface_reset_mode(iface) == module_mode
         if key in named:
             return not (state == "deleted" and role_default)
-        return state == "overridden" and not role_default and not self._is_ios_xe(iface) and key not in self._role_sweep_exclusions
+        if state != "overridden" or role_default or self._is_ios_xe(iface) or key in self._role_sweep_exclusions:
+            return False
+        return not self._parents_subinterface(iface)
+
+    def _parents_subinterface(self, iface: dict) -> bool:
+        """
+        # Summary
+
+        Return `True` when the switch inventory holds a subinterface of `iface` (`<name>.<id>`). Such a port is in use even when its
+        own policy is defaults-only, so the `overridden` role-default sweep leaves it alone. Reads the cached per-switch inventory
+        `query_all` already loaded; no request is sent.
+
+        ## Raises
+
+        None
+        """
+        name, switch_id = iface.get("interfaceName"), iface.get("switchId")
+        if not isinstance(name, str) or not isinstance(switch_id, str):
+            return False
+        prefix = name.casefold() + "."
+        return any(candidate.startswith(prefix) for candidate in self._switch_interfaces(switch_id))
 
     def _named_interfaces(self) -> set[tuple[str, str]]:
         """
