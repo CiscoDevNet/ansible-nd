@@ -2988,7 +2988,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         retain = all(self._member_key(switch_id, name) in self._reset_auto_negotiation_retained for name, switch_id in group)
         if retain:
             self._reset_auto_negotiation_deploy_blocks.update(self._member_key(switch_id, name) for name, switch_id in group)
-        # Every pair of a group has the same role default (`_normalize_request_groups`).
+        # Every pair of a group has the same role default (`_normalize_groups`).
         edge_trunk = self._edge_trunk_default(group[0][1])
         payload = InterfaceDefaultConfig.to_normalize_payload(
             group,
