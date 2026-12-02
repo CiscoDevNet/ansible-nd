@@ -1688,15 +1688,16 @@ def test_deleted_absent_or_default_ethernet_is_idempotent_without_summary(invent
 
 
 @pytest.mark.parametrize(
-    ("policy_type", "mode"),
-    [("iosXeRoutedHost", "routed"), ("iosXeTrunkHost", "trunk")],
+    ("policy_type", "mode", "role"),
+    [("iosXeRoutedHost", "routed", "coreRouter"), ("iosXeTrunkHost", "trunk", "leaf")],
 )
-def test_deleted_ios_xe_default_is_idempotent_without_platform_reset_or_summary(policy_type: str, mode: str) -> None:
-    """A defaults-only IOS-XE physical port is already at its platform reset target."""
+def test_deleted_ios_xe_default_is_idempotent_without_platform_reset_or_summary(policy_type: str, mode: str, role: str) -> None:
+    """A defaults-only IOS-XE physical port at its switch-role default is already at its platform reset target (issue #723)."""
     current = _wire_interface("GigabitEthernet3", "ethernet", policy_type, adminState=True, speed="auto")
     current["configData"]["mode"] = mode
     current["configData"]["networkOS"]["networkOSType"] = "ios-xe"
     planner, recorder = _planner(responses=[{"interfaces": [current]}])
+    planner.fabric_context._switch_records_by_id = {"SERIAL1": {"switchId": "SERIAL1", "switchRole": role}}
     config = {"switch_ip": "192.0.2.1", "interface_names": ["GigabitEthernet3"]}
 
     plan = planner.plan([{"type": "ethernet_access", "state": "deleted", "config": [config]}])
