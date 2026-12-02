@@ -187,7 +187,7 @@ def observed_satisfaction(*, params, plan, snapshot, rest_send_factory, check_mo
                         raise ValueError("Standalone target remains claimed by a parent")
                 if resource.state == "deleted":
                     if (
-                        not EthernetBaseOrchestrator._is_absent_delete_reset_target(raw)
+                        not EthernetBaseOrchestrator._is_absent_delete_reset_target(raw, "trunk")
                         or policy.get("adminState") is not True
                         or policy.get("mtu") != "jumbo"
                         or policy.get("extraConfig") not in (None, "")
