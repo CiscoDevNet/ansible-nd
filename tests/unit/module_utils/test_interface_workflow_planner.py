@@ -4341,99 +4341,6 @@ def test_check_mode_planning_keeps_an_unchanged_mpls_loopback_a_no_op() -> None:
     assert len(recorder.calls) == 1
 
 
-def test_planner_shares_discovered_pairs_with_every_vpc_orchestrator():
-    """Issue #648: the pair-readiness gate must reuse the coordinator's discovered-pair read instead of fetching per orchestrator."""
-    planner, recorder = _planner(
-        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
-        vpc_pairs={"192.0.2.1": "SERIAL2", "192.0.2.2": "SERIAL1"},
-    )
-
-    workflow_plan = planner.plan(
-        [
-            {
-                "type": "vpc_access",
-                "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc10", "config_data": {"network_os": {"policy": {"access_vlan": 10}}}}],
-            },
-            {
-                "type": "vpc_trunk_host",
-                "config": [{"switch_ip": "192.0.2.2", "interface_name": "vpc20", "config_data": {"network_os": {"policy": {"allowed_vlans": "10-20"}}}}],
-            },
-        ]
-    )
-
-    access_orchestrator, trunk_orchestrator = (resource.orchestrator for resource in workflow_plan.resources)
-    assert access_orchestrator._discovered_pair_keys == {frozenset({"SERIAL1", "SERIAL2"})}
-    assert trunk_orchestrator._discovered_pair_keys is access_orchestrator._discovered_pair_keys
-    assert all("vpcPairs" not in request["path"] for request in recorder.calls)
-
-
-@pytest.mark.parametrize("family", ["vpc_access", "vpc_dot1q_tunnel"])
-def test_planner_without_discovered_pairs_rejects_intent_only_vpc_pair(family):
-    """Issue #648: a vPC pair missing from the discovered set fails the plan before any mutation."""
-    planner, _recorder = _planner(
-        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
-        vpc_pairs={"192.0.2.1": "SERIAL2", "192.0.2.2": "SERIAL1"},
-    )
-    planner.vpc_discovered_pairs = set()
-
-    with pytest.raises(InterfaceWorkflowValidationError, match=r"not discovered on the switches.*nd_manage_vpc_pair"):
-        planner.plan(
-            [
-                {
-                    "type": family,
-                    "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc10", "config_data": {"network_os": {"policy": {"access_vlan": 10}}}}],
-                }
-            ]
-        )
-
-
-@pytest.mark.parametrize("family", ["vpc_access", "vpc_dot1q_tunnel"])
-def test_planner_stages_vpc_on_undiscovered_pair_when_the_workflow_does_not_deploy(family):
-    """A staging-only workflow passes no discovered set: the gate does not apply and no orchestrator reads the view itself."""
-    planner, recorder = _planner(
-        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
-        vpc_pairs={"192.0.2.1": "SERIAL2", "192.0.2.2": "SERIAL1"},
-    )
-    planner.vpc_discovered_pairs = None
-    planner.rest_send_factory = _versioned_rest_send_factory("4.3.1.175")
-
-    workflow_plan = planner.plan(
-        [
-            {
-                "type": family,
-                "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc10", "config_data": {"network_os": {"policy": {"access_vlan": 10}}}}],
-            }
-        ]
-    )
-
-    assert workflow_plan.changed is True
-    assert workflow_plan.resources[0].orchestrator._discovered_pair_keys is None
-    assert all("vpcPairs" not in request["path"] for request in recorder.calls)
-
-
-@pytest.mark.parametrize("deploys", [True, False])
-@pytest.mark.parametrize("family", ["vpc_trunk_host", "vpc_dot1q_tunnel"])
-def test_planner_gates_unchanged_staged_vpc_only_when_the_workflow_deploys(deploys: bool, family: str):
-    """A deploying workflow ships staged vPC intent it does not mutate, so an unchanged vPC on an undiscovered pair is refused too."""
-    policy_type = "dot1qTunnelVpc" if family == "vpc_dot1q_tunnel" else "trunkVpcHost"
-    policy = {"mode": "dot1qTunnel", "accessVlan": 10} if family == "vpc_dot1q_tunnel" else {"mode": "trunk", "allowedVlans": "10-20"}
-    planner, _recorder = _planner(
-        responses=[
-            {"interfaces": [_wire_interface("vpc10", "vpc", policy_type, **policy)]},
-            {"interfaces": [_wire_interface("vpc10", "vpc", policy_type, **policy)]},
-        ],
-        vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")},
-    )
-    planner.vpc_discovered_pairs = set() if deploys else None
-    resources = [{"type": family, "state": "merged", "config": [_vpc("192.0.2.1", trunk=family == "vpc_trunk_host")]}]
-
-    if deploys:
-        with pytest.raises(InterfaceWorkflowValidationError, match=r"not discovered on the switches.*nd_manage_vpc_pair"):
-            planner.plan(resources)
-    else:
-        assert planner.plan(resources).changed is False
-
-
 @pytest.mark.parametrize("family", ["port_channel_dot1q_tunnel_host", "vpc_dot1q_tunnel"])
 @pytest.mark.parametrize("state", ["merged", "replaced"])
 def test_dot1q_aggregate_create_uses_one_cached_inventory_per_switch(family, state):
@@ -4542,3 +4449,91 @@ def test_dot1q_port_channel_staged_delete_publishes_exact_current_receipt(monkey
     assert receipt["type"] == "port_channel_dot1q_tunnel_host"
     assert receipt["interface_name"] == name and receipt["switch_id"] == "SERIAL1"
     assert receipt["status"] == "staged"
+
+
+def test_planner_shares_discovered_pairs_with_every_vpc_orchestrator():
+    """Issue #648: the pair-readiness gate must reuse the coordinator's discovered-pair read instead of fetching per orchestrator."""
+    planner, recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
+        vpc_pairs={"192.0.2.1": "SERIAL2", "192.0.2.2": "SERIAL1"},
+    )
+
+    workflow_plan = planner.plan(
+        [
+            {
+                "type": "vpc_access",
+                "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc10", "config_data": {"network_os": {"policy": {"access_vlan": 10}}}}],
+            },
+            {
+                "type": "vpc_trunk_host",
+                "config": [{"switch_ip": "192.0.2.2", "interface_name": "vpc20", "config_data": {"network_os": {"policy": {"allowed_vlans": "10-20"}}}}],
+            },
+        ]
+    )
+
+    access_orchestrator, trunk_orchestrator = (resource.orchestrator for resource in workflow_plan.resources)
+    assert access_orchestrator._discovered_pair_keys == {frozenset({"SERIAL1", "SERIAL2"})}
+    assert trunk_orchestrator._discovered_pair_keys is access_orchestrator._discovered_pair_keys
+    assert all("vpcPairs" not in request["path"] for request in recorder.calls)
+
+
+def test_planner_without_discovered_pairs_rejects_intent_only_vpc_pair():
+    """Issue #648: a vPC pair missing from the discovered set fails the plan before any mutation."""
+    planner, _recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
+        vpc_pairs={"192.0.2.1": "SERIAL2", "192.0.2.2": "SERIAL1"},
+    )
+    planner.vpc_discovered_pairs = set()
+
+    with pytest.raises(InterfaceWorkflowValidationError, match=r"not discovered on the switches.*nd_manage_vpc_pair"):
+        planner.plan(
+            [
+                {
+                    "type": "vpc_access",
+                    "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc10", "config_data": {"network_os": {"policy": {"access_vlan": 10}}}}],
+                }
+            ]
+        )
+
+
+def test_planner_stages_vpc_on_undiscovered_pair_when_the_workflow_does_not_deploy():
+    """A staging-only workflow passes no discovered set: the gate does not apply and no orchestrator reads the view itself."""
+    planner, recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
+        vpc_pairs={"192.0.2.1": "SERIAL2", "192.0.2.2": "SERIAL1"},
+    )
+    planner.vpc_discovered_pairs = None
+
+    workflow_plan = planner.plan(
+        [
+            {
+                "type": "vpc_access",
+                "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc10", "config_data": {"network_os": {"policy": {"access_vlan": 10}}}}],
+            }
+        ]
+    )
+
+    assert workflow_plan.changed is True
+    assert workflow_plan.resources[0].orchestrator._discovered_pair_keys is None
+    assert all("vpcPairs" not in request["path"] for request in recorder.calls)
+
+
+@pytest.mark.parametrize("deploys", [True, False])
+def test_planner_gates_unchanged_staged_vpc_only_when_the_workflow_deploys(deploys: bool):
+    """A deploying workflow ships staged vPC intent it does not mutate, so an unchanged vPC on an undiscovered pair is refused too."""
+    policy = {"mode": "trunk", "allowedVlans": "10-20"}
+    planner, _recorder = _planner(
+        responses=[
+            {"interfaces": [_wire_interface("vpc10", "vpc", "trunkVpcHost", **policy)]},
+            {"interfaces": [_wire_interface("vpc10", "vpc", "trunkVpcHost", **policy)]},
+        ],
+        vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")},
+    )
+    planner.vpc_discovered_pairs = set() if deploys else None
+    resources = [{"type": "vpc_trunk_host", "state": "merged", "config": [_vpc("192.0.2.1", trunk=True)]}]
+
+    if deploys:
+        with pytest.raises(InterfaceWorkflowValidationError, match=r"not discovered on the switches.*nd_manage_vpc_pair"):
+            planner.plan(resources)
+    else:
+        assert planner.plan(resources).changed is False

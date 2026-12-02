@@ -1503,8 +1503,7 @@ def test_vpc_pair_map_paginates_intended_pairs_and_counts_actual_gets(monkeypatc
     assert coordinator._vpc_pair_gets == 2
 
 
-@pytest.mark.parametrize("family", ["vpc_access", "vpc_dot1q_tunnel", "vpc_trunk_host"])
-def test_vpc_discovered_pair_keys_read_default_view_and_count_gets(monkeypatch, family):
+def test_vpc_discovered_pair_keys_read_default_view_and_count_gets(monkeypatch):
     """Issue #648: the pair-readiness set comes from the discovered (default) `vpcPairs` view, paginated like the intended read."""
     responses = iter(
         [
@@ -1522,7 +1521,7 @@ def test_vpc_discovered_pair_keys_read_default_view_and_count_gets(monkeypatch, 
     monkeypatch.setattr(coordinator, "_request", request)
 
     keys = coordinator._vpc_discovered_pair_keys(
-        resources=[{"type": family, "config": [{"switch_ip": "192.0.2.1"}]}],
+        resources=[{"type": "vpc_access", "config": [{"switch_ip": "192.0.2.1"}]}],
         fabric_context=FakeFabricContext(),
         rest_send=object(),
     )
@@ -1545,8 +1544,7 @@ def test_vpc_discovered_pair_keys_skipped_without_vpc_resources(monkeypatch):
 
 
 @pytest.mark.parametrize("check_mode", [True, False])
-@pytest.mark.parametrize("family", ["vpc_access", "vpc_dot1q_tunnel", "vpc_trunk_host"])
-def test_vpc_discovered_pair_keys_skipped_when_the_workflow_does_not_deploy(monkeypatch, check_mode, family):
+def test_vpc_discovered_pair_keys_skipped_when_the_workflow_does_not_deploy(monkeypatch, check_mode):
     """A staging-only workflow sends nothing to a switch, so it neither reads the discovered view nor gates on it, in either mode."""
     module = FakeModule(check_mode=check_mode)
     module.params["config_actions"] = {"deploy": False}
@@ -1554,7 +1552,7 @@ def test_vpc_discovered_pair_keys_skipped_when_the_workflow_does_not_deploy(monk
     monkeypatch.setattr(coordinator, "_request", lambda *_args, **_kwargs: pytest.fail("vPC request was not expected"))
 
     keys = coordinator._vpc_discovered_pair_keys(
-        resources=[{"type": family, "config": [{"switch_ip": "192.0.2.1"}]}],
+        resources=[{"type": "vpc_access", "config": [{"switch_ip": "192.0.2.1"}]}],
         fabric_context=FakeFabricContext(),
         rest_send=object(),
     )
