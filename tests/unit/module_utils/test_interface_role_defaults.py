@@ -7,7 +7,8 @@
 """
 Unit tests for interface_role_defaults.py.
 
-Verifies the switch-role to ethernet reset-mode mapping and the reset policy type per platform (issue #723).
+Verifies the switch-role to ethernet reset-mode mapping and the reset policy type per platform (issue #723), and the trunk default's
+edge-port value per switch role (issue #728).
 """
 
 # pylint: disable=invalid-name
@@ -15,7 +16,12 @@ Verifies the switch-role to ethernet reset-mode mapping and the reset policy typ
 from __future__ import annotations
 
 import pytest
-from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import known_reset_mode_for_role, reset_mode_for_role, reset_policy_type
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import (
+    known_reset_mode_for_role,
+    reset_mode_for_role,
+    reset_policy_type,
+    trunk_edge_port_default,
+)
 
 ROUTED_ROLES = [
     "spine",
@@ -140,3 +146,38 @@ def test_interface_role_defaults_00120(mode, platform, expected) -> None:
     - reset_policy_type
     """
     assert reset_policy_type(mode, platform) == expected
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        ("aggregation", False),
+        ("Aggregation", False),
+        (" aggregation ", False),
+        ("access", True),
+        ("leaf", True),
+        ("tor", True),
+        ("spine", True),
+        ("borderGateway", True),
+        ("", True),
+        (None, True),
+        (7, True),
+    ],
+)
+def test_interface_role_defaults_00010(role, expected) -> None:
+    """
+    # Summary
+
+    Verify the trunk default's `portTypeEdgeTrunk` value per switch role: false on aggregation, true on every other role.
+
+    ## Test
+
+    - `trunk_edge_port_default` is called with a role
+    - Aggregation returns `False`, case- and whitespace-tolerant
+    - Every other role, an empty role and a non-string role return `True`
+
+    ## Classes and Methods
+
+    - trunk_edge_port_default
+    """
+    assert trunk_edge_port_default(role) is expected
