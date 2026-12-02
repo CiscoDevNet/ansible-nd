@@ -15,7 +15,8 @@ model class and managed policy types, and filters unconfigured trunk defaults of
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import ClassVar
+from collections.abc import Iterable
+from typing import Any, ClassVar
 
 from ansible_collections.cisco.nd.plugins.module_utils.gathered_filter import GatheredLuceneSpec
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
@@ -153,6 +154,31 @@ class EthernetTrunkHostInterfaceOrchestrator(EthernetBaseOrchestrator):
             known_policy.update(ROUTED_SIBLING_RESET_FIELDS)
         fields.extend("configData.networkOS.policy." + str(key) for key in policy if key not in known_policy)
         return tuple(sorted(fields))
+
+    def apply_role_defaults(self, proposed: Iterable[Any], state: str | None) -> None:
+        """
+        # Summary
+
+        Under `replaced` and `overridden`, give an NX-OS item that leaves `port_type_edge_trunk` unset the value of its switch role
+        (issue #731). An unset option otherwise means the template default, true, so replacing a port on an aggregation switch, whose
+        unconfigured default is false, turned it into an edge port while `deleted` returned it to false. Only a role whose value is not
+        the template default is filled in, so every other role's items, diffs and request bodies are unchanged. An explicit value
+        always wins, and `merged` is untouched.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        if state not in ("replaced", "overridden"):
+            return
+        for item in proposed:
+            policy = getattr(getattr(getattr(item, "config_data", None), "network_os", None), "policy", None)
+            if not isinstance(policy, EthernetTrunkHostPolicyModel) or policy.port_type_edge_trunk is not None:
+                continue
+            if not self._edge_trunk_default(self.fabric_context.get_switch_id(item.switch_ip)):
+                policy.port_type_edge_trunk = False
 
     def _is_role_unconfigured_default(self, iface: dict) -> bool:
         """
