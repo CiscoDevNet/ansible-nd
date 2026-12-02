@@ -112,3 +112,11 @@
   always:
     - name: "ROLE DEFAULT {{ rd_case.label }}: Leave the port at its role default"
       cisco.nd.nd_interface_ethernet_trunk_host: *role_default_delete
+
+# state: overridden returns an unnamed defaults-only trunk host on this role to the
+# role default (issue #725). Runs only where this module's mode is not the role default.
+- name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Run the overridden sweep case"
+  ansible.builtin.include_tasks: role_default_overridden_case.yaml
+  when:
+    - rd_case.network_os_type == 'nx-os'
+    - rd_expected_mode == 'routed'
