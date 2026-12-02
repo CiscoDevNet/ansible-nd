@@ -259,3 +259,13 @@ role_default_xe_config:
         ip: "10.99.204.1"
         prefix: 30
         description: "Ansible role-default test"
+
+# Defaults-only routed host for the overridden sweep case (issue #725): the port role_default_overridden_case.yaml seeds and then omits.
+role_default_overridden_seed:
+  switch_ip: "{{ rd_case.switch_ip }}"
+  interface_name: "{{ rd_case.interface_name }}"
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: routedHost
