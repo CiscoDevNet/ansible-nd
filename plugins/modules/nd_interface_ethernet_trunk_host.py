@@ -471,6 +471,8 @@ notes:
 - O(state=overridden) operates fabric-wide for NX-OS interfaces. An empty O(config) list resets every NX-OS trunkHost
   interface in the fabric to the default for its switch role. On a spine or border switch the first such run also returns
   every unconfigured trunk host interface to a routed host, one interface update per port.
+- The default for a switch role includes O(config.config_data.network_os.policy.port_type_edge_trunk). An unconfigured interface
+  on an aggregation switch has it disabled, and a reset returns the interface to that value. On every other role it is enabled.
 - IOS-XE interfaces are merge-only under O(state=overridden), they are converged when named in O(config) and
   are never reset when absent from it. To reset an IOS-XE interface, name it explicitly under O(state=deleted).
 - The ND 4.3.1 C(deviceTrackingPolicy) and C(flowMonitors) properties of the C(iosXeTrunkHost) policy are intentionally not exposed.
