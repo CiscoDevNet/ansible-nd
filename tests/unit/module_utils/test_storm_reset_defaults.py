@@ -56,7 +56,7 @@ def test_real_captures_select_only_three_bad_resets_and_leave_unused_controls_no
     before = deepcopy(row)
     policy = row["configData"]["networkOS"]["policy"]
     has_rates = bool(InterfaceDefaultConfig.STORM_THRESHOLD_FIELDS.intersection(policy))
-    assert EthernetBaseOrchestrator._is_absent_delete_reset_target(row) is not has_rates
+    assert EthernetBaseOrchestrator._is_absent_delete_reset_target(row, "trunk") is not has_rates
     assert EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(row) is not has_rates
     plan, recorder = _plan(row, record["switch_ip"])
     assert plan.mutation_count == int(has_rates)
@@ -80,7 +80,7 @@ def test_zero_and_nonzero_percentage_or_pps_rates_require_replacement(field, non
     policy["stormControl"] = False
     policy[field] = (4200 if nonzero else 0) if field.endswith("Pps") else (42.5 if nonzero else 0.0)
     assert EthernetBaseOrchestrator._has_unresettable_fields(row) is True
-    assert EthernetBaseOrchestrator._is_absent_delete_reset_target(row) is False
+    assert EthernetBaseOrchestrator._is_absent_delete_reset_target(row, "trunk") is False
     assert EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(row) is False
     plan, _recorder = _plan(row, record["switch_ip"])
     assert plan.mutation_count == 1
@@ -96,7 +96,7 @@ def test_null_threshold_is_still_absent_and_does_not_force_a_reset(field):
     row = record["row"]
     row["configData"]["networkOS"]["policy"][field] = None
     assert EthernetBaseOrchestrator._has_unresettable_fields(row) is False
-    assert EthernetBaseOrchestrator._is_absent_delete_reset_target(row) is True
+    assert EthernetBaseOrchestrator._is_absent_delete_reset_target(row, "trunk") is True
     assert EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(row) is True
     assert _plan(row, record["switch_ip"])[0].mutation_count == 0
 

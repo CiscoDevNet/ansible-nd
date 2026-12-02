@@ -60,7 +60,12 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_membership impo
     MissingPeerIdentityError,
     MissingPeerInventoryError,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import ResetMode, reset_policy_type
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import (
+    ResetMode,
+    is_default_routed_host_policy,
+    reset_mode_for_role,
+    reset_policy_type,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import (
     normalize_ethernet_interface_name,
@@ -1746,15 +1751,37 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             f"link workflow, not an interface module."
         )
 
-    @classmethod
-    def _is_absent_delete_reset_target(cls, existing_data: dict) -> bool:
-        """Trust replay only for the exact defaults-only policy left by an ethernet reset.
-
-        A different host policy can have pending CLI too, but an absent delete from
-        this module has no authority to deploy it. Unknown or non-default fields
-        fail closed rather than being mistaken for a completed reset.
+    def _reset_mode(self, switch_id: str) -> ResetMode:
         """
+        # Summary
 
+        Return the mode an ethernet interface on `switch_id` is reset to: the default for the switch role (`reset_mode_for_role`), read
+        from the switch inventory `FabricContext` already caches. An unknown switch or a missing role is `"trunk"`.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        return reset_mode_for_role(self.fabric_context.get_switch_role(switch_id))
+
+    @classmethod
+    def _is_absent_delete_reset_target(cls, existing_data: dict, mode: ResetMode) -> bool:
+        """
+        # Summary
+
+        Return `True` only for the exact defaults-only policy an ethernet reset in `mode` leaves on the interface: `trunkHost` /
+        `iosXeTrunkHost` in `trunk` mode, `routedHost` / `iosXeRoutedHost` in `routed` mode. The caller passes the mode for the
+        interface's switch role (`_reset_mode`), so a defaults-only policy of the other mode is never mistaken for a completed reset.
+
+        A different host policy can have pending CLI too, but an absent delete from this module has no authority to deploy it. Unknown
+        or non-default fields fail closed rather than being mistaken for a completed reset.
+
+        ## Raises
+
+        None
+        """
         config_data = existing_data.get("configData") or {}
         if not isinstance(config_data, dict) or any(key not in {"mode", "networkOS"} for key in config_data):
             return False
@@ -1765,17 +1792,19 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         if existing_data.get("interfaceType") != "ethernet" or not isinstance(policy, dict):
             return False
         network_os_type = network_os.get("networkOSType")
-        policy_type = policy.get("policyType")
-        if network_os_type == "nx-os" and policy_type == "trunkHost" and config_data.get("mode") == "trunk":
-            defaults = InterfaceDefaultPolicyModel().model_dump(by_alias=True)
-        elif (
-            network_os_type == "ios-xe"
-            and policy_type == reset_policy_type(cls._XE_MODULE_RESET_MODE, "ios-xe")
-            and config_data.get("mode") == cls._XE_MODULE_RESET_MODE
+        if (
+            network_os_type not in ("nx-os", "ios-xe")
+            or mode not in ("trunk", "routed")
+            or config_data.get("mode") != mode
+            or policy.get("policyType") != reset_policy_type(mode, network_os_type)
         ):
-            defaults = XeEthernetTrunkHostPolicyModel.reverse_diff_defaults
-        else:
             return False
+        if mode == "routed":
+            return is_default_routed_host_policy(policy)
+        if network_os_type == "nx-os":
+            defaults = InterfaceDefaultPolicyModel().model_dump(by_alias=True)
+        else:
+            defaults = XeEthernetTrunkHostPolicyModel.reverse_diff_defaults
         # TODO(4.3.1) interface-get-field-normalization
         # ND 4.3.1 echoes these two NX-OS reset defaults with string values
         # (live-verified on a normalized access port on 2026-10-06). Permit
@@ -2084,6 +2113,9 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         preview surface. Accepted reset recovery requires an actual negative
         pending command; it does not infer safety from the narrower preview.
         """
+        if self._reset_mode(switch_id) == "routed":
+            # A routed reset replaces the policy with a defaults-only routed host; the trunk reset's negotiation cleanup does not apply.
+            return False
         key = self._member_key(switch_id, interface_name)
         config = (current or {}).get("configData") or {}
         network = config.get("networkOS") or {}
@@ -2108,7 +2140,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             return True
         if not refresh and key in self._reset_auto_negotiation_checked:
             return key in self._reset_auto_negotiation_retained
-        is_reset = self._is_absent_delete_reset_target(current)
+        is_reset = self._is_absent_delete_reset_target(current, self._reset_mode(switch_id))
         if is_reset and not refresh:
             # The switch inventory's cached inSync flag can lag staging. Only
             # the fabric deployment preview can rule out old cleanup entities.
@@ -2155,12 +2187,14 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         if current is None:
             return False
         switch_id = self._resolve_switch_id(model_instance.switch_ip)
+        if self._reset_mode(switch_id) == "routed":
+            return False
         if self._is_retained_reset_candidate(current):
             # A loose family filter can ignore unknown API fields. Do not let
             # its no-op result bypass strict verification on a later process.
             self._retain_reset_auto_negotiation(model_instance.interface_name, switch_id, current, refresh=True)
             return False
-        if not self._is_absent_delete_reset_target(current):
+        if not self._is_absent_delete_reset_target(current, self._reset_mode(switch_id)):
             return False
         self._retain_reset_auto_negotiation(model_instance.interface_name, switch_id, current)
         return self._member_key(switch_id, model_instance.interface_name) in self._reset_auto_negotiation_repairs
@@ -2266,7 +2300,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 current = self._existing_interface(name, switch_id)
                 if (
                     current is None
-                    or not self._is_absent_delete_reset_target(current)
+                    or not self._is_absent_delete_reset_target(current, self._reset_mode(switch_id))
                     or not has_retained_reset_auto_negotiation(current.get("configData") or {})
                 ):
                     raise RuntimeError(f"Reset negotiation correction did not reach exact default intent for {switch_id}/{name}")
@@ -2282,7 +2316,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
 
     def _can_replay_absent_delete(self, existing_data: dict | None) -> bool:
         """Replay only exact ethernet reset echoes, never another policy's staged CLI."""
-        eligible = existing_data is not None and self._is_absent_delete_reset_target(existing_data)
+        eligible = existing_data is not None and self._is_absent_delete_reset_target(existing_data, self._reset_mode(str(existing_data.get("switchId") or "")))
         if eligible and has_retained_reset_auto_negotiation(existing_data.get("configData") or {}):
             # Standalone Ethernet modules use this entry point rather than the
             # workflow planner for an accepted reset whose deploy is pending.
@@ -2718,7 +2752,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             self._check_fabric_ownership(model, current)
             if self._has_blocking_child_subinterfaces(name, switch_id):
                 raise RuntimeError(f"Normalized reset {switch_id}/{name} acquired child subinterfaces; refusing correction")
-            if self._is_absent_delete_reset_target(current):
+            if self._is_absent_delete_reset_target(current, self._reset_mode(switch_id)):
                 continue
             if not has_typed_routed_sibling_residue(current.get("configData")):
                 raise RuntimeError(f"Normalized reset has unexpected fresh policy fields for {switch_id}/{name}")
@@ -2726,7 +2760,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             policy = without_residue["configData"]["networkOS"]["policy"]
             for field in ROUTED_SIBLING_RESET_FIELDS:
                 policy.pop(field, None)
-            if not self._is_absent_delete_reset_target(without_residue):
+            if not self._is_absent_delete_reset_target(without_residue, self._reset_mode(switch_id)):
                 raise RuntimeError(f"Normalized reset changed beyond typed routed residue for {switch_id}/{name}")
             if (switch_id, name.casefold()) in self._fabric_link_endpoints():
                 raise RuntimeError(f"Normalized reset {switch_id}/{name} is a fabric-link endpoint; refusing correction")
@@ -2751,7 +2785,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                     current is None
                     or current.get("switchId") != switch_id
                     or current.get("interfaceName") != name
-                    or not self._is_absent_delete_reset_target(current)
+                    or not self._is_absent_delete_reset_target(current, self._reset_mode(switch_id))
                 ):
                     raise RuntimeError(f"Routed residue correction did not reach exact fresh reset intent for {switch_id}/{name}")
                 if self._membership_index().claiming_parents(switch_id, name):
