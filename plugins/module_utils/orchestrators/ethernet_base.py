@@ -130,9 +130,9 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
     - `create_bulk` groups by `(switch_id, policy_type)`, never by switch alone (issue #409).
     - Under `state: overridden`, IOS-XE interfaces are merge-only: `query_all` drops every `ios-xe` interface the task does not
       name, so the state machine never computes delete intent for them, and `delete_bulk` skips any that still arrive.
-    - An IOS-XE interface the user names under `state: deleted` is reset by a per-interface PUT carrying a defaults-only policy
-      (`_xe_reset_payload`), flushed by `remove_pending` ahead of the NX-OS
-      normalize/reset queues and tracked in `_pending_xe_resets`. `interfaceActions/normalize` cannot be used: its body is the
+    - An IOS-XE interface the user names under `state: deleted` is reset by a per-interface PUT carrying the defaults-only policy
+      for its switch role (`_xe_reset_payload`: `iosXeTrunkHost` on leaf-like roles, `iosXeRoutedHost` on spine and border roles),
+      flushed by `remove_pending` ahead of the NX-OS normalize/reset queues and tracked in `_pending_xe_resets`. `interfaceActions/normalize` cannot be used: its body is the
       NX-shaped `int_trunk_host` template. `_check_xe_fabric_link` refuses an XE fabric-link endpoint before it is queued.
     - IOS-XE fabric ownership is not visible on the interface record: a fabric-link endpoint can read as a plain defaults-only
       `iosXeRoutedHost` (lab-verified 2026-09-03: WAN1 `GigabitEthernet3`, endpoint of the ISN->SITE2 `ebgpVrfLite` link), which
@@ -247,8 +247,6 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         "trunk": XeEthernetTrunkHostPolicyModel.payload_defaults,
         "routed": XeEthernetRoutedPolicyModel.payload_defaults,
     }
-    # Transitional: the reset mode each module used before the switch role decided it.
-    _XE_MODULE_RESET_MODE: ClassVar[ResetMode] = "trunk"
 
     def model_post_init(self, __context) -> None:
         """
@@ -2559,9 +2557,9 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         Flush deferred delete-side work. IOS-XE interfaces queued via `_queue_xe_reset` are reset first, one-at-a-time via
         per-interface PUT with the `_xe_reset_payload` body (`_xe_reset_interfaces`). Interfaces queued via `_queue_normalize`
         are then reset in a single bulk `interfaceActions/normalize` POST using the `int_trunk_host` template; interfaces queued
-        via `_queue_reset` (those whose wire state carries an unresettable Class C field) are reset one-at-a-time via
-        PUT-as-replace. After all paths run, the NX-OS interfaces share `policyType: "trunkHost"` (and the IOS-XE ones
-        the reset policy type) and are invisible to subsequent `query_all()` calls on the type-specific filters.
+        via `_queue_reset` (those whose wire state carries an unresettable Class C field, and every interface on a switch
+        role whose default is a routed host) are reset one-at-a-time via PUT-as-replace. After all paths run, each interface
+        carries the default for its switch role and is invisible to subsequent `query_all()` calls on the type-specific filters.
 
         Fail-fast across the stages: an XE reset failure stops before the NX-OS queues are attempted.
 
@@ -2925,11 +2923,17 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         for index, (interface_name, switch_id) in enumerate(pending):
             api_endpoint = self._configure_endpoint(self.update_endpoint(), switch_sn=switch_id)
             api_endpoint.set_identifiers(interface_name)
-            retain = self._retain_reset_auto_negotiation(interface_name, switch_id, self._existing_interface(interface_name, switch_id))
-            self._refresh_retained_reset_context([(interface_name, switch_id)])
-            payload = InterfaceDefaultConfig.to_reset_payload(interface_name, switch_id, retain_auto_negotiation=retain)
-            if retain:
-                self._reset_auto_negotiation_deploy_blocks.add(self._member_key(switch_id, interface_name))
+            routed = self._reset_mode(switch_id) == "routed"
+            if routed:
+                # The switch role's default is a routed host: replace the policy with the defaults-only routed body. The trunk reset's
+                # negotiation bookkeeping (and its preview reads) does not apply to a routed target.
+                payload = InterfaceDefaultConfig.to_routed_reset_payload(interface_name, switch_id)
+            else:
+                retain = self._retain_reset_auto_negotiation(interface_name, switch_id, self._existing_interface(interface_name, switch_id))
+                self._refresh_retained_reset_context([(interface_name, switch_id)])
+                payload = InterfaceDefaultConfig.to_reset_payload(interface_name, switch_id, retain_auto_negotiation=retain)
+                if retain:
+                    self._reset_auto_negotiation_deploy_blocks.add(self._member_key(switch_id, interface_name))
             try:
                 results.append(self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload))
             except Exception as e:
@@ -2942,7 +2946,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 ) from e
             succeeded.append(interface_name)
             self._pending_resets.remove((interface_name, switch_id))
-            self._verify_reset_auto_negotiation([(interface_name, switch_id)])
+            if not routed:
+                self._verify_reset_auto_negotiation([(interface_name, switch_id)])
         return results
 
     def _xe_reset_interfaces(self) -> list[ResponseType]:
@@ -2970,7 +2975,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         for index, (interface_name, switch_id) in enumerate(pending):
             api_endpoint = self._configure_endpoint(self.update_endpoint(), switch_sn=switch_id)
             api_endpoint.set_identifiers(interface_name)
-            payload = self._xe_reset_payload(interface_name, switch_id, self._XE_MODULE_RESET_MODE)
+            payload = self._xe_reset_payload(interface_name, switch_id, self._reset_mode(switch_id))
             try:
                 results.append(self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload))
             except Exception as e:
@@ -3224,13 +3229,16 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         """
         # Summary
 
-        Queue an ethernet interface for normalization to the fabric default `int_trunk_host` template. The actual
-        normalize API call is deferred to `remove_pending()` for bulk execution via `interfaceActions/normalize`.
-        An IOS-XE interface is instead queued for the per-interface XE reset PUT (`_queue_xe_reset`) after the
-        fabric-link endpoint check (`_check_xe_fabric_link`).
+        Queue an ethernet interface for a reset to the default for its switch role (`_reset_mode`, issue #723). The request is
+        deferred to `remove_pending()`. On a role whose default is a trunk host (leaf, tor) the interface is queued for bulk
+        normalization to the `int_trunk_host` template via `interfaceActions/normalize`, or for the per-interface reset PUT when it
+        carries fields normalize cannot clear. On a role whose default is a routed host (spine and border roles) it is always queued
+        for the per-interface reset PUT, which carries the defaults-only `routedHost` body: normalize merges a routed template
+        instead of replacing the policy. An IOS-XE interface is instead queued for the per-interface XE reset PUT
+        (`_queue_xe_reset`) after the fabric-link endpoint check (`_check_xe_fabric_link`); its body follows the switch role too.
 
-        After normalization, the interface has `policyType: "trunkHost"` which removes it from the type-specific
-        filters in `query_all()`, making it invisible to this orchestrator on subsequent runs.
+        After the reset the interface carries the role default (`trunkHost` or a defaults-only `routedHost`), which the
+        type-specific filters in `query_all()` keep out of scope on subsequent runs.
 
         A deploy is also queued to push the normalized config to the switch.
 
@@ -3258,7 +3266,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 self._queue_xe_reset(model_instance.interface_name, switch_id)
                 self._queue_deploy(model_instance.interface_name, switch_id)
                 return {}
-            if self._has_unresettable_fields(existing_data):
+            if self._reset_mode(switch_id) == "routed" or self._has_unresettable_fields(existing_data):
                 self._queue_reset(model_instance.interface_name, switch_id)
             else:
                 self._queue_normalize(model_instance.interface_name, switch_id)
@@ -3333,9 +3341,10 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         """
         # Summary
 
-        Queue multiple ethernet interfaces for deferred bulk normalization and deployment. Each NX-OS interface is queued
-        for normalization via `remove_pending` (which resets it to the `int_trunk_host` template) and deployment via
-        `deploy_pending`. No API calls are made until those methods are called after `manage_state` completes.
+        Queue multiple ethernet interfaces for a deferred reset to their switch-role default and for deployment. Each NX-OS
+        interface is queued as in `delete`: bulk normalization to the `int_trunk_host` template on a trunk-default role, the
+        per-interface routed reset PUT on a routed-default role (issue #723). Both are flushed by `remove_pending` and deployed
+        by `deploy_pending`. No API calls are made until those methods are called after `manage_state` completes.
 
         IOS-XE interfaces are routed per state: under `state: overridden` they are skipped (merge-only, logged at INFO);
         otherwise (a user-named `state: deleted` item) they pass the fabric-link endpoint check (`_check_xe_fabric_link`) and are queued for the
@@ -3390,7 +3399,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 self._queue_xe_reset(model_instance.interface_name, switch_id)
                 self._queue_deploy(model_instance.interface_name, switch_id)
                 continue
-            if self._has_unresettable_fields(existing_data):
+            if self._reset_mode(switch_id) == "routed" or self._has_unresettable_fields(existing_data):
                 self._queue_reset(model_instance.interface_name, switch_id)
             else:
                 self._queue_normalize(model_instance.interface_name, switch_id)
