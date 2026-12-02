@@ -13,9 +13,9 @@
 # a no-op.
 #
 # state: overridden is fabric-wide. Every other interface in this module's managed
-# scope is replayed unchanged, and the scenario stops before the first write if the
-# check-mode run would remove anything except the seeded port (another wrong-mode
-# default port somewhere in the fabric). Every write is staged
+# scope is replayed unchanged, including any other wrong-mode default port the
+# discovery run reports, and the scenario stops before the first write if the
+# check-mode run would still remove anything except the seeded port. Every write is staged
 # (config_actions.deploy false).
 #
 # rd_case: {label, fabric_name, switch_ip, interface_name, network_os_type}
@@ -24,7 +24,7 @@
 - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Seed, sweep and verify"
   block:
     - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Seed the port as a defaults-only trunk host"
-      cisco.nd.nd_interface_ethernet_trunk_host: &rdo_seed
+      cisco.nd.nd_interface_ethernet_trunk_host:
         output_level: "{{ nd_info.output_level }}"
         fabric_name: "{{ rd_case.fabric_name }}"
         config:
@@ -44,6 +44,22 @@
         that:
           - rdo_seeded.current.configData.networkOS.policy.policyType == 'trunkHost'
           - rdo_seeded.current.configData.networkOS.policy.description | default('') == ''
+
+    # state: gathered hides every defaults-only trunk host, so a seed that is absent from it is at the default signature and is
+    # a port the module would have left alone before issue #725.
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Gather the user-managed trunk hosts"
+      cisco.nd.nd_interface_ethernet_trunk_host:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ rd_case.fabric_name }}"
+        state: gathered
+      register: rdo_gathered
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Require the seed to be defaults-only"
+      ansible.builtin.assert:
+        that:
+          - >-
+            rdo_gathered.gathered | selectattr('switch_ip', 'equalto', rd_case.switch_ip)
+            | selectattr('interface_name', 'equalto', rd_case.interface_name) | list | length == 0
 
     - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Discover the managed scope without mutation"
       cisco.nd.nd_interface_ethernet_trunk_host:
@@ -100,7 +116,7 @@
           - rdo_before_keys | difference(rdo_after_keys) == [rd_case.switch_ip ~ ' ' ~ rd_case.interface_name]
         fail_msg: >-
           The override would remove {{ rdo_before_keys | difference(rdo_after_keys) }}; expected only the seeded port.
-          Another interface in the fabric is at the defaults of the wrong mode for its switch role. Nothing was written.
+          The bystander replay did not preserve every other managed interface. Nothing was written.
 
     - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Override without naming the seeded port (normal mode)"
       cisco.nd.nd_interface_ethernet_trunk_host: *rdo_override

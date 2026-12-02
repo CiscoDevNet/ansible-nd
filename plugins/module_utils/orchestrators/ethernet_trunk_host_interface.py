@@ -81,6 +81,9 @@ class EthernetTrunkHostInterfaceOrchestrator(EthernetBaseOrchestrator):
     re-normalize. The same holds for IOS-XE: the XE reset PUT lands a Catalyst port on a defaults-only
     `iosXeTrunkHost` (`XeEthernetTrunkHostPolicyModel.reverse_diff_defaults`), which is filtered here by the same rule.
     Interfaces the task names are exempt from that filter outside `state: deleted`, so a defaults-only desired config is idempotent.
+    Under `state: overridden` the filter is role-relative (issue #725): an unnamed defaults-only trunk port is hidden only where a
+    trunk host is the switch-role default; on a routed-default role (spine and border roles) it is a wrong-mode port, stays in scope,
+    and is returned to the routed default (`EthernetBaseOrchestrator._in_default_scope`).
 
     ## Raises
 

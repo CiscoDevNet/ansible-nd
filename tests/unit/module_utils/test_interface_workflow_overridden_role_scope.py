@@ -21,7 +21,7 @@ from copy import deepcopy
 import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_planner import InterfaceWorkflowConflictError
 from ansible_collections.cisco.nd.tests.unit.module_utils.test_ethernet_role_reset_target import NX_ROUTED_421
-from ansible_collections.cisco.nd.tests.unit.module_utils.test_interface_workflow_planner import _ethernet, _planner, _port_channel, _summary_row
+from ansible_collections.cisco.nd.tests.unit.module_utils.test_interface_workflow_planner import _ethernet, _planner, _port_channel, _summary_row, _vpc
 from ansible_collections.cisco.nd.tests.unit.module_utils.test_interface_workflow_role_default import NX_TRUNK_421, SWITCH_ID, SWITCH_IP
 
 NAME = "Ethernet1/60"
@@ -119,30 +119,67 @@ def test_interface_workflow_overridden_role_scope_00110(claim) -> None:
     assert plan.resources[1].operations.mutation_count >= 1
 
 
-def test_interface_workflow_overridden_role_scope_00120() -> None:
+@pytest.mark.parametrize("deleting_type", ["ethernet_access", "ethernet_routed"])
+def test_interface_workflow_overridden_role_scope_00120(deleting_type) -> None:
     """
     # Summary
 
-    Verify a `deleted` group is not a claim: the port stays in the `overridden` sweep.
+    Verify an `overridden` group and a `deleted` group that names the same wrong-mode default port plan together: the deleted group
+    resets the port to the role default and the overridden group leaves it to that group.
 
     ## Test
 
     - A border gateway holds one unnamed defaults-only trunk port
-    - The trunk-host group is `overridden`; an access group names the port with `state: deleted`
-    - The exclusion set the trunk-host orchestrator received is empty
+    - The trunk-host group is `overridden` with an empty config; another ethernet group names the port with `state: deleted`
+    - Planning does not raise; the trunk-host group deletes nothing; the deleted group plans the one reset
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    - InterfaceWorkflowPlanner._role_sweep_exclusions
+    """
+    row = _row("trunk", NX_TRUNK_421)
+    planner, _recorder = _planner(
+        switches={SWITCH_IP: SWITCH_ID},
+        responses=[{"interfaces": [deepcopy(row)]}],
+        summary_responses={SWITCH_ID: {"interfaces": [_summary_row(row, SWITCH_ID)]}},
+    )
+    planner.fabric_context._switch_records_by_id = {SWITCH_ID: {"switchId": SWITCH_ID, "fabricManagementIp": SWITCH_IP, "switchRole": "borderGateway"}}
+    item = {"switch_ip": SWITCH_IP, "interface_name": NAME} if deleting_type == "ethernet_routed" else {"switch_ip": SWITCH_IP, "interface_names": [NAME]}
+    plan = planner.plan(
+        [
+            {"type": "ethernet_trunk_host", "state": "overridden", "config": []},
+            {"type": deleting_type, "state": "deleted", "config": [item]},
+        ]
+    )
+
+    assert _deleted_names(plan.resources[0]) == []
+    assert _deleted_names(plan.resources[1]) == [NAME]
+    assert plan.mutation_count == 1
+
+
+def test_interface_workflow_overridden_role_scope_00125() -> None:
+    """
+    # Summary
+
+    Verify vPC member ports another group takes are claimed on the switch that owns each member list.
+
+    ## Test
+
+    - Two switches form a vPC pair; a vPC group on the first names `eth1/61` as its own member and `eth1/60` as the peer's member
+    - The exclusion set shared with an `overridden` trunk-host group holds `Ethernet1/61` on the first switch and `Ethernet1/60` on the peer
 
     ## Classes and Methods
 
     - InterfaceWorkflowPlanner._role_sweep_exclusions
     """
-    planner = _planner_for("borderGateway", [_row("trunk", NX_TRUNK_421)])
+    planner, _recorder = _planner(vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")})
     resources = [
         {"type": "ethernet_trunk_host", "state": "overridden", "config": []},
-        {"type": "ethernet_access", "state": "deleted", "config": [{"switch_ip": SWITCH_IP, "interface_names": [NAME]}]},
+        {"type": "vpc_access", "state": "merged", "config": [_vpc("192.0.2.1", peer1_members=["eth1/61"], peer2_members=["eth1/60"])]},
     ]
     validated = planner._validate_resource_groups(resources)
-    assert planner._role_sweep_exclusions(validated, validated[0][0]) == set()
-    assert planner._role_sweep_exclusions(validated, validated[1][0]) == set()
+    assert planner._role_sweep_exclusions(validated, validated[0][0]) == {("192.0.2.1", "Ethernet1/61"), ("192.0.2.2", "Ethernet1/60")}
 
 
 def test_interface_workflow_overridden_role_scope_00130() -> None:
