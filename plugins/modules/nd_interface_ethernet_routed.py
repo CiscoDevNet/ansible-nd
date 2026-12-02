@@ -260,8 +260,8 @@ options:
     - Use O(state=deleted) to reset the specified interfaces to their default configuration. Physical
       ethernet interfaces cannot be truly deleted from a switch. Each interface is reset to the default for its switch
       role, on NX-OS and IOS-XE alike. That is a default trunk host on leaf and ToR switches and a default routed host on spine,
-      super spine, border, border gateway, core router and edge router switches. A switch with any other role is reset
-      to a default trunk host. An interface already at its role default is left unchanged. On a leaf or ToR switch
+      super spine, core router and edge router switches and on every border role (border, border spine, border gateway,
+      and so on). A switch with any other role is reset to a default trunk host. An interface already at its role default is left unchanged. On a leaf or ToR switch
       this takes the interface out of routed mode. An explicitly named C(l3PoMember) or C(iosXeL3PoMember) is
       rejected because reset would change its port-channel membership.
     type: str

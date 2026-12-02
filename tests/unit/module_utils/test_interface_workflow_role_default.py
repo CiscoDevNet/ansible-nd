@@ -17,9 +17,11 @@ mode is reset to the role default.
 from __future__ import annotations
 
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.interface_observed_satisfaction import observed_satisfaction
+from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_coordinator import InterfaceWorkflowCoordinator
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.tests.unit.module_utils.test_ethernet_role_reset_target import NX_ROUTED_421, NX_ROUTED_431
 from ansible_collections.cisco.nd.tests.unit.module_utils.test_interface_workflow_planner import _planner
@@ -158,3 +160,73 @@ def test_interface_workflow_role_default_00120(resource_type, role, mode, policy
         assert proof["reason"] == "Physical deletion on a routed role default is not qualified"
     else:
         assert "routed role default" not in (proof.get("reason") or "")
+
+
+@pytest.mark.parametrize(
+    ("network_os_type", "mode", "expected_mode", "expected_policy_type"),
+    [
+        ("nx-os", "trunk", "trunk", "trunkHost"),
+        ("nx-os", "routed", "routed", "routedHost"),
+        ("ios-xe", "trunk", "trunk", "iosXeTrunkHost"),
+        ("ios-xe", "routed", "routed", "iosXeRoutedHost"),
+    ],
+)
+def test_interface_workflow_role_default_00130(network_os_type, mode, expected_mode, expected_policy_type) -> None:
+    """
+    # Summary
+
+    Verify the workflow's planned `after` for a physical delete (check mode) projects the default for the switch role, not always a trunk
+    host on NX-OS and a routed host on IOS-XE.
+
+    ## Test
+
+    - The prospective reset target is built for each platform and reset mode
+    - Its `mode` and `policy_type` are the role default for that platform
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowCoordinator._default_ethernet_target
+    """
+    desired = SimpleNamespace(interface_name=NAME, switch_ip=SWITCH_IP)
+    current = {"configData": {"networkOS": {"networkOSType": network_os_type}}}
+    target = InterfaceWorkflowCoordinator._default_ethernet_target(desired, current, mode=mode)
+    assert target["config_data"]["mode"] == expected_mode
+    assert target["policy_type"] == expected_policy_type
+    assert target["interface_name"] == NAME
+    assert target["switch_ip"] == SWITCH_IP
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
+@pytest.mark.parametrize(
+    ("role", "mode", "policy"),
+    [("leaf", "trunk", NX_TRUNK_421), ("borderGateway", "routed", NX_ROUTED_421), ("borderGateway", "routed", NX_ROUTED_431)],
+    ids=["leaf-trunk-default", "border-gateway-routed-default-421", "border-gateway-routed-default-431"],
+)
+def test_interface_workflow_role_default_00140(state, role, mode, policy) -> None:
+    """
+    # Summary
+
+    Verify a port at its switch-role default is unconfigured to the workflow's create paths on every role: configuring it as a trunk
+    host is a plain create, not a policy transition away from another family, and `overridden` does not reject it as owned by the
+    routed family.
+
+    ## Test
+
+    - A defaults-only port (trunk default on a leaf, routed default on a border gateway) is named by `ethernet_trunk_host`
+    - The plan is a change with no policy transition, under `merged`, `replaced` and `overridden`
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    """
+    planner, recorder = _planner(switches={SWITCH_IP: SWITCH_ID}, responses=[{"interfaces": [_row(mode, policy)]}])
+    planner.fabric_context._switch_records_by_id = {SWITCH_ID: {"switchId": SWITCH_ID, "switchRole": role}}
+    item = {
+        "switch_ip": SWITCH_IP,
+        "interface_names": [NAME],
+        "config_data": {"network_os": {"network_os_type": "nx-os", "policy": {"admin_state": True, "allowed_vlans": "100-200"}}},
+    }
+    plan = planner.plan([{"type": "ethernet_trunk_host", "state": state, "config": [item]}])
+    assert plan.changed is True
+    assert plan.resources[0].transitions == ()
+    assert plan.request_stats["interface_summary_gets"] == 0

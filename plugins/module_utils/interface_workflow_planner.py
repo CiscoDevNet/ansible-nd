@@ -1913,7 +1913,9 @@ class InterfaceWorkflowPlanner:
                     if not current_types.issubset(resource.adapter.interface_types):
                         structural_collisions.append(self._structural_collision(resource, desired, current_records))
                         continue
-                    default_ethernet = self._is_unconfigured_ethernet_default(resource.adapter, current_records)
+                    default_ethernet = self._is_unconfigured_ethernet_default(resource.adapter, current_records) or self._is_ethernet_role_default(
+                        resource.adapter, current_records
+                    )
                     errors.extend(
                         self._dependency_errors(
                             resource=resource,
@@ -2704,7 +2706,9 @@ class InterfaceWorkflowPlanner:
                         # checks, summary reads, or transition rewriting.
                         continue
                     policy_type = InterfaceStateSnapshot.policy_type(current)
-                    if self._is_unconfigured_ethernet_default(resource.adapter, ((switch_id, current),)):
+                    if self._is_unconfigured_ethernet_default(resource.adapter, ((switch_id, current),)) or self._is_ethernet_role_default(
+                        resource.adapter, ((switch_id, current),)
+                    ):
                         continue
                     if policy_type in resource.adapter.policy_types:
                         continue
