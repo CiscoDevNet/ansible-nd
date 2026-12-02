@@ -416,7 +416,10 @@ options:
       modified to exactly match the configuration. For NX-OS, every C(trunkHost) interface in the fabric that is not
       present in the configuration is reset to the default for its switch role (fabric-wide remove-omitted semantics); use with
       extra caution. Specifying an empty O(config) list resets every NX-OS trunkHost interface in the fabric, not only
-      the interfaces named in prior tasks. IOS-XE interfaces are merge-only under this state, so named
+      the interfaces named in prior tasks. This includes an unconfigured NX-OS trunk host interface on a switch whose role
+      default is a routed host (spine, super spine and every border role), which is returned to that routed default. An
+      unconfigured trunk host interface on a leaf or ToR switch is already at its role default and is left unchanged, as is an
+      interface that is the parent of a subinterface. IOS-XE interfaces are merge-only under this state, so named
       C(iosXeTrunkHost) interfaces converge but omitted IOS-XE interfaces are left untouched and must be reset
       explicitly with O(state=deleted). Omitted member interfaces remain outside the managed C(trunkHost) scope,
       while an explicitly named C(poMember), C(iosXeTrunkPoMember), or C(vpcMember) is rejected.
@@ -466,7 +469,8 @@ notes:
 - With O(config_actions.deploy=false), a successful member update remains staged on the controller. With
   O(config_actions.deploy=true), the changed member is included in the module's final interface deployment call.
 - O(state=overridden) operates fabric-wide for NX-OS interfaces. An empty O(config) list resets every NX-OS trunkHost
-  interface in the fabric to its fabric default configuration.
+  interface in the fabric to the default for its switch role. On a spine or border switch the first such run also returns
+  every unconfigured trunk host interface to a routed host, one interface update per port.
 - IOS-XE interfaces are merge-only under O(state=overridden), they are converged when named in O(config) and
   are never reset when absent from it. To reset an IOS-XE interface, name it explicitly under O(state=deleted).
 - The ND 4.3.1 C(deviceTrackingPolicy) and C(flowMonitors) properties of the C(iosXeTrunkHost) policy are intentionally not exposed.
