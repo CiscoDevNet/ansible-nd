@@ -169,38 +169,72 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
                 link.switch2_details.switch_id = self._resolve_switch_id(fabric2, link.switch2_details.switch_id)
 
     @staticmethod
-    def _validate_bulk_response(result: ResponseType, operation: str) -> None:
+    def _validate_bulk_response(
+        result: ResponseType,
+        operation: str,
+        expected_names: Optional[List[str]] = None,
+    ) -> None:
         """
         Validate a GenericBulkResponse (HTTP 207 multi-status) for per-item failures.
 
-        The ND L3Out API can return HTTP 200/207 with individual items marked as
-        failed in the response body. This method raises RuntimeError if any item
-        has status "failed" or a statusCode >= 400.
+        The ND L3Out API can return HTTP 200/207 with individual item results.
+        Require one successful row for every requested name and reject malformed,
+        missing, duplicate, unexpected, or failed rows.
 
         Args:
             result: API response dict (GenericBulkResponse format).
             operation: Human-readable operation name for error messages.
+            expected_names: Exact resource identities submitted in the request.
         """
-        if not result or not isinstance(result, dict):
-            return
+        if not isinstance(result, dict):
+            raise RuntimeError(f"{operation} response must be a mapping")
 
-        items = result.get("results", result.get("DATA", {}).get("results", []))
-        if not items or not isinstance(items, list):
-            return
+        data = result.get("DATA")
+        items = result.get("results")
+        if items is None and isinstance(data, dict):
+            items = data.get("results")
+        if not isinstance(items, list):
+            raise RuntimeError(f"{operation} response is missing the required results list")
 
-        failed_items = []
-        for item in items:
+        expected = set(expected_names or [])
+        outcomes: Dict[str, Dict[str, Any]] = {}
+        issues = []
+        for index, item in enumerate(items):
             if not isinstance(item, dict):
+                issues.append(f"results[{index}] is not a mapping")
                 continue
-            status = item.get("status", "")
-            status_code = item.get("statusCode", 200)
-            if status == "failed" or (isinstance(status_code, int) and status_code >= 400):
-                name = item.get("name", item.get("l3OutName", "unknown"))
-                message = item.get("message", "No details provided")
-                failed_items.append(f"'{name}': {message}")
+            name = item.get("name", item.get("l3OutName"))
+            if not isinstance(name, str) or not name:
+                issues.append(f"results[{index}] is missing name")
+                continue
+            if name in outcomes:
+                issues.append(f"duplicate result for '{name}'")
+                continue
+            if expected and name not in expected:
+                issues.append(f"unexpected result for '{name}'")
+                continue
+            outcomes[name] = item
 
-        if failed_items:
-            raise RuntimeError(f"{operation} partially failed. " f"Failed items: {'; '.join(failed_items)}")
+            status = str(item.get("status") or "").strip().lower()
+            raw_status_code = item.get("statusCode")
+            try:
+                status_code = int(raw_status_code) if raw_status_code is not None else None
+            except (TypeError, ValueError):
+                issues.append(f"invalid statusCode for '{name}': {raw_status_code!r}")
+                continue
+            if status != "success" or (status_code is not None and status_code >= 400):
+                message = item.get("message", "No details provided")
+                issues.append(
+                    f"'{name}': status={status or 'missing'}, message={message}"
+                )
+
+        missing = expected - set(outcomes)
+        if missing:
+            issues.append(f"missing results for {sorted(missing)}")
+        if issues:
+            raise RuntimeError(
+                f"{operation} response validation failed: " + "; ".join(issues)
+            )
 
     def create(self, model_instance: L3OutModel, **kwargs) -> ResponseType:
         """
@@ -220,7 +254,9 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
                 data=request_body,
                 operation_type=OperationType.CREATE,
             )
-            self._validate_bulk_response(result, "Create L3Out")
+            self._validate_bulk_response(
+                result, "Create L3Out", [model_instance.get_identifier_value()]
+            )
             return result
         except Exception as e:
             raise RuntimeError(f"Create failed for {model_instance.get_identifier_value()}: {e}") from e
@@ -244,7 +280,11 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
                 data=request_body,
                 operation_type=OperationType.CREATE,
             )
-            self._validate_bulk_response(result, "Bulk create L3Outs")
+            self._validate_bulk_response(
+                result,
+                "Bulk create L3Outs",
+                [model.get_identifier_value() for model in model_instances],
+            )
             return result
         except Exception as e:
             raise RuntimeError(f"Bulk create failed: {e}") from e
@@ -451,7 +491,7 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
                 data=request_body,
                 operation_type=OperationType.DELETE,
             )
-            self._validate_bulk_response(result, "Bulk delete L3Outs")
+            self._validate_bulk_response(result, "Bulk delete L3Outs", l3out_names)
             return result
         except Exception as e:
             raise RuntimeError(f"Bulk delete failed: {e}") from e
