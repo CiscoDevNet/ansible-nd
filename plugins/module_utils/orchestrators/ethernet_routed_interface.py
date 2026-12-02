@@ -162,10 +162,10 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
            converges only user-configured interfaces and idempotency holds across re-runs. A named defaults-only interface
            is retained so an explicit "routed with all defaults" intent converges (second run `changed: false`) and a
            named defaults-only borderGateway port is matched rather than re-created (PR #550 review). The one exception is
-           a named defaults-only IOS-XE interface under `state: deleted`: the XE reset (`_xe_reset_payload`) lands exactly
-           on that signature, so the interface is already at its reset target and stays out of scope — otherwise every
-           `deleted` run would re-reset it and report a change. NX-OS keeps it in scope there because the NX reset target
-           is the `trunkHost` template, a real mode flip away from a defaults-only `routedHost`.
+           a named defaults-only interface under `state: deleted` on a switch role whose default is a routed host (spine and
+           border roles, NX-OS and IOS-XE): the reset lands exactly on that signature, so the interface is already at its
+           reset target and stays out of scope — otherwise every `deleted` run would re-reset it and report a change. On a
+           role whose default is a trunk host (leaf, tor) it stays in scope and is reset to that default (issue #723).
 
         ## Raises
 
@@ -184,7 +184,7 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
                 return True
             if (iface.get("switchIp"), iface.get("interfaceName")) not in named:
                 return False
-            return not (state == "deleted" and self._is_ios_xe(iface))
+            return not (state == "deleted" and self._interface_reset_mode(iface) == "routed")
 
         filtered = [iface for iface in result if in_scope(iface)]
         return self._append_named_member_projections(filtered)

@@ -267,8 +267,9 @@ class EthernetTrunkHostInterfaceOrchestrator(EthernetBaseOrchestrator):
         An interface the task names explicitly is retained even when it matches the default signature, for every state except
         `deleted` (PR #558 review). A deliberately defaults-only desired config must read back as existing so the state machine
         classifies it as converged; hiding it would classify the same intent as a create on every run, re-post it, and report a
-        change. Under `state: deleted` a named default interface stays hidden: it is already at the reset target, so the deletion is
-        satisfied and nothing is queued for normalize or the XE reset PUT.
+        change. Under `state: deleted` a named default interface stays hidden when the default for its switch role is a trunk host
+        (leaf, tor): it is already at the reset target, so the deletion is satisfied and nothing is queued. On a role whose default is
+        a routed host (spine and border roles) it stays in scope and is reset to that default (issue #723).
 
         ## Raises
 
@@ -281,6 +282,14 @@ class EthernetTrunkHostInterfaceOrchestrator(EthernetBaseOrchestrator):
             return result
         if self.rest_send.params.get("state") == "gathered":
             return [iface for iface in result if not self._is_unconfigured_default(iface)]
-        named = self._named_interfaces() if self.rest_send.params.get("state") != "deleted" else set()
-        filtered = [iface for iface in result if (iface.get("switchIp"), iface.get("interfaceName")) in named or not self._is_unconfigured_default(iface)]
-        return self._append_named_member_projections(filtered)
+        named = self._named_interfaces()
+        deleted = self.rest_send.params.get("state") == "deleted"
+
+        def in_scope(iface: dict) -> bool:
+            if not self._is_unconfigured_default(iface):
+                return True
+            if (iface.get("switchIp"), iface.get("interfaceName")) not in named:
+                return False
+            return not (deleted and self._interface_reset_mode(iface) == "trunk")
+
+        return self._append_named_member_projections([iface for iface in result if in_scope(iface)])
