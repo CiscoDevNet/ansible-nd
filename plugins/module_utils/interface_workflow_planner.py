@@ -28,6 +28,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_membership impo
     ParentMembershipClaim,
     is_dot1q_default_mtu_removal,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import reset_mode_for_role
 from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot import InterfaceStateSnapshot
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import normalize_ethernet_interface_name
@@ -941,6 +942,36 @@ class InterfaceWorkflowPlanner:
         if policy_type == "iosXeTrunkHost":
             return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current)
         if policy_type == "iosXeRoutedHost":
+            return EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(current)
+        return False
+
+    def _is_ethernet_role_default(
+        self,
+        adapter: InterfaceFamilyAdapter,
+        current_records: tuple[tuple[str, dict[str, Any]], ...],
+    ) -> bool:
+        """
+        # Summary
+
+        Return whether one physical port already is the default for its switch role, so that a delete has nothing to reset: a
+        defaults-only trunk host on a role whose default is a trunk host (leaf, tor), or a defaults-only routed host on a role whose
+        default is a routed host (spine and border roles), on NX-OS and IOS-XE alike (issue #723). A defaults-only port of the other
+        mode is not at its role default; its delete resets it.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        if adapter.delete_strategy != InterfaceDeleteStrategy.NORMALIZE or len(current_records) != 1:
+            return False
+        switch_id, current = current_records[0]
+        mode = reset_mode_for_role(self.fabric_context.get_switch_role(switch_id))
+        policy_type = InterfaceStateSnapshot.policy_type(current)
+        if mode == "trunk" and policy_type in ("trunkHost", "iosXeTrunkHost"):
+            return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current)
+        if mode == "routed" and policy_type in ("routedHost", "iosXeRoutedHost"):
             return EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(current)
         return False
 
@@ -1937,7 +1968,7 @@ class InterfaceWorkflowPlanner:
                     and len(current_records) == 1
                     and resource.orchestrator.requires_reset_auto_negotiation(desired, current_records[0][1])
                 )
-                if self._is_unconfigured_ethernet_default(resource.adapter, current_records) and not repair_reset:
+                if self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset:
                     continue
                 errors.extend(
                     self._dependency_errors(

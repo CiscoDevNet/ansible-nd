@@ -1,0 +1,160 @@
+# -*- coding: utf-8 -*-
+
+# Copyright: (c) 2026, Allen Robel (@allenrobel)
+
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+"""
+Unit tests for the switch-role default in the aggregate interface workflow (issue #723).
+
+A physical ethernet delete is a no-op only when the port already is the default for its switch role; a defaults-only port of the other
+mode is reset to the role default.
+"""
+
+# pylint: disable=protected-access
+# pylint: disable=invalid-name
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+import pytest
+from ansible_collections.cisco.nd.plugins.module_utils.interface_observed_satisfaction import observed_satisfaction
+from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
+from ansible_collections.cisco.nd.tests.unit.module_utils.test_ethernet_role_reset_target import NX_ROUTED_421, NX_ROUTED_431
+from ansible_collections.cisco.nd.tests.unit.module_utils.test_interface_workflow_planner import _planner
+
+# Untouched default trunk ports as ND lists them on a leaf (lab echo 2026-12-01); 4.3.1 omits `ptp`.
+NX_TRUNK_421 = {
+    "adminState": True,
+    "allowedVlans": "none",
+    "bpduGuard": "default",
+    "mtu": "jumbo",
+    "netflow": False,
+    "policyType": "trunkHost",
+    "portTypeEdgeTrunk": True,
+    "ptp": False,
+    "speed": "auto",
+}
+NX_TRUNK_431 = {key: value for key, value in NX_TRUNK_421.items() if key != "ptp"}
+
+SWITCH_IP = "192.0.2.1"
+SWITCH_ID = "SERIAL1"
+NAME = "Ethernet1/60"
+
+
+def _row(mode: str, policy: dict) -> dict:
+    """Build one interface inventory row."""
+    return {
+        "interfaceName": NAME,
+        "interfaceType": "ethernet",
+        "switchId": SWITCH_ID,
+        "configData": {"mode": mode, "networkOS": {"networkOSType": "nx-os", "policy": deepcopy(policy)}},
+    }
+
+
+def _plan(resource_type: str, role, row: dict):
+    """Plan `state: deleted` for the one port on a switch with `role`."""
+    planner, recorder = _planner(switches={SWITCH_IP: SWITCH_ID}, responses=[{"interfaces": [deepcopy(row)]}])
+    record = {"switchId": SWITCH_ID, "fabricManagementIp": SWITCH_IP}
+    if role is not None:
+        record["switchRole"] = role
+    planner.fabric_context._switch_records_by_id = {SWITCH_ID: record}
+    item = {"switch_ip": SWITCH_IP, "interface_name": NAME} if resource_type == "ethernet_routed" else {"switch_ip": SWITCH_IP, "interface_names": [NAME]}
+    resources = [{"type": resource_type, "state": "deleted", "config": [item]}]
+    return planner, planner.plan(resources), recorder, resources
+
+
+@pytest.mark.parametrize(
+    ("resource_type", "role", "mode", "policy", "mutations"),
+    [
+        ("ethernet_routed", "borderGateway", "routed", NX_ROUTED_421, 0),
+        ("ethernet_routed", "borderGateway", "routed", NX_ROUTED_431, 0),
+        ("ethernet_routed", "spine", "routed", NX_ROUTED_431, 0),
+        ("ethernet_routed", "leaf", "routed", NX_ROUTED_421, 1),
+        ("ethernet_routed", None, "routed", NX_ROUTED_421, 1),
+        ("ethernet_trunk_host", "leaf", "trunk", NX_TRUNK_421, 0),
+        ("ethernet_trunk_host", None, "trunk", NX_TRUNK_431, 0),
+        ("ethernet_trunk_host", "borderGateway", "trunk", NX_TRUNK_421, 1),
+        ("ethernet_trunk_host", "spine", "trunk", NX_TRUNK_431, 1),
+    ],
+)
+def test_interface_workflow_role_default_00100(resource_type, role, mode, policy, mutations) -> None:
+    """
+    # Summary
+
+    Verify the workflow planner treats a named physical delete as a no-op only when the port already is the default for its switch
+    role, and plans a reset when the port sits at the defaults of the other mode.
+
+    ## Test
+
+    - One defaults-only port is deleted through the workflow on a switch with each role
+    - Routed default on a spine or border role, trunk default on a leaf or role-less switch: no mutation
+    - Routed default on a leaf or role-less switch, trunk default on a spine or border role: one mutation
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    """
+    _planner_instance, plan, _recorder, _resources = _plan(resource_type, role, _row(mode, policy))
+    assert plan.mutation_count == mutations
+    assert plan.changed is bool(mutations)
+
+
+def test_interface_workflow_role_default_00110() -> None:
+    """
+    # Summary
+
+    Verify a workflow delete of a defaults-only trunk port on a border gateway is queued for the routed reset PUT, not normalize.
+
+    ## Test
+
+    - The planned delete is executed on the resource's orchestrator
+    - The pair is in the per-interface reset queue and the normalize queue is empty
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    - EthernetBaseOrchestrator.delete
+    """
+    row = _row("trunk", NX_TRUNK_421)
+    _planner_instance, plan, _recorder, _resources = _plan("ethernet_trunk_host", "borderGateway", row)
+    resource = plan.resources[0]
+    resource.orchestrator.delete(next(iter(resource.operations.deletes)), existing_data=row)
+    assert resource.orchestrator.pending_resets == ((NAME, SWITCH_ID),)
+    assert resource.orchestrator.pending_normalizes == ()
+
+
+@pytest.mark.parametrize(
+    ("resource_type", "role", "mode", "policy", "declined_for_role"),
+    [
+        ("ethernet_trunk_host", "leaf", "trunk", NX_TRUNK_421, False),
+        ("ethernet_routed", "borderGateway", "routed", NX_ROUTED_421, True),
+    ],
+    ids=["trunk-default-on-leaf", "routed-default-on-border-gateway"],
+)
+def test_interface_workflow_role_default_00120(resource_type, role, mode, policy, declined_for_role) -> None:
+    """
+    # Summary
+
+    Verify the observed-satisfaction proof declines (falls back to the normal path) for a physical delete on a routed-default role
+    instead of judging it against the trunk reset target, and does not decline a trunk-default role for that reason.
+
+    ## Test
+
+    - The no-op delete plan is passed to `observed_satisfaction` in read-only preplan mode
+    - Border gateway: the proof is incomplete with the routed-role reason. Leaf: the routed-role reason is never given
+
+    ## Classes and Methods
+
+    - observed_satisfaction
+    """
+    planner, plan, _recorder, resources = _plan(resource_type, role, _row(mode, policy))
+    assert plan.mutation_count == 0
+    params = {"fabric_name": "fabric_1", "resources": resources, "config_actions": {"deploy": False}, "verify": {"enabled": False}}
+    proof = observed_satisfaction(params=params, plan=plan, snapshot=planner.snapshot, rest_send_factory=RestSend, check_mode=True)
+    if declined_for_role:
+        assert proof["complete"] is False
+        assert proof["reason"] == "Physical deletion on a routed role default is not qualified"
+    else:
+        assert "routed role default" not in (proof.get("reason") or "")
