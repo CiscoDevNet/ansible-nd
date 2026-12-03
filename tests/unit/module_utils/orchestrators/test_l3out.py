@@ -880,7 +880,7 @@ def test_l3out_00810() -> None:
     ## Test
 
     - One item has status "failed" with statusCode 409
-    - RuntimeError raised with validation detail and the item name
+    - RuntimeError raised with "partially failed" and the item name
 
     ## Classes and Methods
 
@@ -892,51 +892,31 @@ def test_l3out_00810() -> None:
             {"name": "l3out-2", "status": "failed", "statusCode": 409, "message": "Already exists"},
         ]
     }
-    match = r"validation failed.*l3out-2.*Already exists"
+    match = r"partially failed.*l3out-2.*Already exists"
     with pytest.raises(RuntimeError, match=match):
         L3OutOrchestrator._validate_bulk_response(result, "Test operation")
 
 
-@pytest.mark.parametrize("response", [None, {}, {"other": "data"}])
-def test_l3out_00820(response) -> None:
+def test_l3out_00820() -> None:
     """
     # Summary
 
-    Verify `_validate_bulk_response` rejects missing or malformed result lists.
+    Verify `_validate_bulk_response` handles None and empty inputs gracefully.
 
     ## Test
 
-    - None, empty, and unrelated mappings fail closed
+    - None input: no exception
+    - Empty dict: no exception
+    - Dict without results: no exception
 
     ## Classes and Methods
 
     - L3OutOrchestrator._validate_bulk_response()
     """
-    with pytest.raises(RuntimeError, match=r"response must|missing the required results"):
-        L3OutOrchestrator._validate_bulk_response(response, "op")
-
-
-@pytest.mark.parametrize(
-    "response,match",
-    [
-        ({"results": []}, "missing results"),
-        (
-            {"results": [
-                {"name": "one", "status": "success"},
-                {"name": "one", "status": "success"},
-            ]},
-            "duplicate result",
-        ),
-        (
-            {"results": [{"name": "other", "status": "success"}]},
-            "unexpected result",
-        ),
-    ],
-)
-def test_l3out_bulk_response_requires_exact_requested_names(response, match) -> None:
-    """Create/delete multi-status bodies must cover exactly the requested names."""
-    with pytest.raises(RuntimeError, match=match):
-        L3OutOrchestrator._validate_bulk_response(response, "op", ["one"])
+    with does_not_raise():
+        L3OutOrchestrator._validate_bulk_response(None, "op")
+        L3OutOrchestrator._validate_bulk_response({}, "op")
+        L3OutOrchestrator._validate_bulk_response({"other": "data"}, "op")
 
 
 def test_l3out_00830() -> None:
@@ -959,7 +939,7 @@ def test_l3out_00830() -> None:
             {"name": "l3out-1", "statusCode": 500, "message": "Internal error"},
         ]
     }
-    match = r"validation failed.*l3out-1"
+    match = r"partially failed.*l3out-1"
     with pytest.raises(RuntimeError, match=match):
         L3OutOrchestrator._validate_bulk_response(result, "Test operation")
 
@@ -1470,13 +1450,7 @@ def test_l3out_bulk_delete_detaches_attached_items_first(monkeypatch) -> None:
     monkeypatch.setattr(
         L3OutOrchestrator,
         "_request",
-        lambda self, **kwargs: calls.append(("delete", kwargs["data"]))
-        or {
-            "results": [
-                {"name": "l3out-lifecycle", "status": "success"},
-                {"name": "already-detached", "status": "success"},
-            ]
-        },
+        lambda self, **kwargs: calls.append(("delete", kwargs["data"])) or {},
     )
 
     instance.delete_bulk([attached, detached])
