@@ -15,7 +15,7 @@ Verifies the switch-role to ethernet reset-mode mapping and the reset policy typ
 from __future__ import annotations
 
 import pytest
-from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import reset_mode_for_role, reset_policy_type
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import known_reset_mode_for_role, reset_mode_for_role, reset_policy_type
 
 ROUTED_ROLES = [
     "spine",
@@ -70,6 +70,49 @@ def test_interface_role_defaults_00110(role) -> None:
     - reset_mode_for_role
     """
     assert reset_mode_for_role(role) == "trunk"
+
+
+@pytest.mark.parametrize("role", ["tier2Leaf", "meta", "neighbor", "somethingNew", "", "   ", None, 7])
+def test_interface_role_defaults_00115(role) -> None:
+    """
+    # Summary
+
+    Verify a missing, blank, non-string or unrecognized role has no known default, while `reset_mode_for_role` still falls back to
+    trunk for it. The `overridden` sweep of unnamed ports acts only on a known default (PR #729 review).
+
+    ## Test
+
+    - `known_reset_mode_for_role` is called with a role that has no observed or decided default
+    - `None` is returned, and `reset_mode_for_role` returns `"trunk"`
+
+    ## Classes and Methods
+
+    - known_reset_mode_for_role
+    - reset_mode_for_role
+    """
+    assert known_reset_mode_for_role(role) is None
+    assert reset_mode_for_role(role) == "trunk"
+
+
+@pytest.mark.parametrize("role", ROUTED_ROLES + ["leaf", "tor", "access", "aggregation", " Leaf ", "AGGREGATION"])
+def test_interface_role_defaults_00116(role) -> None:
+    """
+    # Summary
+
+    Verify every role with an observed or decided default is known, and that the known default is the reset mode.
+
+    ## Test
+
+    - `known_reset_mode_for_role` is called with each routed-default and trunk-default role, case- and whitespace-tolerant
+    - It returns the same mode as `reset_mode_for_role`
+
+    ## Classes and Methods
+
+    - known_reset_mode_for_role
+    - reset_mode_for_role
+    """
+    assert known_reset_mode_for_role(role) is not None
+    assert known_reset_mode_for_role(role) == reset_mode_for_role(role)
 
 
 @pytest.mark.parametrize(

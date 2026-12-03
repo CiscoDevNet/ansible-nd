@@ -28,10 +28,13 @@ ResetPlatform = Literal["nx-os", "ios-xe"]
 # Observed on ND 4.2.1.10 and ND 4.3.1.175 (2026-12-01 and 2026-12-02): leaf and tor free ports are trunk hosts; spine, super spine and
 # every border role are routed hosts, on NX-OS, and on IOS-XE for the roles a campus fabric offers (Catalyst 9000v leaf, spine, border).
 # The router roles are decisions, not observations: only external-connectivity and classic LAN fabrics offer them, and those give free
-# ports no policy at all.
+# ports no policy at all. Access and aggregation are the Enhanced Classic LAN roles, whose free ports are trunk hosts (observed on
+# both builds, 2026-12-02).
 _ROLE_RESET_MODES: dict[str, ResetMode] = {
     "leaf": "trunk",
     "tor": "trunk",
+    "access": "trunk",
+    "aggregation": "trunk",
     "spine": "routed",
     "superspine": "routed",
     "bordergateway": "routed",
@@ -47,25 +50,43 @@ _RESET_POLICY_TYPES: dict[tuple[ResetMode, ResetPlatform], str] = {
 }
 
 
-def reset_mode_for_role(role: object) -> ResetMode:
+def known_reset_mode_for_role(role: object) -> ResetMode | None:
     """
     # Summary
 
-    Return the mode a physical ethernet interface is reset to on a switch with the given `switchRole`: `"routed"` for spine, super spine,
-    router and every border role, `"trunk"` for leaf and tor. A role with no known default falls back to `"routed"` when its name starts
-    with `border` and to `"trunk"` otherwise; a missing or non-string role is `"trunk"`. Matching ignores case and surrounding whitespace.
+    Return the default mode of a physical ethernet interface on a switch with the given `switchRole`, or `None` when the role has no
+    known default: `"routed"` for spine, super spine, router and every role whose name starts with `border`, `"trunk"` for leaf, tor,
+    access and aggregation. A missing, non-string, blank or unrecognized role is `None`. Matching ignores case and surrounding whitespace.
+
+    Callers that act on interfaces the task did not name must use this function and do nothing for `None`: the `switchRole` property of
+    the switch-list response is optional, and guessing a default for such a switch would reset its free ports to the wrong mode.
 
     ## Raises
 
     None
     """
     if not isinstance(role, str):
-        return "trunk"
+        return None
     normalized = role.strip().lower()
     known = _ROLE_RESET_MODES.get(normalized)
     if known is not None:
         return known
-    return "routed" if normalized.startswith("border") else "trunk"
+    return "routed" if normalized.startswith("border") else None
+
+
+def reset_mode_for_role(role: object) -> ResetMode:
+    """
+    # Summary
+
+    Return the mode a physical ethernet interface is reset to on a switch with the given `switchRole`: the role's known default
+    (`known_reset_mode_for_role`), or `"trunk"` when the role is missing, blank or unrecognized. The fallback serves an interface the
+    task names, which must be reset to something; it is not a statement about what the switch's free ports look like.
+
+    ## Raises
+
+    None
+    """
+    return known_reset_mode_for_role(role) or "trunk"
 
 
 def reset_policy_type(mode: ResetMode, platform: ResetPlatform) -> str:

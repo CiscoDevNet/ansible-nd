@@ -255,9 +255,11 @@ options:
       modified to exactly match the configuration. For NX-OS, every C(routedHost) interface in the fabric that is not
       present in the configuration is reset to the default for its switch role (fabric-wide remove-omitted semantics); use with
       extra caution. This includes an unconfigured NX-OS routed host interface on a switch whose role default is a trunk host
-      (leaf, ToR and any role not listed under O(state=deleted)), which is returned to that trunk default. An unconfigured
+      (leaf, ToR, access and aggregation), which is returned to that trunk default. An unconfigured
       routed host interface on a spine or border switch is already at its role default and is left unchanged, as is an interface
-      that is the parent of a subinterface. IOS-XE interfaces are merge-only under this state, so named C(iosXeRoutedHost) interfaces converge
+      that is the parent of a subinterface. On a switch whose role is unknown to the module or not reported by Nexus Dashboard,
+      an unconfigured routed host interface that the configuration does not name is also left unchanged.
+      IOS-XE interfaces are merge-only under this state, so named C(iosXeRoutedHost) interfaces converge
       but omitted IOS-XE interfaces are left untouched and must be reset explicitly with O(state=deleted). Routed
       port-channel members remain outside remove-omitted scope and are rejected when explicitly named.
     - Use O(state=deleted) to reset the specified interfaces to their default configuration. Physical
