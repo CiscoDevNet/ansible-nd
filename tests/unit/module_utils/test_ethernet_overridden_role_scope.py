@@ -53,8 +53,17 @@ SWEEP_CASES = [
     (EthernetRoutedInterfaceOrchestrator, "borderSpine", "routed", NX_ROUTED_421, NAME, False),
     (EthernetRoutedInterfaceOrchestrator, "leaf", "routed", NX_ROUTED_421, NAME, True),
     (EthernetRoutedInterfaceOrchestrator, "tor", "routed", NX_ROUTED_431, NAME, True),
-    (EthernetRoutedInterfaceOrchestrator, None, "routed", NX_ROUTED_421, NAME, True),
-    (EthernetRoutedInterfaceOrchestrator, "tier2Leaf", "routed", NX_ROUTED_431, NAME, True),
+    (EthernetRoutedInterfaceOrchestrator, "access", "routed", NX_ROUTED_421, NAME, True),
+    (EthernetRoutedInterfaceOrchestrator, "aggregation", "routed", NX_ROUTED_431, NAME, True),
+    # A switch with no known default is never swept: a missing, blank or unrecognized role is not evidence of a trunk default
+    # (PR #729 review). Without this an empty override sent every free routed port of a role-less spine to a trunk host.
+    (EthernetRoutedInterfaceOrchestrator, None, "routed", NX_ROUTED_421, NAME, False),
+    (EthernetRoutedInterfaceOrchestrator, "", "routed", NX_ROUTED_421, NAME, False),
+    (EthernetRoutedInterfaceOrchestrator, "  ", "routed", NX_ROUTED_431, NAME, False),
+    (EthernetRoutedInterfaceOrchestrator, "tier2Leaf", "routed", NX_ROUTED_431, NAME, False),
+    (EthernetRoutedInterfaceOrchestrator, "somethingNew", "routed", NX_ROUTED_421, NAME, False),
+    (EthernetTrunkHostInterfaceOrchestrator, "", "trunk", NX_TRUNK_421, NAME, False),
+    (EthernetTrunkHostInterfaceOrchestrator, "somethingNew", "trunk", NX_TRUNK_431, NAME, False),
     # IOS-XE is merge-only under overridden: an unnamed port is never in scope.
     (EthernetTrunkHostInterfaceOrchestrator, "spine", "trunk", XE_TRUNK, "GigabitEthernet1/0/22", False),
     (EthernetRoutedInterfaceOrchestrator, "leaf", "routed", XE_ROUTED_AFTER_RESET, "GigabitEthernet1/0/22", False),
@@ -86,8 +95,9 @@ def test_ethernet_overridden_role_scope_00100(monkeypatch, orchestrator_class, r
     ## Test
 
     - One defaults-only port is in the switch inventory and the task names nothing
-    - Trunk module: hidden on leaf, tor, a role-less switch and an unknown role; in scope on spine and border roles
-    - Routed module: hidden on spine and border roles; in scope on leaf, tor, a role-less switch and an unknown role
+    - Trunk module: hidden on leaf and tor; in scope on spine and border roles
+    - Routed module: hidden on spine and border roles; in scope on leaf, tor, access and aggregation
+    - Either module: hidden on a switch whose role is missing, blank or unrecognized, because its default is not known
     - An unnamed IOS-XE port is never in scope
     - No request is sent beyond the seeded inventory
 
@@ -357,3 +367,47 @@ def test_ethernet_overridden_role_scope_00170(monkeypatch, orchestrator_class, r
     snapshot._original_interfaces_by_switch[SWITCH_ID]["ethernet1/60.10"] = dict(child)
 
     assert _names(orchestrator) == ["Ethernet1/61"]
+
+
+def test_ethernet_overridden_role_scope_00180(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the subinterface-parent check indexes a switch inventory once per inventory revision rather than scanning it for every
+    candidate, and that a new revision rebuilds the index (PR #729 review).
+
+    ## Test
+
+    - `Ethernet1/60` parents `Ethernet1/60.10`; `Ethernet1/61` and `Ethernet1/6` parent nothing (`Ethernet1/6` is a prefix of both)
+    - Each port is checked: only `Ethernet1/60` is a parent, and the index object is built once and reused
+    - `Ethernet1/61.20` appears under a new inventory revision: the index is rebuilt and `Ethernet1/61` is a parent too
+    - No request is sent
+
+    ## Classes and Methods
+
+    - EthernetBaseOrchestrator._parents_subinterface
+    """
+    _quiet_context(monkeypatch)
+    orchestrator = _orchestrator(EthernetRoutedInterfaceOrchestrator, "leaf", state="overridden")
+    records = {name: _existing(orchestrator, "routed", NX_ROUTED_421, name) for name in ("Ethernet1/6", "Ethernet1/60", "Ethernet1/61")}
+    snapshot = orchestrator.state_snapshot
+
+    def _add_child(name: str) -> None:
+        child = {"interfaceName": name, "interfaceType": "subInterface", "switchId": SWITCH_ID}
+        snapshot._interfaces_by_switch[SWITCH_ID][name.lower()] = child
+        snapshot._original_interfaces_by_switch[SWITCH_ID][name.lower()] = dict(child)
+
+    _add_child("Ethernet1/60.10")
+
+    assert [orchestrator._parents_subinterface(records[name]) for name in records] == [False, True, False]
+    index = orchestrator._subinterface_parents[SWITCH_ID]
+    assert index[1] == frozenset({"ethernet1/60"})
+    assert orchestrator._parents_subinterface(records["Ethernet1/60"]) is True
+    assert orchestrator._subinterface_parents[SWITCH_ID] is index
+
+    _add_child("Ethernet1/61.20")
+    snapshot._revisions_by_switch[SWITCH_ID] += 1
+
+    assert [orchestrator._parents_subinterface(records[name]) for name in records] == [False, True, True]
+    assert orchestrator._subinterface_parents[SWITCH_ID][1] == frozenset({"ethernet1/60", "ethernet1/61"})
+    assert orchestrator.rest_send.response_count == 0
