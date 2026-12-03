@@ -1071,8 +1071,8 @@ def test_physical_delete_reports_reset_default_or_idempotent_default(resource_ty
         assert {"path": "policy_type", "before": InterfaceStateSnapshot.policy_type(raw), "after": "trunkHost"} in projected["operations"][0]["changes"]
 
 
-def test_ios_xe_physical_delete_projects_defaults_only_routed_policy() -> None:
-    """Verification-disabled output reflects the IOS-XE PUT reset rather than the NX-OS trunk default."""
+def test_ios_xe_physical_delete_projects_the_ios_xe_role_default_policy() -> None:
+    """Verification-disabled output reflects the IOS-XE PUT reset for the switch role (trunk when the role is unknown), not the NX-OS default."""
     proposed = [_ethernet_config("192.0.2.1", "GigabitEthernet3")]
     resource_plan = _projection_resource("ethernet_access", "deleted", proposed, action="delete")
     raw = {
@@ -1097,10 +1097,11 @@ def test_ios_xe_physical_delete_projects_defaults_only_routed_policy() -> None:
     projected = coordinator._format_result(_projection_plan(resource_plan))["resources"][0]
 
     assert projected["before"][0]["policy_type"] == "iosXeRoutedHost"
-    assert projected["after"][0]["policy_type"] == "iosXeRoutedHost"
+    assert projected["after"][0]["policy_type"] == "iosXeTrunkHost"
+    assert projected["after"][0]["config_data"]["mode"] == "trunk"
     assert projected["after"][0]["config_data"]["network_os"] == {
         "network_os_type": "ios-xe",
-        "policy": {"admin_state": True},
+        "policy": {"admin_state": True, "allowed_vlans": "none", "mtu": 1500},
     }
     assert projected["operations"][0]["action"] == "reset"
     changes = projected["operations"][0]["changes"]

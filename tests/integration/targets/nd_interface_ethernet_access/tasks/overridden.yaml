@@ -7,6 +7,50 @@
 # --- SETUP ---
 # At this point Ethernet1/41, Ethernet1/42-43, Ethernet1/44, Ethernet1/45-47
 # exist from prior tests. Override will reduce the set to only what is specified.
+#
+# state: overridden is fabric-wide: every accessHost interface absent from
+# config is reset. Access host interfaces outside this target's seven-port
+# fixture (for example a real host port on a ToR that carries a network
+# attachment) are therefore replayed unchanged in every overridden config
+# below. This preserves shared-lab bystanders while still proving that an
+# omitted fixture interface is reset (the routed target uses the same pattern).
+
+- name: "OVERRIDDEN: Discover the current managed access-interface scope without mutation"
+  cisco.nd.nd_interface_ethernet_access:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ overridden_eth41 }}"
+      - "{{ overridden_eth42 }}"
+    state: overridden
+  check_mode: true
+  register: overridden_scope
+
+- name: "OVERRIDDEN: Initialize the preserved access-interface bystander list"
+  ansible.builtin.set_fact:
+    overridden_bystanders: []
+
+- name: "OVERRIDDEN: Preserve access-interface intent outside this target's fixture"
+  ansible.builtin.set_fact:
+    overridden_bystanders: >-
+      {{
+        overridden_bystanders
+        + [
+            {
+              'switch_ip': item.switch_ip,
+              'interface_names': [item.interface_name],
+              'config_data': {
+                'network_os': item.config_data.network_os
+              }
+            }
+          ]
+      }}
+  loop: "{{ overridden_scope.before }}"
+  loop_control:
+    label: "{{ item.switch_ip }} {{ item.interface_name }}"
+  when: >-
+    item.switch_ip != test_switch_ip
+    or item.interface_name not in overridden_fixture_interface_names
 
 # --- OVERRIDDEN: REDUCE TO A FEW INTERFACES ---
 
@@ -14,25 +58,7 @@
   cisco.nd.nd_interface_ethernet_access: &override_eth41_42
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
-    config:
-      - switch_ip: "{{ test_switch_ip }}"
-        interface_names:
-          - Ethernet1/41
-        config_data:
-          network_os:
-            policy:
-              admin_state: true
-              access_vlan: 900
-              description: "Overridden Ethernet1/41"
-      - switch_ip: "{{ test_switch_ip }}"
-        interface_names:
-          - Ethernet1/42
-        config_data:
-          network_os:
-            policy:
-              admin_state: true
-              access_vlan: 901
-              description: "Overridden Ethernet1/42"
+    config: "{{ overridden_bystanders + [overridden_eth41, overridden_eth42] }}"
     state: overridden
   check_mode: true
   register: cm_overridden_reduce
@@ -55,6 +81,20 @@
       - nm_overridden_reduce.after | selectattr('interface_name', 'equalto', 'Ethernet1/45') | list | length == 0
       - nm_overridden_reduce.after | selectattr('interface_name', 'equalto', 'Ethernet1/46') | list | length == 0
       - nm_overridden_reduce.after | selectattr('interface_name', 'equalto', 'Ethernet1/47') | list | length == 0
+
+- name: "OVERRIDDEN: Verify interfaces outside the fixture were left alone"
+  ansible.builtin.assert:
+    that:
+      - nm_overridden_reduce.after | length == overridden_bystanders | length + 2
+      - >-
+        nm_overridden_reduce.after
+        | selectattr('switch_ip', 'equalto', item.switch_ip)
+        | selectattr('interface_name', 'equalto', item.interface_names[0])
+        | map(attribute='config_data.network_os')
+        | list == [item.config_data.network_os]
+  loop: "{{ overridden_bystanders }}"
+  loop_control:
+    label: "{{ item.switch_ip }} {{ item.interface_names[0] }}"
 
 - name: "OVERRIDDEN: Verify overridden values"
   vars:
@@ -107,9 +147,7 @@
   cisco.nd.nd_interface_ethernet_access:
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
-    config:
-      - "{{ ethernet_42_43 }}"
-      - "{{ ethernet_44 }}"
+    config: "{{ overridden_bystanders + [ethernet_42_43, ethernet_44] }}"
     state: overridden
   register: nm_overridden_swap
 
@@ -128,8 +166,7 @@
   cisco.nd.nd_interface_ethernet_access:
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
-    config:
-      - "{{ ethernet_45_46_47 }}"
+    config: "{{ overridden_bystanders + [ethernet_45_46_47] }}"
     state: overridden
   register: nm_overridden_fanout
 

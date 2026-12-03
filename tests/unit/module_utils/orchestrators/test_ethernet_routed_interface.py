@@ -451,7 +451,7 @@ def test_ethernet_routed_orchestrator_00315() -> None:
 
     - EthernetRoutedInterfaceOrchestrator._xe_reset_payload()
     """
-    payload = EthernetRoutedInterfaceOrchestrator._xe_reset_payload("GigabitEthernet2", "FDO22222BBB")
+    payload = EthernetRoutedInterfaceOrchestrator._xe_reset_payload("GigabitEthernet2", "FDO22222BBB", "routed")
     assert payload["interfaceName"] == "GigabitEthernet2"
     assert payload["interfaceType"] == "ethernet"
     assert payload["switchId"] == "FDO22222BBB"
@@ -613,7 +613,7 @@ def test_ethernet_routed_orchestrator_00410() -> None:
     "policy_type,policy_cls,injected",
     [
         ("routedHost", NexusEthernetRoutedPolicyModel, {"ptp": False}),
-        ("iosXeRoutedHost", XeEthernetRoutedPolicyModel, {}),
+        ("iosXeRoutedHost", XeEthernetRoutedPolicyModel, {"ptp": False}),
     ],
     ids=["routedHost", "iosXeRoutedHost"],
 )
@@ -622,7 +622,7 @@ def test_ethernet_routed_orchestrator_00210(policy_type, policy_cls, injected) -
     # Summary
 
     The orchestrator's unconfigured-default signature for each managed policy type is the policy model's
-    `reverse_diff_defaults` table plus the ND-injected read keys the model never declares (`ptp` on `routedHost`),
+    `reverse_diff_defaults` table plus the ND-injected read keys the model never declares (`ptp`),
     so the query-scope filter and the replaced/overridden reverse pass can never drift apart.
 
     ## Test
@@ -1161,22 +1161,22 @@ def test_ethernet_routed_orchestrator_00430() -> None:
     """
     # Summary
 
-    Verify the `state: deleted` scope for named defaults-only interfaces is per-OS: a named defaults-only NX-OS `routedHost` stays
-    in scope (its reset target is the `trunkHost` template, a real mode flip), while a named defaults-only IOS-XE `iosXeRoutedHost`
-    is dropped because the XE reset lands exactly on that signature — keeping it would re-reset it and report a change on every
-    `deleted` run (found by the SITE1/ISN lab run of the XE delete-idempotency scenario).
+    Verify the `state: deleted` scope for named defaults-only interfaces follows the switch role (issue #723): a named defaults-only
+    `routedHost` on a leaf stays in scope (its reset target is the trunk default, a real mode flip), while a named defaults-only
+    `iosXeRoutedHost` on a core router is dropped because the reset lands exactly on that signature; keeping it would re-reset it
+    and report a change on every `deleted` run (found by the SITE1/ISN lab run of the XE delete-idempotency scenario).
 
     ## Test
 
     - state is `deleted`; config names Ethernet1/20 (NX, defaults-only) and GigabitEthernet4 (XE, defaults-only)
-    - Switch 1 (NX) returns configured Ethernet1/7 and defaults-only Ethernet1/20; switch 2 (XE) returns configured
+    - Switch 1 (NX leaf) returns configured Ethernet1/7 and defaults-only Ethernet1/20; switch 2 (XE core router) returns configured
       GigabitEthernet3 and defaults-only GigabitEthernet4
     - Result keeps Ethernet1/7, Ethernet1/20 and GigabitEthernet3; GigabitEthernet4 is dropped
 
     ## Classes and Methods
 
     - EthernetRoutedInterfaceOrchestrator.query_all()
-    - EthernetRoutedInterfaceOrchestrator._is_ios_xe()
+    - EthernetBaseOrchestrator._interface_reset_mode()
     """
 
     def responses():
@@ -1928,6 +1928,8 @@ def _scale_normalize_orchestrator(switch_count: int) -> EthernetRoutedInterfaceO
     complete inventory, mirroring the state after `query_all` on a fabric where every leaf has that port.
     """
     orchestrator = _build_orchestrator(ResponseGenerator(iter(())), params={"state": "deleted"})
+    # No switch inventory is served: an identity-only context reports no switch role, so every reset target is the trunk default.
+    orchestrator.fabric_context._switch_map = {}
     for index in range(switch_count):
         switch_id = f"FDO{index:08d}"
         response = _switch_inventory_response(switch_id)

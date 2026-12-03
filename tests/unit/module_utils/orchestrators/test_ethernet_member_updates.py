@@ -249,6 +249,11 @@ class _FabricContext:
         """The synthetic fabric is local, present, and not frozen."""
 
     @staticmethod
+    def get_switch_role(switch_id: str) -> str | None:  # pylint: disable=unused-argument
+        """The synthetic switch is a leaf, whose ethernet reset target is the trunk default."""
+        return "leaf"
+
+    @staticmethod
     def get_switch_id(switch_ip: str) -> str:
         """Resolve the sole test switch."""
         if switch_ip != SWITCH_IP:

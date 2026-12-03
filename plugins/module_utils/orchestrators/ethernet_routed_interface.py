@@ -17,37 +17,17 @@ both the per-interface PUT and the bulk POST accept `routedHost` on a VXLAN leaf
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import ClassVar
 
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import is_default_routed_host_policy, routed_default_signature
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.enums import (
     EthernetRoutedPolicyTypeEnum,
     XeEthernetRoutedPolicyTypeEnum,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_routed_interface import (
-    EthernetRoutedInterfaceModel,
-    NexusEthernetRoutedPolicyModel,
-    XeEthernetRoutedPolicyModel,
-)
-from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.policy_base import InterfacePolicyStrictBase
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_routed_interface import EthernetRoutedInterfaceModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_base import EthernetBaseOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types import ResponseType
-
-# Policy model per managed policy type. The unconfigured-default signature used by `query_all`'s scope filter is derived
-# from each model's `reverse_diff_defaults` table (the schema-sourced template defaults, in dumped form) so the query
-# filter and the replaced/overridden reverse pass share one source of truth.
-_POLICY_MODELS: dict[str, type[InterfacePolicyStrictBase]] = {
-    "routedHost": NexusEthernetRoutedPolicyModel,
-    "iosXeRoutedHost": XeEthernetRoutedPolicyModel,
-}
-
-# TODO(4.2.1) interface-get-undocumented-ptp-field
-# Read-only keys ND 4.2.1 injects into GET responses that the template does not declare (`ptp` is absent from
-# `intRoutedHostTemplate`). The models drop them on read, so they cannot live in `reverse_diff_defaults`; the query
-# filter still has to recognize them at their injected value as part of an unconfigured default.
-_ND_INJECTED_READ_KEY_DEFAULTS: dict[str, dict] = {
-    "routedHost": {"ptp": False},
-}
 
 
 class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
@@ -100,7 +80,7 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
 
     The IOS-XE delete-side contract (merge-only under `overridden`, per-interface reset PUT under `deleted`) is inherited
     from `EthernetBaseOrchestrator`; this module sets the reset target to a defaults-only `iosXeRoutedHost` in `routed` mode
-    (`XE_RESET_MODE` / `XE_RESET_POLICY_TYPE`, lab-verified on C8000V); the fabric-link endpoint check on that path is
+    (lab-verified on C8000V); the fabric-link endpoint check on that path is
     inherited too.
 
     ## Raises
@@ -121,11 +101,6 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
     # Opting in with ("ethernet", "routed") would veto every switch for an operation the API accepts.
     interface_type: ClassVar[str] = ""
     interface_mode: ClassVar[str] = ""
-
-    # The lab-verified C8000V reset target: a defaults-only `iosXeRoutedHost` in routed mode (probe 2026-07-27, HTTP 204).
-    XE_RESET_MODE: ClassVar[str] = "routed"
-    XE_RESET_POLICY_TYPE: ClassVar[str] = "iosXeRoutedHost"
-    XE_RESET_POLICY_DEFAULTS: ClassVar[dict[str, Any]] = XeEthernetRoutedPolicyModel.payload_defaults
 
     def _managed_policy_types(self) -> set[str]:
         """
@@ -154,10 +129,7 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
 
         None
         """
-        policy_cls = _POLICY_MODELS.get(policy_type)
-        if policy_cls is None:
-            return None
-        return {**policy_cls.reverse_diff_defaults, **_ND_INJECTED_READ_KEY_DEFAULTS.get(policy_type, {})}
+        return routed_default_signature(policy_type)
 
     @staticmethod
     def _is_unconfigured_default(iface: dict) -> bool:
@@ -176,42 +148,7 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
 
         None
         """
-        policy = ((iface.get("configData") or {}).get("networkOS") or {}).get("policy") or {}
-        policy_type = policy.get("policyType")
-        if not isinstance(policy_type, str):
-            return False
-        defaults = EthernetRoutedInterfaceOrchestrator._unconfigured_default_signature(policy_type)
-        if defaults is None:
-            return False
-        for key, value in policy.items():
-            if key == "policyType":
-                continue
-            if policy_type == "routedHost" and key == "ptp":
-                # TODO(4.3.1) interface-get-field-normalization
-                # ND 4.3.1 echoes the injected `ptp` key as the string "false" where 4.2.1 echoes the boolean (lab-verified
-                # 2026-12-01 on every free border-gateway and spine port). Accept exactly those two forms; without the string
-                # form no default port matches on 4.3.1 and `state: overridden` resets every one of them (issue #722).
-                if value is False or (isinstance(value, str) and value == "false"):
-                    continue
-                return False
-            if key not in defaults or value != defaults[key]:
-                return False
-        return True
-
-    @classmethod
-    def _is_absent_delete_reset_target(cls, existing_data: dict) -> bool:
-        """The IOS-XE routed reset lands on a defaults-only routed policy."""
-
-        config_data = existing_data.get("configData") or {}
-        network_os = config_data.get("networkOS") or {}
-        policy = network_os.get("policy") or {}
-        if network_os.get("networkOSType") == "ios-xe" and policy.get("policyType") == cls.XE_RESET_POLICY_TYPE:
-            return (
-                existing_data.get("interfaceType") == "ethernet"
-                and config_data.get("mode") == cls.XE_RESET_MODE
-                and cls._is_unconfigured_default(existing_data)
-            )
-        return super()._is_absent_delete_reset_target(existing_data)
+        return is_default_routed_host_policy(((iface.get("configData") or {}).get("networkOS") or {}).get("policy"))
 
     def query_all(self, model_instance: NDBaseModel | None = None, **kwargs) -> ResponseType:
         """
@@ -225,10 +162,10 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
            converges only user-configured interfaces and idempotency holds across re-runs. A named defaults-only interface
            is retained so an explicit "routed with all defaults" intent converges (second run `changed: false`) and a
            named defaults-only borderGateway port is matched rather than re-created (PR #550 review). The one exception is
-           a named defaults-only IOS-XE interface under `state: deleted`: the XE reset (`_xe_reset_payload`) lands exactly
-           on that signature, so the interface is already at its reset target and stays out of scope — otherwise every
-           `deleted` run would re-reset it and report a change. NX-OS keeps it in scope there because the NX reset target
-           is the `trunkHost` template, a real mode flip away from a defaults-only `routedHost`.
+           a named defaults-only interface under `state: deleted` on a switch role whose default is a routed host (spine and
+           border roles, NX-OS and IOS-XE): the reset lands exactly on that signature, so the interface is already at its
+           reset target and stays out of scope — otherwise every `deleted` run would re-reset it and report a change. On a
+           role whose default is a trunk host (leaf, tor) it stays in scope and is reset to that default (issue #723).
 
         ## Raises
 
@@ -247,7 +184,7 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
                 return True
             if (iface.get("switchIp"), iface.get("interfaceName")) not in named:
                 return False
-            return not (state == "deleted" and self._is_ios_xe(iface))
+            return not (state == "deleted" and self._interface_reset_mode(iface) == "routed")
 
         filtered = [iface for iface in result if in_scope(iface)]
         return self._append_named_member_projections(filtered)

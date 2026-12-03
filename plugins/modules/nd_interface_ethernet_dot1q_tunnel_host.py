@@ -20,7 +20,7 @@ short_description: Manage NX-OS Ethernet dot1q-tunnel host interfaces on Nexus D
 description:
 - Manage the NX-OS C(dot1qTunnelHost) Ethernet policy (C(int_dot1q_tunnel_host) template).
 - Each O(config[]) group applies the same policy to its O(config[].interface_names) on one switch.
-- Physical Ethernet interfaces are reset to the default trunk policy, not removed, by O(state=deleted).
+- Physical Ethernet interfaces are reset to the default for their switch role, not removed, by O(state=deleted).
 author:
 - Mike Wiebe (@mikewiebe)
 options:
@@ -201,7 +201,8 @@ options:
     - V(merged) merges the supplied fields into named host interfaces.
     - V(replaced) replaces the named host policy fields.
     - V(overridden) additionally resets every omitted C(dot1qTunnelHost) interface in the entire fabric; use with care.
-    - V(deleted) resets named physical Ethernet interfaces to the fabric default rather than removing them.
+    - V(deleted) resets named physical Ethernet interfaces rather than removing them. Each returns to the default for its switch role,
+      a default trunk host on leaf and ToR switches and a default routed host on spine and border switches.
     - V(gathered) reads dot1q host intent without changing or deploying configuration, including during deployment freeze.
     type: str
     default: merged
@@ -253,7 +254,7 @@ EXAMPLES = r"""
               access_vlan: 150
   register: filtered_dot1q_hosts
 
-- name: Reset this dot1q-tunnel host to its fabric-default Ethernet policy
+- name: Reset this dot1q-tunnel host to the default Ethernet policy for its switch role
   cisco.nd.nd_interface_ethernet_dot1q_tunnel_host:
     fabric_name: my_fabric
     config:

@@ -28,4 +28,4 @@
       - dot1q_verified.current.interfaceName == dot1q_expected_item.name
       - dot1q_verified.current.interfaceType == 'ethernet'
       - dot1q_verified.current.configData.networkOS.networkOSType == 'nx-os'
-      - dot1q_verified.current.configData.mode == ('dot1qTunnel' if dot1q_expected_item.policy_type == 'dot1qTunnelHost' else 'trunk')
+      - dot1q_verified.current.configData.mode == ('dot1qTunnel' if dot1q_expected_item.policy_type == 'dot1qTunnelHost' else test_role_default_mode)

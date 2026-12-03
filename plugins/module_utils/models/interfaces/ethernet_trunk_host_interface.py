@@ -323,7 +323,7 @@ class XeEthernetTrunkHostPolicyModel(InterfacePolicyStrictBase):
     # `allowedVlans` ("Validation failed for following fields: [allowedVlans, mtu]", lab-verified 2026-09-14 on the CAMPUS1
     # Catalyst 9000v) where 4.2.1 defaulted both (neither spec marks them required). Always emit the template defaults on
     # the wire; 4.2.1 stores the same values either way, so idempotency is unchanged on both releases. Payload-only: see
-    # `NDBaseModel.payload_defaults`. `EthernetBaseOrchestrator.XE_RESET_POLICY_DEFAULTS` reuses this table for the reset body.
+    # `NDBaseModel.payload_defaults`. `EthernetBaseOrchestrator.XE_RESET_POLICY_DEFAULTS_BY_MODE` reuses this table for the reset body.
     payload_defaults: ClassVar[dict[str, Any]] = {"allowedVlans": "none", "mtu": 1500}
 
     policy_type: Literal["iosXeTrunkHost"] = Field(
