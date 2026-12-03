@@ -4581,7 +4581,13 @@ def _external_ethernet_planner(*, current=None, extra_rows=(), switch=None, summ
 
 
 def _external_ethernet_resources(family="ethernet_access", state="replaced"):
-    mode, policy = ("access", "accessHost") if family == "ethernet_access" else ("trunk", "trunkHost")
+    mode, policy = {
+        "ethernet_access": ("access", "accessHost"),
+        "ethernet_trunk_host": ("trunk", "trunkHost"),
+        "ethernet_routed": ("routed", "routedHost"),
+        "ethernet_dot1q_tunnel_host": ("dot1qTunnel", "dot1qTunnelHost"),
+    }[family]
+    selector = {"interface_name": "Ethernet1/40"} if mode == "routed" else {"interface_names": ["Ethernet1/40"]}
     return [
         {
             "type": family,
@@ -4589,7 +4595,7 @@ def _external_ethernet_resources(family="ethernet_access", state="replaced"):
             "config": [
                 {
                     "switch_ip": "192.0.2.1",
-                    "interface_names": ["Ethernet1/40"],
+                    **selector,
                     "config_data": {
                         "mode": mode,
                         "network_os": {
@@ -4603,16 +4609,16 @@ def _external_ethernet_resources(family="ethernet_access", state="replaced"):
     ]
 
 
-@pytest.mark.parametrize("family", ("ethernet_access", "ethernet_trunk_host"))
+@pytest.mark.parametrize("family", ("ethernet_access", "ethernet_trunk_host", "ethernet_routed", "ethernet_dot1q_tunnel_host"))
 @pytest.mark.parametrize("state", ("merged", "replaced"))
 def test_external_policyless_nxos_ethernet_retains_guarded_native_create(monkeypatch, family, state):
     planner, recorder = _external_ethernet_planner()
     link_calls = []
 
-    def read_links(_self, **kwargs):
-        assert kwargs["verb"] is HttpVerbEnum.GET
-        assert "/links?" in kwargs["path"]
-        link_calls.append(kwargs["path"])
+    def read_links(_self, path, verb, *_args, **_kwargs):
+        assert verb is HttpVerbEnum.GET
+        assert "/links?" in path
+        link_calls.append(path)
         return {"links": [], "meta": {"counts": {"total": 0, "remaining": 0}}}
 
     monkeypatch.setattr(EthernetBaseOrchestrator, "_request", read_links)
@@ -4643,7 +4649,8 @@ def test_external_policyless_nxos_ethernet_retains_guarded_native_create(monkeyp
         ("incomplete-links", "requires complete fabric link pagination"),
     ],
 )
-def test_external_policyless_ethernet_creation_refuses_unproven_ports(monkeypatch, change, error):
+@pytest.mark.parametrize("family", ("ethernet_access", "ethernet_routed", "ethernet_dot1q_tunnel_host"))
+def test_external_policyless_ethernet_creation_refuses_unproven_ports(monkeypatch, change, error, family):
     current = {
         "interfaceName": "Ethernet1/40",
         "interfaceType": "ethernet",
@@ -4679,8 +4686,9 @@ def test_external_policyless_ethernet_creation_refuses_unproven_ports(monkeypatc
     if change == "platform":
         context._switches[0]["additionalData"]["platformType"] = "ios-xe"
 
-    def read_links(_self, **kwargs):
-        assert kwargs["verb"] is HttpVerbEnum.GET
+    def read_links(_self, path, verb, *_args, **_kwargs):
+        assert verb is HttpVerbEnum.GET
+        assert "/links?" in path
         links = (
             [{"linkId": "UL-40", "srcSwitchId": "SERIAL1", "srcInterfaceName": "Eth1/40", "dstSwitchId": "NEIGHBOR", "dstInterfaceName": "Ethernet1/2"}]
             if change == "uplink"
@@ -4692,5 +4700,5 @@ def test_external_policyless_ethernet_creation_refuses_unproven_ports(monkeypatc
     monkeypatch.setattr(EthernetBaseOrchestrator, "_request", read_links)
 
     with pytest.raises((InterfaceWorkflowValidationError, ValueError), match=error):
-        planner.plan(_external_ethernet_resources())
+        planner.plan(_external_ethernet_resources(family))
     assert all(call["verb"] is HttpVerbEnum.GET for call in recorder.calls)

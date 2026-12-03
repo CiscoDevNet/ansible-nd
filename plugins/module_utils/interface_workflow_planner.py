@@ -1798,7 +1798,13 @@ class InterfaceWorkflowPlanner:
     def _is_external_ethernet_placeholder(self, resource: InterfaceResourcePlan, desired: NDBaseModel, current: Mapping[str, Any], switch_id: str) -> bool:
         """Recognize the exact policyless NX-OS Ethernet shape from External imports."""
         if (
-            resource.resource_type not in {"ethernet_access", "ethernet_trunk_host"}
+            resource.resource_type
+            not in {
+                "ethernet_access",
+                "ethernet_trunk_host",
+                "ethernet_routed",
+                "ethernet_dot1q_tunnel_host",
+            }
             or self._desired_network_os_type(desired) != "nx-os"
             or current.get("switchId") != switch_id
             or current.get("primaryInterface") is not None
