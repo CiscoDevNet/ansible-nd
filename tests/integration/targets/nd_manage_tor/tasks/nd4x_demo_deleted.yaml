@@ -1,0 +1,145 @@
+---
+- name: Run nd_manage_tor deleted harness scenarios
+  block:
+    - name: "DELETED SETUP: Create single and VPC associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config:
+          - "{{ tor_single_association_with_resources[0] }}"
+          - "{{ tor_vpc_association_with_resources[0] }}"
+        state: merged
+
+    - name: "DELETED SINGLE: Disassociate the single ToR"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: deleted
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_single_association }}"
+        expected:
+          check_mode:
+            changed: true
+            failed: false
+          apply:
+            changed: true
+            failed: false
+          idempotency:
+            changed: false
+            failed: false
+        check_mode_queries: "{{ nd4x_tor_check_mode_queries }}"
+        nd_queries:
+          - name: Verify single ToR association is absent
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: false
+      register: deleted_single
+
+    - name: "DELETED SINGLE: Verify idempotent disassociation"
+      ansible.builtin.assert:
+        that:
+          - deleted_single.check_mode_result.changed | bool
+          - deleted_single.first_run_result.changed | bool
+          - not deleted_single.second_run_result.changed | bool
+
+    - name: "DELETED VPC: Disassociate the ToR VPC pair"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: deleted
+        idempotency: false
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_vpc_association }}"
+        expected:
+          check_mode:
+            changed: true
+            failed: false
+          apply:
+            changed: true
+            failed: false
+        check_mode_queries: "{{ nd4x_tor_check_mode_queries }}"
+        nd_queries:
+          - name: Verify ToR VPC association is absent
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect: []
+      register: deleted_vpc
+
+    - name: "DELETED VPC: Verify exact controller absence"
+      ansible.builtin.include_tasks:
+        file: nd4x_assert_vpc_controller.yaml
+      vars:
+        nd4x_vpc_query_result: "{{ deleted_vpc.nd_query_results[0] }}"
+        nd4x_vpc_expected_present: false
+
+    - name: "DELETED VPC: Verify disassociation"
+      ansible.builtin.assert:
+        that:
+          - deleted_vpc.check_mode_result.changed | bool
+          - deleted_vpc.first_run_result.changed | bool
+          - deleted_vpc.idempotency_attempts == 0
+
+    - name: "DELETED GATHERED: Gather associations after deletion"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: gathered
+        check_mode: false
+        idempotency: false
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        expected:
+          apply:
+            changed: false
+            failed: false
+        nd_queries:
+          - name: Confirm deleted single and VPC associations are absent
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: false
+      register: deleted_gathered
+
+    - name: "DELETED GATHERED: Verify exact VPC controller absence"
+      ansible.builtin.include_tasks:
+        file: nd4x_assert_vpc_controller.yaml
+      vars:
+        nd4x_vpc_query_result: "{{ deleted_gathered.nd_query_results[0] }}"
+        nd4x_vpc_expected_present: false
+
+    - name: "DELETED GATHERED: Verify gathered result is read-only"
+      ansible.builtin.assert:
+        that:
+          - not deleted_gathered.first_run_result.changed | bool
+          - deleted_gathered.first_run_result.before
+            == deleted_gathered.first_run_result.after
+
+  always:
+    - name: "DELETED CLEANUP: Remove reserved ToR associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_harness_cleanup_associations }}"
+        state: deleted

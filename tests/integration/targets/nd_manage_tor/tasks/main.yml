@@ -7,6 +7,14 @@
   ansible.builtin.fail:
     msg: 'Please define the following variables: ansible_host, ansible_user and ansible_password.'
   when: ansible_host is not defined or ansible_user is not defined or ansible_password is not defined
+  tags:
+    - nd4x_demo
+    - nd4x_demo_preflight
+    - nd4x_demo_gathered
+    - nd4x_demo_merged
+    - nd4x_demo_negative
+    - nd4x_demo_overridden
+    - nd4x_demo_deleted
 
 - name: Set vars
   ansible.builtin.set_fact:
@@ -26,6 +34,14 @@
     test_vpc_leaf_peer_switch_id: '{{ test_vpc_leaf_peer_serial | default("FDO111LEAF03") }}'
     # A second standalone ToR, associated to the vPC leaf pair.
     test_tor2_switch_id: '{{ test_tor2_switch_serial | default("FDO222TOR04") }}'
+  tags:
+    - nd4x_demo
+    - nd4x_demo_preflight
+    - nd4x_demo_gathered
+    - nd4x_demo_merged
+    - nd4x_demo_negative
+    - nd4x_demo_overridden
+    - nd4x_demo_deleted
 
 # =============================================================================
 # CLEANUP — Remove any existing test associations
@@ -401,3 +417,105 @@
   cisco.nd.nd_manage_tor:
     <<: *clean_tor_associations
   ignore_errors: true
+
+# =============================================================================
+# ND 4.x HARNESS SCENARIOS
+#
+# These scenarios are opt-in while parity is being established. The original
+# suite above remains the default target execution.
+# =============================================================================
+
+- name: Run ND 4.x harness preflight discovery
+  ansible.builtin.include_tasks:
+    file: nd4x_demo_preflight.yaml
+    apply:
+      tags:
+        - never
+        - nd4x_demo
+        - nd4x_demo_preflight
+        - nd4x_demo_gathered
+        - nd4x_demo_merged
+        - nd4x_demo_negative
+        - nd4x_demo_overridden
+        - nd4x_demo_deleted
+  tags:
+    - never
+    - nd4x_demo
+    - nd4x_demo_preflight
+    - nd4x_demo_gathered
+    - nd4x_demo_merged
+    - nd4x_demo_negative
+    - nd4x_demo_overridden
+    - nd4x_demo_deleted
+
+- name: Run gathered-state tests using the ND 4.x harness
+  ansible.builtin.include_tasks:
+    file: nd4x_demo_gathered.yaml
+    apply:
+      tags:
+        - never
+        - nd4x_demo
+        - nd4x_demo_gathered
+  tags:
+    - never
+    - nd4x_demo
+    - nd4x_demo_gathered
+  when: nd4x_tor_supported | default(false) | bool
+
+- name: Run merged-state tests using the ND 4.x harness
+  ansible.builtin.include_tasks:
+    file: nd4x_demo_merged.yaml
+    apply:
+      tags:
+        - never
+        - nd4x_demo
+        - nd4x_demo_merged
+  tags:
+    - never
+    - nd4x_demo
+    - nd4x_demo_merged
+  when: nd4x_tor_supported | default(false) | bool
+
+- name: Run negative validation tests using the ND 4.x harness
+  ansible.builtin.include_tasks:
+    file: nd4x_demo_negative.yaml
+    apply:
+      tags:
+        - never
+        - nd4x_demo
+        - nd4x_demo_negative
+  tags:
+    - never
+    - nd4x_demo
+    - nd4x_demo_negative
+  when: nd4x_tor_supported | default(false) | bool
+
+- name: Run overridden-state tests using the ND 4.x harness
+  ansible.builtin.include_tasks:
+    file: nd4x_demo_overridden.yaml
+    apply:
+      tags:
+        - never
+        - nd4x_demo
+        - nd4x_demo_overridden
+  tags:
+    - never
+    - nd4x_demo
+    - nd4x_demo_overridden
+  when:
+    - nd4x_tor_supported | default(false) | bool
+    - nd4x_tor_destructive_tests_enabled | default(false) | bool
+
+- name: Run deleted-state tests using the ND 4.x harness
+  ansible.builtin.include_tasks:
+    file: nd4x_demo_deleted.yaml
+    apply:
+      tags:
+        - never
+        - nd4x_demo
+        - nd4x_demo_deleted
+  tags:
+    - never
+    - nd4x_demo
+    - nd4x_demo_deleted
+  when: nd4x_tor_supported | default(false) | bool

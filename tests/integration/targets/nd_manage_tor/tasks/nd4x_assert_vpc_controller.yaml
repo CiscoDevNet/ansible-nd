@@ -1,0 +1,119 @@
+---
+- name: "VPC ASSERTION: Define canonical expected identity"
+  ansible.builtin.set_fact:
+    nd4x_tor_expected_vpc_identity: >-
+      {{
+        [test_vpc_tor_switch_id | string, test_vpc_tor_peer_switch_id | string]
+        | sort | join('|')
+      }}::{{
+        [test_vpc_leaf_switch_id | string, test_vpc_leaf_peer_switch_id | string]
+        | sort | join('|')
+      }}
+    nd4x_tor_vpc_controller_matches: []
+
+- name: "VPC ASSERTION: Verify controller association collection is present"
+  ansible.builtin.assert:
+    that:
+      - nd4x_vpc_query_result.result.current.associations is defined
+      - nd4x_vpc_query_result.result.current.associations is sequence
+    fail_msg: >-
+      The ND access-association response did not contain a valid current.associations
+      collection, so the VPC controller assertion cannot be evaluated safely.
+
+- name: "VPC ASSERTION: Select exact canonical controller association"
+  ansible.builtin.set_fact:
+    nd4x_tor_vpc_controller_matches: >-
+      {{ (nd4x_tor_vpc_controller_matches | default([])) + [item] }}
+  vars:
+    actual_vpc_identity: >-
+      {{
+        [
+          item.accessOrTorSwitchId | default('', true) | string,
+          item.accessOrTorPeerSwitchId | default('', true) | string
+        ]
+        | reject('equalto', '')
+        | list
+        | sort
+        | join('|')
+      }}::{{
+        [
+          item.aggregationOrLeafSwitchId | default('', true) | string,
+          item.aggregationOrLeafPeerSwitchId | default('', true) | string
+        ]
+        | reject('equalto', '')
+        | list
+        | sort
+        | join('|')
+      }}
+  loop: "{{ nd4x_vpc_query_result.result.current.associations | default([]) }}"
+  when: actual_vpc_identity == nd4x_tor_expected_vpc_identity
+
+- name: "VPC ASSERTION: Verify exact association exists"
+  ansible.builtin.assert:
+    that:
+      - nd4x_tor_vpc_controller_matches | length == 1
+    fail_msg: >-
+      Expected exactly one ToR VPC association with the configured unordered
+      switch pairs, but found {{ nd4x_tor_vpc_controller_matches | length }}.
+  when: nd4x_vpc_expected_present | bool
+
+- name: "VPC ASSERTION: Verify exact association is absent"
+  ansible.builtin.assert:
+    that:
+      - nd4x_tor_vpc_controller_matches | length == 0
+    fail_msg: >-
+      The configured ToR VPC association is still present in the controller
+      response, regardless of primary/peer orientation.
+  when: not nd4x_vpc_expected_present | bool
+
+- name: "VPC ASSERTION: Normalize controller resources by switch ID"
+  ansible.builtin.set_fact:
+    nd4x_tor_vpc_controller_resources: >-
+      {{
+        dict([
+          (
+            nd4x_tor_vpc_controller_association.accessOrTorSwitchId | string,
+            nd4x_tor_vpc_controller_association.resources.accessOrTorPortChannelId | default(0, true) | int
+          ),
+          (
+            nd4x_tor_vpc_controller_association.accessOrTorPeerSwitchId | string,
+            nd4x_tor_vpc_controller_association.resources.accessOrTorPeerPortChannelId | default(0, true) | int
+          ),
+          (
+            nd4x_tor_vpc_controller_association.aggregationOrLeafSwitchId | string,
+            nd4x_tor_vpc_controller_association.resources.aggregationOrLeafPortChannelId | default(0, true) | int
+          ),
+          (
+            nd4x_tor_vpc_controller_association.aggregationOrLeafPeerSwitchId | string,
+            nd4x_tor_vpc_controller_association.resources.aggregationOrLeafPeerPortChannelId | default(0, true) | int
+          )
+        ])
+      }}
+  vars:
+    nd4x_tor_vpc_controller_association: "{{ nd4x_tor_vpc_controller_matches | first }}"
+  when: nd4x_vpc_expected_present | bool
+
+- name: "VPC ASSERTION: Verify exact resource-to-switch assignment"
+  ansible.builtin.assert:
+    that:
+      - >-
+        nd4x_tor_vpc_controller_resources[test_vpc_tor_switch_id] | int
+        == tor_vpc_association_with_resources[0].access_or_tor_port_channel_id | int
+      - >-
+        nd4x_tor_vpc_controller_resources[test_vpc_tor_peer_switch_id] | int
+        == tor_vpc_association_with_resources[0].access_or_tor_peer_port_channel_id | int
+      - >-
+        nd4x_tor_vpc_controller_resources[test_vpc_leaf_switch_id] | int
+        == tor_vpc_association_with_resources[0].aggregation_or_leaf_port_channel_id | int
+      - >-
+        nd4x_tor_vpc_controller_resources[test_vpc_leaf_peer_switch_id] | int
+        == tor_vpc_association_with_resources[0].aggregation_or_leaf_peer_port_channel_id | int
+      - >-
+        (nd4x_tor_vpc_controller_association.resources.accessOrTorVpcId | default(0, true) | int)
+        == (tor_vpc_association_with_resources[0].access_or_tor_vpc_id | int)
+      - >-
+        (nd4x_tor_vpc_controller_association.resources.aggregationOrLeafVpcId | default(0, true) | int)
+        == (tor_vpc_association_with_resources[0].aggregation_or_leaf_vpc_id | int)
+  vars:
+    nd4x_tor_vpc_controller_association: "{{ nd4x_tor_vpc_controller_matches | first }}"
+  when: nd4x_vpc_expected_present | bool
