@@ -139,7 +139,9 @@
             | map(attribute='networkName') | sort == nd4x_network_names[3:6] | sort
           - >-
             (nd4x_network_pvlan_bindings.current.attachments | selectattr('networkName', 'equalto', nd4x_network_names[4])
-            | first).interfaces | map(attribute='interfaceRange') | list == [nd_network_harness_pvlan_community_interface]
+            | first).interfaces | map(attribute='interfaceRange') | list | cisco.nd.tests.integration.nd_network_interface_name
+            == [nd_network_harness_pvlan_community_interface] | cisco.nd.tests.integration.nd_network_interface_name
           - >-
             (nd4x_network_pvlan_bindings.current.attachments | selectattr('networkName', 'equalto', nd4x_network_names[5])
-            | first).interfaces | map(attribute='interfaceRange') | list == [nd_network_harness_pvlan_isolated_interface]
+            | first).interfaces | map(attribute='interfaceRange') | list | cisco.nd.tests.integration.nd_network_interface_name
+            == [nd_network_harness_pvlan_isolated_interface] | cisco.nd.tests.integration.nd_network_interface_name

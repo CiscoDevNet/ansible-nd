@@ -16,6 +16,7 @@ from ansible.playbook.conditional import Conditional
 from ansible.template import Templar
 from ansible.vars.manager import VariableManager
 from ansible_collections.cisco.nd.plugins.action.nd4x_module_test import ActionModule
+from ansible_collections.cisco.nd.plugins.filter.tests.integration.nd_network_interface_name import FilterModule
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.argument_spec import config_actions_spec
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.parser import parse_config_actions
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.policies import RESOURCE_CONFIG_ACTIONS
@@ -25,7 +26,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.network_arg
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_argument_specs import vrf_parent_argument_spec, vrf_standalone_argument_spec
 from jinja2 import Environment, FileSystemLoader
 from jsonpath_ng.ext import parse
-from ansible.plugins.filter.core import to_nice_yaml
+from ansible.plugins.filter.core import to_bool, to_nice_yaml
 
 TARGETS = Path(__file__).resolve().parents[2] / "integration/targets"
 RESOURCES = ("network", "vrf")
@@ -405,6 +406,80 @@ def assert_conditions(conditions, variables):
     if callable(evaluate_with_result):
         return evaluate_with_result(templar, variables)[0]
     return all(conditional._check_conditional(condition, templar, variables) for condition in conditional.when)
+
+
+def network_port_assertions(filename, task_name):
+    """Load the actual expressions and register the collection filter as Ansible does."""
+    path = TARGETS / "nd_manage_networks/tasks" / filename
+    tasks = yaml.safe_load(path.read_text())
+    if filename == "nd4x_pvlan.yaml":
+        tasks = next(task["block"] for task in tasks if task["name"] == "Exercise explicitly reserved PVLAN attachment ports")
+    guard = next(task["ansible.builtin.assert"]["that"] for task in tasks if task["name"] == task_name)
+    env = Environment()
+    env.filters.update({"cisco.nd.tests.integration." + name: implementation for name, implementation in FilterModule().filters().items()})
+    env.filters["bool"] = to_bool
+    return [env.compile_expression(expression) for expression in guard]
+
+
+@pytest.mark.parametrize(
+    ("expected", "ports", "matches"),
+    [
+        ("Ethernet1/61", ["eth1/61"], True),
+        ("eth1/61", ["Ethernet1/61"], True),
+        ("Gi1/0/1", ["GigabitEthernet1/0/1"], True),
+        ("TenGigabitEthernet1/0/1", ["TE1/0/1"], True),
+        ("Po10", ["Port-channel10"], True),
+        ("TenGigabitEthernet1/0/1", ["t1/0/1"], False),
+        ("Ethernet1/61", ["eth1/62"], False),
+        ("Ethernet1/61", ["eth1/61", "eth1/62"], False),
+        ("Ethernet1/61", [], False),
+    ],
+)
+def test_pvlan_port_assertions_normalize_both_sides_without_weakening_identity(expected, ports, matches):
+    assertions = network_port_assertions("nd4x_pvlan.yaml", "Require all PVLAN bindings and both reserved ports to persist")
+    names = ["other0", "other1", "other2", "primary", "community", "isolated"]
+    for secondary in names[4:]:
+        bindings = [
+            {
+                "networkName": name,
+                "attach": True,
+                "interfaces": [{"interfaceRange": port} for port in (ports if name == secondary else ["eth1/63"])],
+            }
+            for name in names[3:]
+        ]
+        variables = {
+            "nd4x_network_pvlan_bindings": {"current": {"attachments": bindings}},
+            "nd4x_network_names": names,
+            "nd_network_harness_pvlan_community_interface": expected if secondary == "community" else "Ethernet1/63",
+            "nd_network_harness_pvlan_isolated_interface": expected if secondary == "isolated" else "Ethernet1/63",
+        }
+        assert all(assertion(**variables) for assertion in assertions) is matches
+
+
+@pytest.mark.parametrize(
+    ("filename", "task_name", "result"),
+    [
+        ("nd4x_attachments.yaml", "Require the saved SVI setting and any reserved port binding", "nd4x_network_options_readback"),
+        ("nd4x_attachment_state.yaml", "Require every omitted writable Network attachment sibling to survive", "nd4x_network_sparse_binding"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("returned", "mode", "matches"),
+    [("Te1/0/1", "trunk", True), ("Te1/0/2", "trunk", False), ("Te1/0/1", "access", False)],
+)
+def test_network_trunk_preservation_assertions_normalize_names_and_keep_mode_filter(filename, task_name, result, returned, mode, matches):
+    assertions = network_port_assertions(filename, task_name)
+    binding = {
+        "instanceValues": {"sviEnabled": False, "switchRouteTargetExport": ["65000:50982"]},
+        "extraConfig": "! ND4X attachment state",
+        "interfaces": [{"interfaceRange": returned, "mode": mode}],
+    }
+    variables = {
+        result: {"current": {"attachments": [binding]}},
+        "nd_network_harness_interface_tests_enabled": True,
+        "nd4x_network_interface": "TenGigabitEthernet1/0/1",
+    }
+    assert all(assertion(**variables) for assertion in assertions) is matches
 
 
 @pytest.mark.parametrize("resource", RESOURCES)

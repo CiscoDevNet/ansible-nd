@@ -110,9 +110,9 @@
       - not nd4x_network_options_readback.current.attachments[0].instanceValues.sviEnabled | bool
       - >-
         not (nd_network_harness_interface_tests_enabled | default(false) | bool) or
-        (nd4x_network_interface | lower | regex_replace('^ethernet', 'eth')) in
+        (nd4x_network_interface | cisco.nd.tests.integration.nd_network_interface_name) in
         (nd4x_network_options_readback.current.attachments[0].interfaces | selectattr('mode', 'equalto', 'trunk')
-         | map(attribute='interfaceRange') | map('lower') | map('regex_replace', '^ethernet', 'eth') | list)
+         | map(attribute='interfaceRange') | list | cisco.nd.tests.integration.nd_network_interface_name)
 
 - name: Verify attachment option preservation and authoritative resets
   ansible.builtin.include_tasks: nd4x_attachment_state.yaml

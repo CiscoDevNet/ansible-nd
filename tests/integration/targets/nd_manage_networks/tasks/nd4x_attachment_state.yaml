@@ -47,9 +47,9 @@
       - nd4x_network_sparse_binding.current.attachments[0].extraConfig == '! ND4X attachment state'
       - >-
         not (nd_network_harness_interface_tests_enabled | default(false) | bool) or
-        (nd4x_network_interface | lower | regex_replace('^ethernet', 'eth')) in
+        (nd4x_network_interface | cisco.nd.tests.integration.nd_network_interface_name) in
         (nd4x_network_sparse_binding.current.attachments[0].interfaces | selectattr('mode', 'equalto', 'trunk')
-         | map(attribute='interfaceRange') | map('lower') | map('regex_replace', '^ethernet', 'eth') | list)
+         | map(attribute='interfaceRange') | list | cisco.nd.tests.integration.nd_network_interface_name)
 
 - name: Verify all Networks are owned before an overridden attachment test
   ansible.builtin.include_tasks: nd4x_scope_preflight.yaml
