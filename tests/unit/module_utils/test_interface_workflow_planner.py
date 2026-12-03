@@ -4537,3 +4537,160 @@ def test_planner_gates_unchanged_staged_vpc_only_when_the_workflow_deploys(deplo
             planner.plan(resources)
     else:
         assert planner.plan(resources).changed is False
+
+
+def _external_ethernet_planner(*, current=None, extra_rows=(), switch=None, summary=None, details=None):
+    current = current or {
+        "interfaceName": "Ethernet1/40",
+        "interfaceType": "ethernet",
+        "switchId": "SERIAL1",
+        "configData": {"mode": "unknown", "networkOS": {"networkOSType": "nx-os"}},
+        "operData": {"portChannelId": -1},
+    }
+    planner, recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1"},
+        responses=[{"interfaces": [current, *extra_rows]}],
+        summary_responses={"SERIAL1": {"interfaces": [summary if summary is not None else _summary_row(current, "SERIAL1")]}},
+    )
+    context = planner.fabric_context
+    context._fabric_summary = {"local": True, "type": "externalConnectivity", "fabricStatus": "default"}
+    context._fabric_details = (
+        details
+        if details is not None
+        else {
+            "name": "fabric_1",
+            "category": "fabric",
+            "management": {"type": "externalConnectivity", "monitoredMode": False},
+        }
+    )
+    context._switches = [
+        (
+            switch
+            if switch is not None
+            else {
+                "switchId": "SERIAL1",
+                "serialNumber": "SERIAL1",
+                "fabricName": "fabric_1",
+                "fabricType": "externalConnectivity",
+                "fabricManagementIp": "192.0.2.1",
+                "additionalData": {"platformType": "nx-os", "configSyncStatus": "inSync"},
+            }
+        )
+    ]
+    return planner, recorder
+
+
+def _external_ethernet_resources(family="ethernet_access", state="replaced"):
+    mode, policy = ("access", "accessHost") if family == "ethernet_access" else ("trunk", "trunkHost")
+    return [
+        {
+            "type": family,
+            "state": state,
+            "config": [
+                {
+                    "switch_ip": "192.0.2.1",
+                    "interface_names": ["Ethernet1/40"],
+                    "config_data": {
+                        "mode": mode,
+                        "network_os": {
+                            "network_os_type": "nx-os",
+                            "policy": {"policy_type": policy, "description": "External host port"},
+                        },
+                    },
+                }
+            ],
+        }
+    ]
+
+
+@pytest.mark.parametrize("family", ("ethernet_access", "ethernet_trunk_host"))
+@pytest.mark.parametrize("state", ("merged", "replaced"))
+def test_external_policyless_nxos_ethernet_retains_guarded_native_create(monkeypatch, family, state):
+    planner, recorder = _external_ethernet_planner()
+    link_calls = []
+
+    def read_links(_self, **kwargs):
+        assert kwargs["verb"] is HttpVerbEnum.GET
+        assert "/links?" in kwargs["path"]
+        link_calls.append(kwargs["path"])
+        return {"links": [], "meta": {"counts": {"total": 0, "remaining": 0}}}
+
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_request", read_links)
+
+    plan = planner.plan(_external_ethernet_resources(family, state))
+
+    (resource,) = plan.resources
+    assert not resource.before
+    assert [(item.switch_ip, item.interface_name) for item in resource.operations.creates] == [("192.0.2.1", "Ethernet1/40")]
+    assert not resource.transitions and not resource.operations.deletes
+    assert plan.request_stats["interface_summary_gets"] == 1
+    assert len(link_calls) == 1
+    assert all(call["verb"] is HttpVerbEnum.GET for call in recorder.calls)
+
+
+@pytest.mark.parametrize(
+    "change,error",
+    [
+        ("fabric-type", "current policy type is missing"),
+        ("monitor-mode", "verified managed External fabric"),
+        ("platform", "one managed External NX-OS switch"),
+        ("block", "blockConfig is not false"),
+        ("rbac", "rbacAccessible is not true"),
+        ("summary-conflict", "raw and summary records disagree"),
+        ("aggregate", "while it is a member of port-channel 61"),
+        ("child", "while child subinterfaces exist"),
+        ("uplink", "endpoint of an observed fabric link"),
+        ("incomplete-links", "requires complete fabric link pagination"),
+    ],
+)
+def test_external_policyless_ethernet_creation_refuses_unproven_ports(monkeypatch, change, error):
+    current = {
+        "interfaceName": "Ethernet1/40",
+        "interfaceType": "ethernet",
+        "switchId": "SERIAL1",
+        "configData": {"mode": "unknown", "networkOS": {"networkOSType": "nx-os"}},
+        "operData": {"portChannelId": 61 if change == "aggregate" else -1},
+    }
+    summary = _summary_row(current, "SERIAL1")
+    if change == "block":
+        summary["blockConfig"] = True
+    if change == "rbac":
+        summary["rbacAccessible"] = False
+    if change == "summary-conflict":
+        summary["policyType"] = "trunkHost"
+    children = (
+        (
+            {
+                "interfaceName": "Ethernet1/40.100",
+                "interfaceType": "subInterface",
+                "switchId": "SERIAL1",
+                "configData": {"mode": "unknown", "networkOS": {"networkOSType": "nx-os"}},
+            },
+        )
+        if change == "child"
+        else ()
+    )
+    planner, recorder = _external_ethernet_planner(current=current, extra_rows=children, summary=summary)
+    context = planner.fabric_context
+    if change == "fabric-type":
+        context._fabric_summary["type"] = "vxlanIbgp"
+    if change == "monitor-mode":
+        context._fabric_details["management"]["monitoredMode"] = True
+    if change == "platform":
+        context._switches[0]["additionalData"]["platformType"] = "ios-xe"
+
+    def read_links(_self, **kwargs):
+        assert kwargs["verb"] is HttpVerbEnum.GET
+        links = (
+            [{"linkId": "UL-40", "srcSwitchId": "SERIAL1", "srcInterfaceName": "Eth1/40", "dstSwitchId": "NEIGHBOR", "dstInterfaceName": "Ethernet1/2"}]
+            if change == "uplink"
+            else []
+        )
+        remaining = 1 if change == "incomplete-links" else 0
+        return {"links": links, "meta": {"counts": {"total": len(links) + remaining, "remaining": remaining}}}
+
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_request", read_links)
+
+    with pytest.raises((InterfaceWorkflowValidationError, ValueError), match=error):
+        planner.plan(_external_ethernet_resources())
+    assert all(call["verb"] is HttpVerbEnum.GET for call in recorder.calls)

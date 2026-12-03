@@ -247,7 +247,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         Initialize ethernet-specific mutable private state after Pydantic model construction. Extends
         `NDBaseInterfaceOrchestrator.model_post_init` to add the normalize, reset, and IOS-XE reset queues (initialized
         the same way as the sibling `_pending_deploys` / `_pending_removes` queues) and the lazily populated fabric-link
-        endpoint cache (`_fabric_link_endpoints_cache`, `None` until `_fabric_link_endpoints` first fetches the links).
+        endpoint cache used by `_fabric_link_endpoints`.
 
         ## Raises
 
@@ -257,7 +257,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         self._pending_normalizes: list[tuple[str, str]] = []
         self._pending_resets: list[tuple[str, str]] = []
         self._pending_xe_resets: list[tuple[str, str]] = []
-        self._fabric_link_endpoints_cache: dict[tuple[str, str], dict] | None = None
+        self._fabric_link_endpoints_cache: dict[bool, dict[tuple[str, str], dict]] = {}
         self._fabric_link_evidence_generation: int | None = None
         self._fabric_link_cache_provider: EthernetBaseOrchestrator | None = None
         # Flipped for the rest of the run once the controller rejects the template's empty `description` (ND 4.3.1); see
@@ -411,7 +411,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         self._fabric_link_cache_provider = None if provider is self else provider
         self._reset_negotiation_preview_cache_provider = None if provider is self else provider
 
-    def _fabric_link_endpoints(self) -> dict[tuple[str, str], dict]:
+    def _fabric_link_endpoints(self, *, include_discovered: bool = False) -> dict[tuple[str, str], dict]:
         """
         # Summary
 
@@ -419,7 +419,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         (`configData.policyType`, e.g. `numbered`, `ebgpVrfLite`, `multisiteUnderlay`), each mapped to its link record. Links without a
         policy are discovered-only neighbor adjacencies (lab-verified 2026-09-03: leaf->ToR uplinks, vPC peer links) with no ND intent
         on the interface, so they do not make an interface fabric-owned. Both ends of a link are indexed, so a link another fabric
-        owns that terminates on this fabric's switch is found under this fabric's listing.
+        owns that terminates on this fabric's switch is found under this fabric's listing. Explicit External Ethernet
+        creation uses `include_discovered=True` to protect every observed endpoint, even if it has no controller policy.
 
         Fetched once per topology-evidence generation via `GET /api/v1/manage/links?fabricName=`, following `meta.counts.remaining` pagination
         with `offset`. A fabric with no links (HTTP 404 or an empty `links[]`) yields an empty map.
@@ -431,37 +432,66 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         - Via `_request` if the links query fails with a non-404 status.
         """
         if self._fabric_link_cache_provider is not None:
+            if include_discovered:
+                return self._fabric_link_cache_provider._fabric_link_endpoints(include_discovered=True)
             return self._fabric_link_cache_provider._fabric_link_endpoints()
         generation = self.state_snapshot.topology_generation
-        if self._fabric_link_endpoints_cache is not None and self._fabric_link_evidence_generation == generation:
-            return self._fabric_link_endpoints_cache
+        if self._fabric_link_evidence_generation != generation:
+            self._fabric_link_endpoints_cache.clear()
+            self._fabric_link_evidence_generation = generation
+        if include_discovered in self._fabric_link_endpoints_cache:
+            return self._fabric_link_endpoints_cache[include_discovered]
         endpoints: dict[tuple[str, str], dict] = {}
         offset = 0
-        while True:
+        expected_total: int | None = None
+        seen_links: set[str] = set()
+        for _ in range(10000):
             api_endpoint = EpManageLinksListGet()
             api_endpoint.endpoint_params.fabric_name = self.fabric_name
             if offset:
                 api_endpoint.endpoint_params.offset = offset
             result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
             links = result.get("links") if isinstance(result, dict) else None
+            meta = (result.get("meta") or result.get("metadata") or {}) if isinstance(result, dict) else {}
+            counts = meta.get("counts") or {}
+            remaining = counts.get("remaining")
+            if include_discovered:
+                total = counts.get("total")
+                if (
+                    not isinstance(links, list)
+                    or type(total) is not int
+                    or type(remaining) is not int
+                    or remaining < 0
+                    or total != offset + len(links) + remaining
+                    or (expected_total is not None and total != expected_total)
+                    or (remaining and not links)
+                ):
+                    raise ValueError("External Ethernet creation requires complete fabric link pagination")
+                expected_total = total
             links = links if isinstance(links, list) else []
             for link in links:
-                if not isinstance(link, dict):
-                    continue
-                if not (link.get("configData") or {}).get("policyType"):
+                if include_discovered:
+                    link_id = link.get("linkId") if isinstance(link, dict) else None
+                    if not isinstance(link_id, str) or not link_id.strip() or link_id in seen_links:
+                        raise ValueError("External Ethernet creation requires unique fabric link identities")
+                    seen_links.add(link_id)
+                elif not isinstance(link, dict) or not (link.get("configData") or {}).get("policyType"):
                     continue
                 for side in ("src", "dst"):
                     switch_id = link.get(f"{side}SwitchId")
                     interface_name = link.get(f"{side}InterfaceName")
-                    if isinstance(switch_id, str) and isinstance(interface_name, str):
+                    if isinstance(switch_id, str) and switch_id.strip() and isinstance(interface_name, str) and interface_name.strip():
+                        if include_discovered:
+                            interface_name = normalize_ethernet_interface_name(interface_name)
                         endpoints[(switch_id, interface_name.lower())] = link
-            meta = (result.get("meta") or result.get("metadata") or {}) if isinstance(result, dict) else {}
-            remaining = (meta.get("counts") or {}).get("remaining")
+                    elif include_discovered:
+                        raise ValueError("External Ethernet creation requires exact fabric link endpoints")
             if not links or not isinstance(remaining, int) or remaining <= 0:
                 break
             offset += len(links)
-        self._fabric_link_endpoints_cache = endpoints
-        self._fabric_link_evidence_generation = generation
+        else:
+            raise ValueError("Fabric link pagination exceeded its limit")
+        self._fabric_link_endpoints_cache[include_discovered] = endpoints
         return endpoints
 
     def _check_xe_fabric_link(self, model_instance: ModelType, existing_data: dict | None = None) -> None:
