@@ -559,6 +559,8 @@ def test_ethernet_routed_orchestrator_00410() -> None:
     - The unnamed configured XE interface set (none in this fixture beyond GigabitEthernet3) plus the named one
       resolve correctly: GigabitEthernet3 is retained because it is named
     - Re-run with config naming ONLY Ethernet1/7: GigabitEthernet3 is excluded from the result
+    - The unnamed defaults-only NX-OS routed port Ethernet1/20 is out of scope in both runs: the switch has no role, so its default
+      is not known and `overridden` leaves the port alone (PR #729 review)
 
     ## Classes and Methods
 
@@ -659,7 +661,8 @@ def test_ethernet_routed_orchestrator_00420(state) -> None:
 
     - Switch FDO11111AAA returns Ethernet1/7 (configured routedHost), Ethernet1/20 and Ethernet1/21 (both defaults-only)
     - Config names `ethernet1/20` only
-    - Result keeps Ethernet1/7 (configured) and Ethernet1/20 (named default); Ethernet1/21 (unnamed default) is dropped
+    - Result keeps Ethernet1/7 (configured) and Ethernet1/20 (named default); Ethernet1/21 (unnamed default) is dropped under
+      every state. The switch has no role, so its default is not known and `overridden` does not sweep the port (PR #729 review)
 
     ## Classes and Methods
 

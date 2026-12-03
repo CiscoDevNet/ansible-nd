@@ -381,3 +381,15 @@ role_default_xe_config:
         admin_state: true
         allowed_vlans: "100-200"
         description: "Ansible role-default test"
+
+# Defaults-only trunk host for the overridden sweep case (issue #725): the port role_default_overridden_case.yaml seeds and then omits.
+role_default_overridden_seed:
+  switch_ip: "{{ rd_case.switch_ip }}"
+  interface_names: ["{{ rd_case.interface_name }}"]
+  config_data:
+    network_os:
+      policy:
+        admin_state: true
+        allowed_vlans: none
+        mtu: jumbo
+        speed: auto
