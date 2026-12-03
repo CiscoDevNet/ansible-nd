@@ -45,7 +45,7 @@ test_l3out_static_svi_name: ansible-test-l3out-static-svi
 test_switch1_interface_routed: "{{ nd_test_switch1_interface_routed | default('Ethernet1/1') }}"
 test_switch2_interface_routed: "{{ nd_test_switch2_interface_routed | default('Ethernet1/2') }}"
 
-# Alternate interface variables for ROUTED type (used for replacement testing to avoid conflicts)
+# Alternate interface variables for ROUTED replacement and bulk deletion tests
 test_switch1_interface_routed_alt: "{{ nd_test_switch1_interface_routed_alt | default('Ethernet1/5') }}"
 test_switch2_interface_routed_alt: "{{ nd_test_switch2_interface_routed_alt | default('Ethernet1/6') }}"
 
@@ -53,7 +53,7 @@ test_switch2_interface_routed_alt: "{{ nd_test_switch2_interface_routed_alt | de
 test_switch1_interface_subif: "{{ nd_test_switch1_interface_subif | default('Ethernet1/3') }}"
 test_switch2_interface_subif: "{{ nd_test_switch2_interface_subif | default('Ethernet1/3') }}"
 
-# Alternate interface variables for SUBINTERFACE type (used for replacement testing to avoid conflicts)
+# Alternate interface variables for SUBINTERFACE replacement and bulk deletion tests
 test_switch1_interface_subif_alt: "{{ nd_test_switch1_interface_subif_alt | default('Ethernet1/7') }}"
 test_switch2_interface_subif_alt: "{{ nd_test_switch2_interface_subif_alt | default('Ethernet1/8') }}"
 
@@ -65,7 +65,7 @@ test_subinterface_vlan_id_target: "{{ nd_test_subinterface_vlan_id_target | defa
 # Interface variables for SVI type (uses VLAN interface - no conflict)
 test_vlan_id_svi: "{{ nd_test_vlan_id_svi | default(200) | int }}"
 
-# Alternate VLAN variables for SVI type (used for replacement testing to avoid conflicts)
+# Alternate VLAN for SVI replacement and bulk deletion tests; must differ from test_svi_vlan_id.
 test_vlan_id_svi_alt: "{{ nd_test_vlan_id_svi_alt | default(201) | int }}"
 
 # ============================================================================
