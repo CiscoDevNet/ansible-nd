@@ -490,6 +490,23 @@ def test_gathered_vpc_filters_before_dedup_so_a_matching_peer_is_retained(monkey
     assert result["gathered"][0]["switch_ip"] == "192.0.2.12"
 
 
+def test_gathered_vpc_filters_before_dedup_when_no_filter_names_the_interface(monkeypatch):
+    """Neither filter names the interface, so only the per-peer filtering ahead of the pair dedup can keep the matching peer (PR #660 review)."""
+    inventory = {
+        "A": [_dot1q_inventory_row("vpc262", "vpc", "dot1qTunnelVpc", peer="B")],
+        "B": [_dot1q_inventory_row("vpc262", "vpc", "dot1qTunnelVpc", peer="A")],
+    }
+    filters = [
+        {"switch_ip": "192.0.2.11", "config_data": {"network_os": {"policy": {"access_vlan": 2302}}}},
+        {"switch_ip": "192.0.2.12", "config_data": {"network_os": {"policy": {"access_vlan": 2301}}}},
+    ]
+    for check_mode in (False, True):
+        result, reads = _gather_dot1q(monkeypatch, VpcDot1qTunnelInterfaceOrchestrator, inventory, config=filters, check_mode=check_mode)
+        assert reads == ["A", "B"]
+        assert [item["interface_name"] for item in result["gathered"]] == ["vpc262"]
+        assert result["gathered"][0]["switch_ip"] == "192.0.2.12"
+
+
 @pytest.mark.parametrize(
     "filters,expected_reads",
     [

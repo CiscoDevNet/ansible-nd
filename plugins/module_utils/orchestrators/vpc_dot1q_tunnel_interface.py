@@ -38,14 +38,14 @@ class VpcDot1qTunnelInterfaceOrchestrator(VpcInterfaceBaseOrchestrator):
             return switch_map
         return {ip: switch_id for ip, switch_id in switch_map.items() if ip in switch_ips}
 
-    def _managed_vpc_interfaces(self, switch_ip: str, switch_id: str, managed_types: set[str]) -> list[dict]:
+    def _managed_records(self, switch_ip: str, switch_id: str, managed_types: set[str]) -> list[dict]:
         """Keep matching peer copies before the shared pair deduplication runs.
 
         Different filter items can name opposite peers with different criteria.
         Filtering only after deduplication could keep the peer that does not
         match and incorrectly discard the whole vPC.
         """
-        records = super()._managed_vpc_interfaces(switch_ip, switch_id, managed_types)
+        records = super()._managed_records(switch_ip, switch_id, managed_types)
         filters = self.rest_send.params.get("config") or []
         if self.rest_send.params.get("state") != "gathered" or not filters:
             return records
