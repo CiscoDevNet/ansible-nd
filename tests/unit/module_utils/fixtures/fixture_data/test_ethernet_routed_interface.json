@@ -688,6 +688,111 @@
             ]
         }
     },
+    "test_query_all_override_reset_targets_00440a": {
+        "TEST_NOTES": [
+            "Fabric summary: fabric exists (for validate_prerequisites)"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/summary",
+        "MESSAGE": "OK",
+        "DATA": {
+            "name": "fabric_1",
+            "ownerCluster": "cluster_a"
+        }
+    },
+    "test_query_all_override_reset_targets_00440b": {
+        "TEST_NOTES": [
+            "Switch list: one NX-OS spine in fabric_1. A spine's free ports default to routedHost."
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches",
+        "MESSAGE": "OK",
+        "DATA": {
+            "switches": [
+                {
+                    "fabricManagementIp": "192.168.1.1",
+                    "switchId": "FDO11111AAA",
+                    "switchRole": "spine"
+                }
+            ]
+        }
+    },
+    "test_query_all_override_reset_targets_00440c": {
+        "TEST_NOTES": [
+            "Interfaces for switch FDO11111AAA (NX-OS spine), PR #724 review.",
+            "Ethernet1/1: configured routedHost, named in the task.",
+            "Ethernet1/2: defaults-only routedHost. The test rewrites its ND-injected `ptp` key to each release's echo",
+            "(boolean false on ND 4.2.1, the string \"false\" on ND 4.3.1).",
+            "Ethernet1/3: configured routedHost (ip/prefix), not named in the task.",
+            "Expect: an override naming Ethernet1/1 selects exactly Ethernet1/3 for reset."
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/interfaces",
+        "MESSAGE": "OK",
+        "DATA": {
+            "interfaces": [
+                {
+                    "interfaceName": "Ethernet1/1",
+                    "interfaceType": "ethernet",
+                    "configData": {
+                        "mode": "routed",
+                        "networkOS": {
+                            "networkOSType": "nx-os",
+                            "policy": {
+                                "policyType": "routedHost",
+                                "adminState": true,
+                                "ip": "10.99.99.1",
+                                "prefix": 30
+                            }
+                        }
+                    }
+                },
+                {
+                    "interfaceName": "Ethernet1/2",
+                    "interfaceType": "ethernet",
+                    "configData": {
+                        "mode": "routed",
+                        "networkOS": {
+                            "networkOSType": "nx-os",
+                            "policy": {
+                                "policyType": "routedHost",
+                                "adminState": true,
+                                "fec": "auto",
+                                "ipRedirects": false,
+                                "mtu": 9216,
+                                "netflow": false,
+                                "pfc": false,
+                                "pimDrPriority": 1,
+                                "pimSparse": false,
+                                "ptp": false,
+                                "qos": false,
+                                "speed": "auto"
+                            }
+                        }
+                    }
+                },
+                {
+                    "interfaceName": "Ethernet1/3",
+                    "interfaceType": "ethernet",
+                    "configData": {
+                        "mode": "routed",
+                        "networkOS": {
+                            "networkOSType": "nx-os",
+                            "policy": {
+                                "policyType": "routedHost",
+                                "adminState": true,
+                                "ip": "10.99.99.5",
+                                "prefix": 30
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
     "test_update_pc_member_replaced_00600a": {
         "TEST_NOTES": [
             "00600: switch_map fetch; the PC-member guard raises before any PUT"
