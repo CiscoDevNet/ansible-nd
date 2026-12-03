@@ -832,6 +832,8 @@ def test_network_parent_argument_spec_includes_child_config():
         ("vlan_intf_desc", "Child SVI"),
         ("mtu", 9000),
         ("routing_tag", 77),
+        ("route_target_both", True),
+        ("route_target_both", False),
     ],
 )
 def test_network_child_argument_spec_rejects_parent_owned_fields(field, value):
@@ -1235,11 +1237,11 @@ def test_parent_child_network_ui_overrides_reach_child_manage_payload(parent_typ
         "vlan_intf_desc": "Parent SVI",
         "mtu": 9000,
         "routing_tag": 77,
+        "route_target_both": True,
         "child_fabric_config": [
             {
                 "fabric_name": "child1",
                 "multicast_group_address": "239.1.1.53",
-                "route_target_both": True,
                 "dhcp_servers": [{"server_address": "198.51.100.1", "server_vrf": "management"}],
                 "loopback_id": 101,
                 "igmp_version": 3,
@@ -1271,6 +1273,7 @@ def test_parent_child_network_ui_overrides_reach_child_manage_payload(parent_typ
     expected_prefix = "/api/v1/oneManage/manage" if parent_type == "mcfg" else "/api/v1/manage"
     assert parent_requests[0]["path"].startswith(expected_prefix)
     assert "xConnect" not in parent_payload.get("l2Data", {})
+    assert parent_payload["l2Data"]["rtAuto"] is True
     assert "multicastGroup" not in parent_payload.get("l2Data", {}).get("fabricData", {})
     assert "fabricData" not in parent_payload.get("l3Data", {})
     for field in ("gateway_ipv4_address", "gateway_ipv6_address", "secondary_gateway_ipv6_collection", "vlan_intf_desc", "mtu", "routing_tag"):
@@ -1300,7 +1303,7 @@ def test_parent_child_network_ui_overrides_reach_child_manage_payload(parent_typ
     assert child_requests[0]["path"].startswith("/api/v1/manage/")
     assert payload["networkType"] == "vxlanCampus"
     assert "vlanName" not in payload.get("l2Data", {})
-    assert payload["l2Data"]["rtAuto"] is True
+    assert "rtAuto" not in payload["l2Data"]
     assert payload["l2Data"]["fabricData"] == {"multicastGroup": "239.1.1.53"}
     assert payload["l3Data"]["fabricData"] == {
         "dhcpServers": [{"serverAddress": "198.51.100.1", "serverVrf": "management"}],
@@ -3471,16 +3474,19 @@ def test_unrelated_network_update_with_inactive_trm_readback_converges(topology,
             inventory[0]["l3Data"]["fabricData"]["gatewayOnBorder"] = True
 
 
-@pytest.mark.parametrize("state", ["replaced", "overridden"])
+@pytest.mark.parametrize("state", ["replaced", "overridden", "staged"])
 @pytest.mark.parametrize("check_mode", [False, True])
 @pytest.mark.parametrize("strategy_cls", [StandaloneNetworkStrategy, ChildNetworkStrategy])
-def test_campus_inactive_igmp_default_echo_does_not_repeat_authoritative_puts(state, check_mode, strategy_cls, inactive_trm_network_readback):
+@pytest.mark.parametrize("network_type,vlan_type", [("vxlanCampus", "normal"), ("vxlanIbgp", "privatePrimary")])
+def test_inactive_igmp_echo_does_not_repeat_authoritative_puts(state, check_mode, strategy_cls, network_type, vlan_type, inactive_trm_network_readback):
     inventory = [deepcopy(inactive_trm_network_readback)]
-    inventory[0]["networkType"] = "vxlanCampus"
+    inventory[0].update(networkType=network_type, vlanNetworkType=vlan_type)
+    if strategy_cls is ChildNetworkStrategy:
+        inventory[0]["l2Data"] = {"rtAuto": True}
     config = [{"network_name": "N", "gateway_on_border": True}]
     for repeat in (False, True):
         if strategy_cls is StandaloneNetworkStrategy:
-            coordinator, sm, parsed, orchestrator = _network_mode_validation_state_machine(config, inventory, check_mode, strategy_cls, "vxlanCampus", state)
+            coordinator, sm, parsed, orchestrator = _network_mode_validation_state_machine(config, inventory, check_mode, strategy_cls, network_type, state)
         else:
             parent = MultisiteParentNetworkStrategy(fabric_name="parent", fabric_data={"managementType": "vxlan"})
             entry = {"network_name": "N", "child_fabric_config": [{"fabric_name": "fab1", "gateway_on_border": True}]}
@@ -3490,12 +3496,13 @@ def test_campus_inactive_igmp_default_echo_does_not_repeat_authoritative_puts(st
             args = parent.build_child_task_args("fab1", [{"network_name": "N", **child}], state)
             module = _Module({**args, "output_level": "normal"})
             module.check_mode = check_mode
-            strategy = strategy_cls(fabric_name="fab1", fabric_data={"managementType": "vxlanCampus"})
+            strategy = strategy_cls(fabric_name="fab1", fabric_data={"managementType": network_type})
             coordinator = NetworkWorkflowCoordinator(module, strategy)
             parsed = args["config"]
             orchestrator = _LayerValidationNetworkOrchestrator(rest_send=RestSend({"state": args["state"]}), strategy=strategy, inventory=inventory)
             sm = NDStateMachine(module=module, model_orchestrator=orchestrator, config=orchestrator.prepare_config_data(parsed))
         coordinator._resolve_proposed_networks(sm, parsed, sm.state, orchestrator.strategy)
+        sm.state = crud_module_args({"state": sm.state})["state"]
         sm.manage_state()
         assert sm.output.format()["changed"] is not repeat
         assert orchestrator.query_count == 1
@@ -3504,6 +3511,8 @@ def test_campus_inactive_igmp_default_echo_does_not_repeat_authoritative_puts(st
             payload = orchestrator._create_or_update_payload(sm.sent.get("N"))
             assert payload["l3Data"]["fabricData"]["gatewayOnBorder"] is True
             assert "igmpVersion" not in payload["l3Data"]["fabricData"]
+            if strategy_cls is ChildNetworkStrategy:
+                assert payload["l2Data"]["rtAuto"] is True
             inventory = [deepcopy(payload)]
             inventory[0]["l3Data"]["fabricData"]["igmpVersion"] = 2
         else:
@@ -3977,7 +3986,7 @@ def test_argument_spec_leaves_definition_defaults_to_models():
     assert "enable_ir" not in spec
     assert "rt_auto" not in spec
     assert "default" not in spec["route_target_both"]
-    assert "default" not in spec["child_fabric_config"]["options"]["route_target_both"]
+    assert "route_target_both" not in spec["child_fabric_config"]["options"]
     assert spec["dhcp_servers"]["options"]["server_address"]["required"] is True
 
 

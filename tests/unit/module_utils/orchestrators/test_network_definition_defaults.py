@@ -67,7 +67,6 @@ def test_omitted_controller_managed_multicast_does_not_require_repeated_puts():
         (("l2Data", "xConnect"), True),
         (("l2Data", "rtAuto"), True),
         (("l3Data", "fabricData", "gatewayOnBorder"), True),
-        (("l3Data", "fabricData", "igmpVersion"), 3),
         (("l3Data", "fabricData", "ipv6Trm"), True),
     ],
 )
@@ -114,15 +113,16 @@ def test_observed_normal_l3_ibgp_defaults_do_not_change_other_network_contracts(
     assert model.to_reverse_diff_dict()["l2Data"]["xConnect"] is False
 
 
-@pytest.mark.parametrize("trm_enabled,igmp_version,ignored", [(False, 2, True), (False, 3, False), (True, 2, False), (None, 2, False)])
-def test_campus_ignores_only_confirmed_inactive_default_igmp_echo(trm_enabled, igmp_version, ignored):
+@pytest.mark.parametrize("trm_enabled", [False, True, None])
+@pytest.mark.parametrize("igmp_version", [2, 3])
+def test_campus_ignores_igmp_echo_whenever_ipv4_trm_is_not_enabled(trm_enabled, igmp_version):
     row = deepcopy(_fixture()["network_definitions"][0])
     row["networkType"] = "vxlanCampus"
     fabric = row["l3Data"]["fabricData"]
     fabric.update(ipv4Trm=trm_enabled, igmpVersion=igmp_version)
     model = NetworkBaseModel.from_response(row)
     reverse = model.to_reverse_diff_dict()["l3Data"]["fabricData"]
-    assert ("igmpVersion" not in reverse) is ignored
+    assert ("igmpVersion" not in reverse) is (trm_enabled is not True)
     assert model.to_payload()["l3Data"]["fabricData"]["igmpVersion"] == igmp_version
     assert model.to_diff_dict()["l3Data"]["fabricData"]["igmpVersion"] == igmp_version
     assert row["l3Data"]["fabricData"]["igmpVersion"] == igmp_version

@@ -94,7 +94,6 @@ def _child_network_fields():
     return dict(
         x_connect=shared["x_connect"],
         multicast_group_address=shared["multicast_group_address"],
-        route_target_both=shared["route_target_both"],
         dhcp_servers=shared["dhcp_servers"],
         loopback_id=shared["loopback_id"],
         igmp_version=shared["igmp_version"],

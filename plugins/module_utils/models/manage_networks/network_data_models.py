@@ -445,9 +445,6 @@ class NetworkBaseModel(NetworkCommonModel):
         multicast comparison preserves omitted controller values while explicit
         group changes remain authoritative. VLAN IDs and VNIs have no default
         exemption here.
-        Campus ignores only the default IGMP echo with explicitly inactive
-        IPv4 TRM. Other layers, PVLANs and Network types retain their own
-        comparison contracts.
         """
         standard_l3_ibgp = (
             self.network_type == NetworkType.VXLAN_IBGP.value
@@ -456,19 +453,6 @@ class NetworkBaseModel(NetworkCommonModel):
         )
         display_name = data.get("displayName")
         super()._apply_reverse_diff_scope(data)
-        campus_fabric = getattr(self.l3_data, "fabric_data", None)
-        if (
-            self.network_type == NetworkType.VXLAN_CAMPUS.value
-            and self.network_mode == NetworkMode.LAYER3.value
-            and self.vlan_network_type == VlanNetworkType.NORMAL.value
-            and campus_fabric is not None
-            and "ipv4_trm" in campus_fabric.model_fields_set
-            and campus_fabric.ipv4_trm is False
-        ):
-            fabric = data.get("l3Data", {}).get("fabricData")
-            # ND retains the default IGMP version even when IPv4 TRM is off.
-            if isinstance(fabric, dict) and fabric.get("ipv4Trm") is False and fabric.get("igmpVersion") == 2:
-                fabric.pop("igmpVersion")
         if not standard_l3_ibgp:
             return
         # Generic Network schemas preserve server labels. The qualified normal
@@ -696,6 +680,13 @@ class VxlanNetworkModel(NetworkBaseModel):
     network_type: Literal[NetworkType.VXLAN] = Field(default=NetworkType.VXLAN, alias="networkType")
     l2_data: DefaultL2DataModel | None = Field(default=None, alias="l2Data")
     l3_data: DefaultL3DataModel | None = Field(default=None, alias="l3Data")
+
+    def _apply_reverse_diff_scope(self, data: dict[str, Any]) -> None:
+        super()._apply_reverse_diff_scope(data)
+        fabric_data = data.get("l3Data", {}).get("fabricData")
+        # ND can return an IGMP version even when IPv4 TRM is not enabled.
+        if isinstance(fabric_data, dict) and fabric_data.get("ipv4Trm") is not True:
+            fabric_data.pop("igmpVersion", None)
 
     def to_diff_dict(self, **kwargs) -> dict[str, Any]:
         """

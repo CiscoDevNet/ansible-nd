@@ -143,7 +143,6 @@ def test_network_optional_fields_preserve_explicit_none_and_empty_child_monitor(
     [
         ("x_connect", False),
         ("multicast_group_address", "239.1.1.53"),
-        ("route_target_both", True),
     ],
 )
 def test_network_child_accepts_fabric_instance_values(field, value):
@@ -160,6 +159,8 @@ def test_network_child_accepts_fabric_instance_values(field, value):
         ("vlan_intf_desc", "Child SVI"),
         ("mtu", 9000),
         ("routing_tag", 77),
+        ("route_target_both", True),
+        ("route_target_both", False),
     ],
 )
 def test_network_child_rejects_parent_owned_fields(field, value):
@@ -881,6 +882,24 @@ def test_custom_network_comparison_does_not_apply_vxlan_collection_equivalence()
     existing = NetworkBaseModel.from_response({"networkName": "CUSTOM", "networkType": "userDefined", "l3Data": {}})
     proposed = NetworkBaseModel.from_config({"networkName": "CUSTOM", "networkType": "userDefined", "l3Data": {"dhcpServers": []}})
     assert not existing.get_diff(proposed, exclude_unset=True)
+
+
+@pytest.mark.parametrize("trm", [{}, {"ipv4Trm": None}, {"ipv4Trm": False}, {"ipv4Trm": True}])
+@pytest.mark.parametrize("igmp", [2, 3])
+def test_primary_pvlan_igmp_removal_compares_only_with_ipv4_trm_enabled(trm, igmp):
+    common = {"networkName": "PRIMARY", "networkType": "vxlanIbgp", "networkMode": "layer3", "vlanNetworkType": "privatePrimary"}
+    l3 = {"mtu": 9216, "fabricData": trm}
+    existing = NetworkBaseModel.from_response({**common, "l3Data": {**l3, "fabricData": {**trm, "igmpVersion": igmp}}})
+    desired = NetworkBaseModel.from_config({**common, "l3Data": l3})
+
+    assert existing.get_diff(desired) is (trm.get("ipv4Trm") is not True)
+    assert existing.to_payload()["l3Data"]["fabricData"]["igmpVersion"] == igmp
+    assert existing.to_gathered_config()["igmp_version"] == igmp
+    if trm.get("ipv4Trm") is True:
+        same = NetworkBaseModel.from_config({**common, "l3Data": {**l3, "fabricData": {**trm, "igmpVersion": igmp}}})
+        changed = NetworkBaseModel.from_config({**common, "l3Data": {**l3, "fabricData": {**trm, "igmpVersion": 3 if igmp == 2 else 2}}})
+        assert existing.get_diff(same)
+        assert not existing.get_diff(changed)
 
 
 @pytest.mark.parametrize("network_type", ["vxlan", "vxlanIbgp", "vxlanEbgp", "vxlanCampus", "aimlVxlanIbgp", "aimlVxlanEbgp"])

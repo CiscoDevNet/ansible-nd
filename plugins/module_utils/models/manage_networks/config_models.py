@@ -280,7 +280,6 @@ class NetworkChildConfigModel(NDNestedModel):
     fabric_name: str
     x_connect: bool | None = Field(default=None, alias="xConnect")
     multicast_group_address: str | None = Field(default=None, alias="multicastGroup")
-    route_target_both: bool | None = Field(default=None, alias="routeTargetBoth")
     dhcp_servers: list[dict[str, Any]] | None = Field(default=None, alias="dhcpServers")
     loopback_id: int | None = Field(default=None, alias="loopbackId")
     igmp_version: int | None = Field(default=None, alias="igmpVersion")
