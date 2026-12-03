@@ -2331,13 +2331,25 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                     raise RuntimeError(f"Reset negotiation preview remains unsafe for {switch_id}/{name}; deployment is not authorized")
                 self._reset_auto_negotiation_deploy_blocks.discard(self._member_key(switch_id, name))
 
-    def _can_replay_absent_delete(self, existing_data: dict | None) -> bool:
-        """Replay only exact ethernet reset echoes, never another policy's staged CLI."""
-        eligible = existing_data is not None and self._is_absent_delete_reset_target(existing_data, self._reset_mode(str(existing_data.get("switchId") or "")))
+    def _can_replay_absent_delete(self, existing_data: dict | None, switch_id: str | None = None) -> bool:
+        """Replay only exact ethernet reset echoes, never another policy's staged CLI.
+
+        The reset target depends on the switch role, so the switch must be known. ``switch_id`` is the switch the caller
+        resolved from the task and read ``existing_data`` from; it is used when the record omits ``switchId``, which the
+        interface response schema permits. A record that names a different switch is never replayed.
+        """
+        if existing_data is None:
+            return False
+        record_switch_id = existing_data.get("switchId")
+        if switch_id is None:
+            switch_id = record_switch_id if isinstance(record_switch_id, str) else ""
+        elif record_switch_id not in (None, switch_id):
+            return False
+        eligible = self._is_absent_delete_reset_target(existing_data, self._reset_mode(switch_id))
         if eligible and has_retained_reset_auto_negotiation(existing_data.get("configData") or {}):
             # Standalone Ethernet modules use this entry point rather than the
             # workflow planner for an accepted reset whose deploy is pending.
-            name, switch_id = existing_data.get("interfaceName"), existing_data.get("switchId")
+            name = existing_data.get("interfaceName")
             if not isinstance(name, str) or not name or not isinstance(switch_id, str) or not switch_id:
                 raise RuntimeError("Retained reset replay requires an exact switch and interface identity")
             self._retain_reset_auto_negotiation(name, switch_id, existing_data, refresh=True)
