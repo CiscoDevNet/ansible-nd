@@ -193,6 +193,9 @@ SUPPORTED_SWITCH_ONBOARDING_FABRIC_TYPES = frozenset(
         "vxlancampus",
         "external",
         "externalconnectivity",
+        "aimlvxlanibgp",
+        "aimlvxlanebgp",
+        "aimlrouted",
     }
 )
 

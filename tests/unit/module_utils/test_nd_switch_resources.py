@@ -681,6 +681,9 @@ def test_switch_config_rejects_explicit_null_role():
         ("vxlanIbgp", True),
         ("vxlanEbgp", False),
         ("externalConnectivity", True),
+        ("aimlVxlanIbgp", True),
+        ("aimlVxlanEbgp", False),
+        ("aimlRouted", False),
     ],
 )
 def test_fabric_capability_validation_derives_omitted_preserve_config(fabric_type, expected):
@@ -709,6 +712,8 @@ def test_fabric_capability_validation_allows_external_connectivity_platforms(fab
     ("fabric_type", "family"),
     [
         ("vxlanEbgp", "Data Center VXLAN eBGP"),
+        ("aimlVxlanEbgp", "AI VXLAN eBGP"),
+        ("aimlRouted", "AI Routed"),
     ],
 )
 def test_fabric_capability_validation_rejects_ebgp_preserve_config_true(fabric_type, family):
@@ -731,7 +736,8 @@ def test_fabric_capability_validation_rejects_matrix_entries_outside_exposure_ga
             SwitchFabricCapabilityError,
             match=(
                 "currently supports switch onboarding only for these fabric families: "
-                "Campus VXLAN, Data Center VXLAN eBGP, Data Center VXLAN iBGP, External"
+                "AI Routed, AI VXLAN eBGP, AI VXLAN iBGP, Campus VXLAN, "
+                "Data Center VXLAN eBGP, Data Center VXLAN iBGP, External"
             ),
         ):
             validate_switch_configs_for_fabric_type(
@@ -745,12 +751,49 @@ def test_fabric_capability_validation_rejects_unknown_fabric_type():
     """Fabric types outside the matrix and exposure gate are blocked."""
     with pytest.raises(
         SwitchFabricCapabilityError,
-        match="currently supports switch onboarding only for these fabric families: Campus VXLAN, Data Center VXLAN eBGP, Data Center VXLAN iBGP",
+        match=(
+            "currently supports switch onboarding only for these fabric families: "
+            "AI Routed, AI VXLAN eBGP, AI VXLAN iBGP, Campus VXLAN, "
+            "Data Center VXLAN eBGP, Data Center VXLAN iBGP"
+        ),
     ):
         validate_switch_configs_for_fabric_type(
             "FAB1",
             "futureFabricType",
             [_cfg_without_role()],
+        )
+
+
+@pytest.mark.parametrize(
+    ("fabric_type", "family", "role", "preserve_config"),
+    [
+        ("aimlVxlanIbgp", "AI VXLAN iBGP", "border_gateway", True),
+        ("aimlVxlanIbgp", "AI VXLAN iBGP", "leaf", False),
+        ("aimlVxlanEbgp", "AI VXLAN eBGP", "border_gateway", False),
+        ("aimlRouted", "AI Routed", "border", False),
+    ],
+)
+def test_fabric_capability_validation_allows_ai_fabrics(fabric_type, family, role, preserve_config):
+    """AI fabric families accept their documented NX-OS role and preserve-config combinations."""
+    capability = validate_switch_configs_for_fabric_type(
+        "AI_FABRIC",
+        fabric_type,
+        [_cfg(role=role, platform_type="nx-os", preserve_config=preserve_config)],
+    )
+
+    assert capability.family == family
+
+
+def test_fabric_capability_validation_rejects_ai_routed_border_gateway():
+    """AI Routed rejects the VXLAN-only border-gateway role."""
+    with pytest.raises(
+        SwitchFabricCapabilityError,
+        match="role 'borderGateway' is not supported for platform_type 'nx-os' in AI Routed",
+    ):
+        validate_switch_configs_for_fabric_type(
+            "AIRouted_AK",
+            "aimlRouted",
+            [_cfg(role="border_gateway", platform_type="nx-os", preserve_config=False)],
         )
 
 
