@@ -231,6 +231,10 @@ NX_DEFAULTS_ONLY_POLICY = {
         ({"qos": True}, False),
         ({"fec": "off"}, False),
         ({"ipRedirects": True}, False),
+        ({"ptp": "false"}, True),
+        ({"ptp": True}, False),
+        ({"ptp": "true"}, False),
+        ({"ptp": 0}, False),
     ],
     ids=[
         "nx_defaults_only",
@@ -250,6 +254,10 @@ NX_DEFAULTS_ONLY_POLICY = {
         "qos_on",
         "fec_nondefault",
         "ip_redirects_on",
+        "ptp_string_false_nd431",
+        "ptp_on",
+        "ptp_string_true",
+        "ptp_zero_not_boolean",
     ],
 )
 def test_ethernet_routed_orchestrator_00200(policy_overrides, expected) -> None:
@@ -260,8 +268,9 @@ def test_ethernet_routed_orchestrator_00200(policy_overrides, expected) -> None:
     routed (lab-verified 2026-07-27: EVERY unused port on a borderGateway defaults to a defaults-only `routedHost`;
     core-router IOS-XE ports default to `iosXeRoutedHost`), this predicate is the only thing keeping those ports out
     of `before[]` - without it, `state: overridden` would normalize every unused port on the switch. Treat any
-    loosening as review-blocking. The ND-injected `ptp` key counts as default; the XE variant's `mtu` default is
-    1500 (per-policy-type defaults).
+    loosening as review-blocking. The ND-injected `ptp` key counts as default as the boolean `False` (ND 4.2.1) or the
+    string `"false"` (ND 4.3.1, issue #722) and as nothing else; the XE variant's `mtu` default is 1500 (per-policy-type
+    defaults).
 
     ## Test
 
@@ -278,6 +287,48 @@ def test_ethernet_routed_orchestrator_00200(policy_overrides, expected) -> None:
     policy.update(policy_overrides)
     iface = {"configData": {"mode": "routed", "networkOS": {"policy": policy}}}
     assert EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(iface) is expected
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {
+            "policyType": "routedHost",
+            "adminState": True,
+            "fec": "auto",
+            "ipRedirects": False,
+            "mtu": 9216,
+            "netflow": False,
+            "pfc": False,
+            "pimSparse": False,
+            "ptp": "false",
+            "qos": False,
+            "speed": "auto",
+        },
+        {"policyType": "routedHost", "adminState": True, "mtu": 9216, "netflow": False, "ptp": False, "speed": "auto"},
+    ],
+    ids=["nd431_border_gateway_and_spine_free_port", "nd421_border_gateway_port_never_modified"],
+)
+def test_ethernet_routed_orchestrator_00201(policy) -> None:
+    """
+    # Summary
+
+    Verify `_is_unconfigured_default` recognizes the role-default routed policies ND echoes for free ports, in the exact wire
+    shapes read from the lab on 2026-12-01 (issue #722). ND 4.3.1.175 echoes `ptp` as the string `"false"` and omits
+    `pimDrPriority`; before the fix every free port on a border gateway and a spine failed the predicate there, so
+    `state: overridden` would have reset all of them to `trunkHost`.
+
+    ## Test
+
+    - The ND 4.3.1.175 free-port policy (border gateway and spine) -> True
+    - The sparse ND 4.2.1.10 policy of a border-gateway port never modified since the switch was added -> True
+
+    ## Classes and Methods
+
+    - EthernetRoutedInterfaceOrchestrator._is_unconfigured_default()
+    """
+    iface = {"configData": {"mode": "routed", "networkOS": {"networkOSType": "nx-os", "policy": policy}}}
+    assert EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(iface) is True
 
 
 # =============================================================================
@@ -631,6 +682,57 @@ def test_ethernet_routed_orchestrator_00420(state) -> None:
         result = orchestrator.query_all()
     kept = {iface["interfaceName"] for iface in result}
     assert kept == {"Ethernet1/7", "Ethernet1/20"}
+
+
+# =============================================================================
+# Test: query_all — the exact ports an override selects for reset, for both ptp echoes (PR #724 review)
+# =============================================================================
+
+
+@pytest.mark.parametrize("ptp_echo", [False, "false"], ids=["ptp_boolean_nd421", "ptp_string_nd431"])
+def test_ethernet_routed_orchestrator_00440(ptp_echo) -> None:
+    """
+    # Summary
+
+    Verify which ports `state: overridden` selects for reset, not only how the `ptp` value is classified (issue #722). `query_all`
+    is the selection boundary: the state machine resets every interface it returns that the task does not name. An unused port
+    must stay out of that set whether ND echoes its injected `ptp` key as the boolean `False` (ND 4.2.1) or the string `"false"`
+    (ND 4.3.1), while a configured port the task omits must stay in it. Asserting only `changed` would miss a run that resets
+    both.
+
+    ## Test
+
+    - state is `overridden`; config names Ethernet1/1 only
+    - Switch FDO11111AAA returns Ethernet1/1 (configured, named), Ethernet1/2 (defaults-only, `ptp` rewritten to `ptp_echo`)
+      and Ethernet1/3 (configured with an IP address, not named)
+    - `query_all` returns Ethernet1/1 and Ethernet1/3, so the reset targets are exactly Ethernet1/3
+
+    ## Classes and Methods
+
+    - EthernetRoutedInterfaceOrchestrator.query_all()
+    - EthernetRoutedInterfaceOrchestrator._named_interfaces()
+    - EthernetRoutedInterfaceOrchestrator._is_unconfigured_default()
+    """
+    interfaces = deepcopy(responses_ethernet_routed("test_query_all_override_reset_targets_00440c"))
+    unused = next(iface for iface in interfaces["DATA"]["interfaces"] if iface["interfaceName"] == "Ethernet1/2")
+    unused["configData"]["networkOS"]["policy"]["ptp"] = ptp_echo
+
+    def responses():
+        yield responses_ethernet_routed("test_query_all_override_reset_targets_00440a")
+        yield responses_ethernet_routed("test_query_all_override_reset_targets_00440b")
+        yield interfaces
+
+    gen_responses = ResponseGenerator(responses())
+    with does_not_raise():
+        orchestrator = _build_orchestrator(
+            gen_responses,
+            params={"state": "overridden", "config": [{"switch_ip": "192.168.1.1", "interface_name": "Ethernet1/1"}]},
+        )
+        result = orchestrator.query_all()
+        named = orchestrator._named_interfaces()
+    reset_targets = {iface["interfaceName"] for iface in result if (iface["switchIp"], iface["interfaceName"]) not in named}
+    assert {iface["interfaceName"] for iface in result} == {"Ethernet1/1", "Ethernet1/3"}
+    assert reset_targets == {"Ethernet1/3"}
 
 
 # =============================================================================
