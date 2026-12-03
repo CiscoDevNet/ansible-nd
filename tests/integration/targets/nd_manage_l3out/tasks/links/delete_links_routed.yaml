@@ -17,7 +17,7 @@
             link_mtu: 9216
     state: deleted
   register: nm_delete_routed_link
-  ignore_errors: true
+  ignore_errors: "{{ ignore_link_deletion_errors | default(true) }}"
 
 - name: "ASSERT: Verify routed link deletion task executed"
   ansible.builtin.assert:
