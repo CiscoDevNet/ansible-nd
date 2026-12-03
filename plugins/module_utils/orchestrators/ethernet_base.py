@@ -63,6 +63,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_membership impo
 from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import (
     ResetMode,
     is_default_routed_host_policy,
+    known_reset_mode_for_role,
     reset_mode_for_role,
     reset_policy_type,
 )
@@ -267,6 +268,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         self._pending_resets: list[tuple[str, str]] = []
         # `(switch_ip, interface_name)` pairs another nd_interfaces_workflow resource group claims; never swept by `overridden` (#725).
         self._role_sweep_exclusions: set[tuple[str, str]] = set()
+        # Per switch: the inventory revision and the lower-cased names that parent a subinterface at that revision.
+        self._subinterface_parents: dict[str, tuple[int, frozenset[str]]] = {}
         self._pending_xe_resets: list[tuple[str, str]] = []
         self._fabric_link_endpoints_cache: dict[tuple[str, str], dict] | None = None
         self._fabric_link_evidence_generation: int | None = None
@@ -564,20 +567,27 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         this module manages (`trunk` or `routed`); the interface is the default for its switch role when the role's reset mode equals it.
 
         - Named in the task: in scope, except under `state: deleted` when it is the role default (already at its reset target, #723).
-        - Not named: in scope only under `state: overridden`, on NX-OS, when it is NOT the role default and no other workflow
-          resource group claims it. Such a port sits at the defaults of the wrong mode for its switch role, so `overridden` deletes
-          it and the reset returns it to the role default (#725). IOS-XE is merge-only under `overridden`. A port that parents a
-          subinterface is in use and is not swept.
+        - Not named: in scope only under `state: overridden`, on NX-OS, when the switch role has a known default, the interface is
+          NOT that default and no other workflow resource group claims it. Such a port sits at the defaults of the wrong mode for its
+          switch role, so `overridden` deletes it and the reset returns it to the role default (#725). IOS-XE is merge-only under
+          `overridden`. A port that parents a subinterface is in use and is not swept.
+
+        A switch whose role is missing, blank or unrecognized has no known default (`known_reset_mode_for_role`), so none of its
+        unnamed ports is swept: the `trunk` fallback that serves a named delete would otherwise send every free routed port of a
+        role-less spine to a trunk host.
 
         ## Raises
 
-        None
+        ### RuntimeError
+
+        - If the switches API query fails.
         """
         key = (iface.get("switchIp"), iface.get("interfaceName"))
-        role_default = self._interface_reset_mode(iface) == module_mode
+        known_mode = known_reset_mode_for_role(self._interface_switch_role(iface))
+        role_default = (known_mode or "trunk") == module_mode
         if key in named:
             return not (state == "deleted" and role_default)
-        if state != "overridden" or role_default or self._is_ios_xe(iface) or key in self._role_sweep_exclusions:
+        if state != "overridden" or known_mode is None or role_default or self._is_ios_xe(iface) or key in self._role_sweep_exclusions:
             return False
         return not self._parents_subinterface(iface)
 
@@ -587,7 +597,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
 
         Return `True` when the switch inventory holds a subinterface of `iface` (`<name>.<id>`). Such a port is in use even when its
         own policy is defaults-only, so the `overridden` role-default sweep leaves it alone. Reads the cached per-switch inventory
-        `query_all` already loaded; no request is sent.
+        `query_all` already loaded; no request is sent. The parent names are indexed once per inventory revision, so a sweep over
+        many candidates walks each switch inventory once rather than once per candidate.
 
         ## Raises
 
@@ -598,8 +609,14 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             switch_id = self.fabric_context.get_switch_id(iface["switchIp"])
         if not isinstance(name, str) or not isinstance(switch_id, str):
             return False
-        prefix = name.casefold() + "."
-        return any(candidate.startswith(prefix) for candidate in self._switch_interfaces(switch_id))
+        inventory = self._switch_interfaces(switch_id)
+        revision = self.state_snapshot.switch_revision(switch_id)
+        cached = self._subinterface_parents.get(switch_id)
+        if cached is None or cached[0] != revision:
+            # A parent name never contains a dot, so the text before the first one is the parent of `<name>.<id>`.
+            cached = (revision, frozenset(candidate.partition(".")[0] for candidate in inventory if "." in candidate))
+            self._subinterface_parents[switch_id] = cached
+        return name.casefold() in cached[1]
 
     def _named_interfaces(self) -> set[tuple[str, str]]:
         """
@@ -1840,10 +1857,25 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
 
         - If the switches API query fails.
         """
+        return reset_mode_for_role(self._interface_switch_role(iface))
+
+    def _interface_switch_role(self, iface: dict) -> str | None:
+        """
+        # Summary
+
+        Return the `switchRole` of the switch an interface record belongs to, identified by the record's `switchId` or, when the record
+        carries only `switchIp`, by resolving that address. `None` when the record identifies no known switch or the switch has no role.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
         switch_id = iface.get("switchId")
         if not isinstance(switch_id, str) or not switch_id:
             switch_id = self.fabric_context.switch_map.get(str(iface.get("switchIp") or ""), "")
-        return self._reset_mode(switch_id)
+        return self.fabric_context.get_switch_role(switch_id)
 
     @classmethod
     def _is_absent_delete_reset_target(cls, existing_data: dict, mode: ResetMode) -> bool:
