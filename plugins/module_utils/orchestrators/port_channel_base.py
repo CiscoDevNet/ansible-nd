@@ -865,7 +865,7 @@ class PortChannelBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             records.append(record)
         return records
 
-    def _can_replay_absent_delete(self, existing_data: dict | None) -> bool:
+    def _can_replay_absent_delete(self, existing_data: dict | None, switch_id: str | None = None) -> bool:  # pylint: disable=unused-argument
         """A discovered deletion echo is not a competing port-channel policy.
 
         After a staged remove, NDFC may rediscover the switch-side Po under its

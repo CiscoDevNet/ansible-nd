@@ -448,6 +448,58 @@ def test_ethernet_role_reset_target_00240(orchestrator_class, bulk, mode, policy
 
 
 # =============================================================================
+# Replaying a staged reset when the interface record omits its switch ID (PR #726 review)
+# =============================================================================
+
+
+@pytest.mark.parametrize("orchestrator_class", MODULES)
+@pytest.mark.parametrize(
+    ("record_switch_id", "expect_replay"),
+    [(SWITCH_ID, True), (None, True), ("OTHERSERIAL", False)],
+    ids=["switch-id-echoed", "switch-id-omitted", "switch-id-of-another-switch"],
+)
+def test_ethernet_role_reset_target_00250(monkeypatch, orchestrator_class, record_switch_id, expect_replay) -> None:
+    """
+    # Summary
+
+    Verify a staged reset on a routed-default role is replayed for deployment when the interface record omits `switchId`. The
+    response schema permits the omission, and the replay check used the record's own ID to find the switch role: without it the role
+    fell back to `trunk`, the routed reset echo was judged another policy's intent, and a `deploy: true` rerun reported no change
+    while the reset stayed pending.
+
+    ## Test
+
+    - A spine port carries the defaults-only `routedHost` policy a `deploy: false` delete left staged
+    - `reconcile_absent_deletes` runs for that port with the record echoing the switch ID, omitting it, and naming another switch
+    - The port is handed to the deploy replay in the first two cases and never when the record names a different switch
+
+    ## Classes and Methods
+
+    - NDBaseInterfaceOrchestrator.reconcile_absent_deletes
+    - EthernetBaseOrchestrator._can_replay_absent_delete
+    """
+    orchestrator = _orchestrator(orchestrator_class, "spine")
+    orchestrator.deploy = True
+    _existing(orchestrator, "routed", NX_ROUTED_431)
+    for records in (orchestrator.state_snapshot._interfaces_by_switch, orchestrator.state_snapshot._original_interfaces_by_switch):
+        if record_switch_id is None:
+            del records[SWITCH_ID]["ethernet1/60"]["switchId"]
+        else:
+            records[SWITCH_ID]["ethernet1/60"]["switchId"] = record_switch_id
+    replayed: list = []
+
+    def _capture(self, model_instances, *, empty_preview_is_converged):
+        replayed.extend(model.interface_name for model in model_instances)
+        return bool(model_instances)
+
+    monkeypatch.setattr(type(orchestrator), "_reconcile_deploy_models", _capture)
+
+    assert orchestrator.reconcile_absent_deletes([_delete_model(orchestrator)]) is expect_replay
+    assert replayed == (["Ethernet1/60"] if expect_replay else [])
+    assert orchestrator.rest_send.response_count == 0
+
+
+# =============================================================================
 # A named port already at its role default under state: deleted
 # =============================================================================
 

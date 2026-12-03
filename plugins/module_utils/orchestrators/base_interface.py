@@ -2031,8 +2031,11 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
 
         return self._reconcile_deploy_models(model_instances, empty_preview_is_converged=False)
 
-    def _can_replay_absent_delete(self, existing_data: dict | None) -> bool:
+    def _can_replay_absent_delete(self, existing_data: dict | None, switch_id: str | None = None) -> bool:  # pylint: disable=unused-argument
         """An absent delete may replay only if no raw record remains, or the record is this family's own delete tombstone.
+
+        ``switch_id`` is the switch the caller read ``existing_data`` from. A family whose decision depends on the
+        switch (ethernet, by switch role) uses it instead of trusting the record to repeat its own ``switchId``.
 
         ``query_all`` filters by policy type, so an absent model can still name
         an interface owned by another module. Previewing that identity would
@@ -2096,7 +2099,7 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         for model_instance in model_instances:
             switch_id = self._resolve_switch_id(model_instance.switch_ip)
             existing_data = self._switch_interfaces(switch_id).get(model_instance.interface_name.strip().lower())
-            if self._can_replay_absent_delete(existing_data):
+            if self._can_replay_absent_delete(existing_data, switch_id):
                 replay_targets.append(model_instance)
         return self._reconcile_deploy_models(replay_targets, empty_preview_is_converged=True)
 
