@@ -106,17 +106,17 @@ l3out_bgp_subif_replaced:
   connectivity_details:
     routing_interface_type: subInterface
     links:
-      - vlan_id: 101
+      - vlan_id: "{{ test_subinterface_vlan_id_target }}"
         mtu: 1500
         ipv4_mask_length: 24
         switch1_details:
           switch_id: "{{ test_switch1_id }}"
-          interface_name: "{{ test_switch1_interface_subif_alt }}"
+          interface_name: "{{ test_switch1_interface_subif_alt }}.{{ test_subinterface_vlan_id_target }}"
           interface_ipv4_address: 192.168.101.1
           interface_description: "Link to external network (BGP)"
         switch2_details:
           switch_id: "{{ test_switch2_id }}"
-          interface_name: "{{ test_switch2_interface_subif_alt }}"
+          interface_name: "{{ test_switch2_interface_subif_alt }}.{{ test_subinterface_vlan_id_target }}"
           interface_ipv4_address: 192.168.101.2
           interface_description: "Link from DC1 (BGP)"
   routing_details:
@@ -145,17 +145,17 @@ l3out_static_subif_replaced:
   connectivity_details:
     routing_interface_type: subInterface
     links:
-      - vlan_id: 100
+      - vlan_id: "{{ test_subinterface_vlan_id_source }}"
         mtu: 1500
         ipv4_mask_length: 24
         switch1_details:
           switch_id: "{{ test_switch1_id }}"
-          interface_name: "{{ test_switch1_interface_subif_alt }}"
+          interface_name: "{{ test_switch1_interface_subif_alt }}.{{ test_subinterface_vlan_id_source }}"
           interface_ipv4_address: 192.168.101.1
           interface_description: "Link to external network (Static)"
         switch2_details:
           switch_id: "{{ test_switch2_id }}"
-          interface_name: "{{ test_switch2_interface_subif_alt }}"
+          interface_name: "{{ test_switch2_interface_subif_alt }}.{{ test_subinterface_vlan_id_source }}"
           interface_ipv4_address: 192.168.101.2
           interface_description: "Link from DC1 (Static)"
   routing_details:
@@ -191,19 +191,19 @@ l3out_bgp_svi_replaced:
   connectivity_details:
     routing_interface_type: svi
     links:
-      - vlan_id: "{{ test_vlan_id_svi }}"
+      - vlan_id: "{{ test_vlan_id_svi_alt }}"
         mtu: 9216
         ipv4_mask_length: 24
         ipv6_prefix_length: 64
         ipv4_pim: true
         switch1_details:
           switch_id: "{{ test_switch1_id }}"
-          interface_name: "Vlan{{ test_vlan_id_svi }}"
+          interface_name: "{{ test_switch1_interface }}"
           interface_ipv4_address: 10.200.0.1
           interface_ipv6_address: "2001:db8:200::1"
         switch2_details:
           switch_id: "{{ test_switch2_id }}"
-          interface_name: "Vlan{{ test_vlan_id_svi }}"
+          interface_name: "{{ test_switch2_interface }}"
           interface_ipv4_address: 10.200.0.2
           interface_ipv6_address: "2001:db8:200::2"
   routing_details:
@@ -239,12 +239,12 @@ l3out_static_svi_replaced:
         ipv4_pim: true
         switch1_details:
           switch_id: "{{ test_switch1_id }}"
-          interface_name: "Vlan{{ test_vlan_id_svi }}"
+          interface_name: "{{ test_switch1_interface }}"
           interface_ipv4_address: 10.200.0.1
           interface_ipv6_address: "2001:db8:200::1"
         switch2_details:
           switch_id: "{{ test_switch2_id }}"
-          interface_name: "Vlan{{ test_vlan_id_svi }}"
+          interface_name: "{{ test_switch2_interface }}"
           interface_ipv4_address: 10.200.0.2
           interface_ipv6_address: "2001:db8:200::2"
   routing_details:

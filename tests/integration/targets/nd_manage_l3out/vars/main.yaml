@@ -57,6 +57,11 @@ test_switch2_interface_subif: "{{ nd_test_switch2_interface_subif | default('Eth
 test_switch1_interface_subif_alt: "{{ nd_test_switch1_interface_subif_alt | default('Ethernet1/7') }}"
 test_switch2_interface_subif_alt: "{{ nd_test_switch2_interface_subif_alt | default('Ethernet1/8') }}"
 
+# Subinterface VLAN ID variables for SUBINTERFACE type (used for replacement testing)
+# Source (static) and target (BGP) use different VLAN IDs to avoid conflicts
+test_subinterface_vlan_id_source: "{{ nd_test_subinterface_vlan_id_source | default(100) | int }}"
+test_subinterface_vlan_id_target: "{{ nd_test_subinterface_vlan_id_target | default(101) | int }}"
+
 # Interface variables for SVI type (uses VLAN interface - no conflict)
 test_vlan_id_svi: "{{ nd_test_vlan_id_svi | default(200) | int }}"
 
