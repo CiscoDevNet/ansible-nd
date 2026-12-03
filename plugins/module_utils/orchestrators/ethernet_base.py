@@ -445,7 +445,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         offset = 0
         expected_total: int | None = None
         seen_links: set[str] = set()
-        for _ in range(10000):
+        for _page in range(10000):
             api_endpoint = EpManageLinksListGet()
             api_endpoint.endpoint_params.fabric_name = self.fabric_name
             if offset:
@@ -457,10 +457,11 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             remaining = counts.get("remaining")
             if include_discovered:
                 total = counts.get("total")
+                # Reject booleans in pagination counts.
                 if (
                     not isinstance(links, list)
-                    or type(total) is not int
-                    or type(remaining) is not int
+                    or type(total) is not int  # pylint: disable=unidiomatic-typecheck
+                    or type(remaining) is not int  # pylint: disable=unidiomatic-typecheck
                     or remaining < 0
                     or total != offset + len(links) + remaining
                     or (expected_total is not None and total != expected_total)

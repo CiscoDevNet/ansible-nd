@@ -1484,7 +1484,8 @@ def test_ethernet_routed_orchestrator_00920() -> None:
     with does_not_raise():
         orchestrator.create_bulk([model], existing_data=existing)
     assert orchestrator._pending_deploys == [("Ethernet1/10", "FDO11111AAA")]
-    assert orchestrator._fabric_link_endpoints_cache is None
+    assert orchestrator._fabric_link_endpoints_cache == {}
+    assert orchestrator._fabric_link_evidence_generation is None
 
 
 def test_ethernet_routed_orchestrator_00930() -> None:

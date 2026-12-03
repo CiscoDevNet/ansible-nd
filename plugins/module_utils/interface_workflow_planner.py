@@ -1857,7 +1857,12 @@ class InterfaceWorkflowPlanner:
                 raise InterfaceWorkflowValidationError(f"{switch_ip}/{name} does not resolve to one managed External NX-OS switch.")
             state = current.get("operData")
             member_id = state.get("portChannelId") if isinstance(state, Mapping) else None
-            if type(member_id) is not int or member_id not in (-1, 0) or self._memberships().claiming_parents(switch_id, name):
+            # A boolean portChannelId does not prove that the port is standalone.
+            if (
+                type(member_id) is not int  # pylint: disable=unidiomatic-typecheck
+                or member_id not in (-1, 0)
+                or self._memberships().claiming_parents(switch_id, name)
+            ):
                 raise InterfaceWorkflowValidationError(f"{switch_ip}/{name} must be a standalone Ethernet port to create External intent.")
             orchestrator = resource.orchestrator
             if not isinstance(orchestrator, EthernetBaseOrchestrator):
