@@ -99,12 +99,12 @@
               ipv4_pim: true
               switch1_details:
                 switch_id: "{{ test_switch1_id }}"
-                interface_name: "Vlan{{ test_vlan_id_svi }}"
+                interface_name: "{{ test_switch1_interface }}"
                 interface_ipv4_address: 10.200.0.1
                 interface_ipv6_address: "2001:db8:200::1"
               switch2_details:
                 switch_id: "{{ test_switch2_id }}"
-                interface_name: "Vlan{{ test_vlan_id_svi }}"
+                interface_name: "{{ test_switch2_interface }}"
                 interface_ipv4_address: 10.200.0.2
                 interface_ipv6_address: "2001:db8:200::2"
         routing_details:
@@ -159,12 +159,12 @@
               ipv4_pim: true
               switch1_details:
                 switch_id: "{{ test_switch1_id }}"
-                interface_name: "Vlan{{ test_vlan_id_svi_alt }}"
+                interface_name: "{{ test_switch1_interface }}"
                 interface_ipv4_address: 10.201.0.1
                 interface_ipv6_address: "2001:db8:201::1"
               switch2_details:
                 switch_id: "{{ test_switch2_id }}"
-                interface_name: "Vlan{{ test_vlan_id_svi_alt }}"
+                interface_name: "{{ test_switch2_interface }}"
                 interface_ipv4_address: 10.201.0.2
                 interface_ipv6_address: "2001:db8:201::2"
         routing_details: "{{ l3out_bgp_svi_replaced.routing_details }}"

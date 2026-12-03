@@ -89,6 +89,7 @@
     fabric_name: "{{ test_fabric_name }}"
     config:
       - name: "{{ test_l3out_static_subif_name }}"
+        attach: true
         fabric1_name: "{{ test_fabric1_name }}"
         fabric2_name: "{{ test_fabric2_name }}"
         vrf1_name: "{{ test_vrf1_name }}"
@@ -100,17 +101,17 @@
         connectivity_details:
           routing_interface_type: subInterface
           links:
-            - vlan_id: 100
-              mtu: 1500
+            - vlan_id: "{{ test_subinterface_vlan_id_source }}"
+              mtu: 9216
               ipv4_mask_length: 24
               switch1_details:
                 switch_id: "{{ test_switch1_id }}"
-                interface_name: "{{ test_switch1_interface_subif }}.100"
+                interface_name: "{{ test_switch1_interface_subif }}.{{ test_subinterface_vlan_id_source }}"
                 interface_ipv4_address: 192.168.100.1
                 interface_description: "Link to external network"
               switch2_details:
                 switch_id: "{{ test_switch2_id }}"
-                interface_name: "{{ test_switch2_interface_subif }}.100"
+                interface_name: "{{ test_switch2_interface_subif }}.{{ test_subinterface_vlan_id_source }}"
                 interface_ipv4_address: 192.168.100.2
                 interface_description: "Link from DC1"
         routing_details:

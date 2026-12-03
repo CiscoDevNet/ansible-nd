@@ -17,16 +17,13 @@
     fabric_name: "{{ test_fabric_name }}"
     config:
       - name: "{{ l3out_static_svi.name }}"
-      - name: "{{ l3out_bgp_routed.name }}"
+      - name: "{{ l3out_bgp_svi.name }}"
     state: deleted
   register: pre_cleanup_delete_l3out_result
   ignore_errors: true
 
 - name: "PRE-CLEANUP: Delete SVI links (if they exist)"
   ansible.builtin.include_tasks: ../links/delete_links_svi.yaml
-  vars:
-    link_switch1_interface: "{{ test_switch1_interface_svi }}"
-    link_switch2_interface: "{{ test_switch2_interface_svi }}"
   ignore_errors: true
 
 # --- PHASE 2: CREATE - Setup resources for testing ---
@@ -195,7 +192,7 @@
     fabric_name: "{{ test_fabric_name }}"
     config:
       - name: "{{ l3out_static_svi.name }}"
-      - name: "{{ l3out_bgp_routed.name }}"
+      - name: "{{ l3out_bgp_svi.name }}"
     state: deleted
   register: post_cleanup_delete_result
   ignore_errors: true
@@ -207,8 +204,5 @@
 
 - name: "POST-CLEANUP: Delete SVI links used by deletion tests"
   ansible.builtin.include_tasks: ../links/delete_links_svi.yaml
-  vars:
-    link_switch1_interface: "{{ test_switch1_interface_svi }}"
-    link_switch2_interface: "{{ test_switch2_interface_svi }}"
   ignore_errors: true
 
