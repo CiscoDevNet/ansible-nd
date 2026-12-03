@@ -13,7 +13,7 @@ import json
 
 from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters import INTERFACE_FAMILY_ADAPTERS
 from ansible_collections.cisco.nd.plugins.module_utils.interface_membership import EthernetMembershipIndex
-from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import reset_mode_for_role
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import reset_mode_for_role, trunk_edge_port_default
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_contract import desired_equality, request_sha256
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_member_interface import (
     get_member_policy_descriptor,
@@ -191,7 +191,7 @@ def observed_satisfaction(*, params, plan, snapshot, rest_send_factory, check_mo
                         # The proof below is the trunk reset target's. A role whose default is a routed host keeps the ordinary path.
                         raise ValueError("Physical deletion on a routed role default is not qualified")
                     if (
-                        not EthernetBaseOrchestrator._is_absent_delete_reset_target(raw, "trunk")
+                        not EthernetBaseOrchestrator._is_absent_delete_reset_target(raw, "trunk", trunk_edge_port_default(context.get_switch_role(serial)))
                         or policy.get("adminState") is not True
                         or policy.get("mtu") != "jumbo"
                         or policy.get("extraConfig") not in (None, "")

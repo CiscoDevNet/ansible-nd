@@ -28,7 +28,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_membership impo
     ParentMembershipClaim,
     is_dot1q_default_mtu_removal,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import reset_mode_for_role
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import reset_mode_for_role, trunk_edge_port_default
 from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot import InterfaceStateSnapshot
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import normalize_ethernet_interface_name
@@ -977,23 +977,38 @@ class InterfaceWorkflowPlanner:
                 children[parent_identity] = [name for name in children.get(parent_identity, []) if name.casefold() != child_key]
         return {identity: tuple(names) for identity, names in children.items() if names}
 
-    @staticmethod
     def _is_unconfigured_ethernet_default(
+        self,
         adapter: InterfaceFamilyAdapter,
         current_records: tuple[tuple[str, dict[str, Any]], ...],
     ) -> bool:
-        """Return whether one physical port is already at the fabric default."""
+        """Return whether one physical port is already at the fabric default (the trunk default of its switch role, issue #728)."""
         if adapter.delete_strategy != InterfaceDeleteStrategy.NORMALIZE or len(current_records) != 1:
             return False
-        current = current_records[0][1]
+        switch_id, current = current_records[0]
         policy_type = InterfaceStateSnapshot.policy_type(current)
         if policy_type == "trunkHost":
-            return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current)
+            return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current, self._edge_trunk_default(switch_id))
         if policy_type == "iosXeTrunkHost":
             return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current)
         if policy_type == "iosXeRoutedHost":
             return EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(current)
         return False
+
+    def _edge_trunk_default(self, switch_id: str) -> bool:
+        """
+        # Summary
+
+        Return the `portTypeEdgeTrunk` value of the trunk default on a switch: `False` on an aggregation switch, `True` otherwise
+        (`trunk_edge_port_default`, issue #728).
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        return trunk_edge_port_default(self.fabric_context.get_switch_role(switch_id) if switch_id else None)
 
     def _is_ethernet_role_default(
         self,
@@ -1020,7 +1035,7 @@ class InterfaceWorkflowPlanner:
         mode = reset_mode_for_role(self.fabric_context.get_switch_role(switch_id))
         policy_type = InterfaceStateSnapshot.policy_type(current)
         if mode == "trunk" and policy_type in ("trunkHost", "iosXeTrunkHost"):
-            return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current)
+            return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current, self._edge_trunk_default(switch_id))
         if mode == "routed" and policy_type in ("routedHost", "iosXeRoutedHost"):
             return EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(current)
         return False
