@@ -345,6 +345,34 @@ def test_ethernet_aggregation_trunk_default_00130(switch_id, policy, expected) -
     assert orchestrator._can_replay_absent_delete(record) is expected
 
 
+def test_ethernet_aggregation_trunk_default_00135() -> None:
+    """
+    # Summary
+
+    Verify a staged aggregation trunk reset is replayed when its interface record omits `switchId` (PR #726 review). The aggregation
+    default differs from the fallback in `portTypeEdgeTrunk`, so without the switch the task resolved the record was judged against
+    the wrong default and a `deploy: true` rerun reported no change.
+
+    ## Test
+
+    - The aggregation switch's inventory holds the role's defaults-only trunk record without a `switchId`
+    - With the switch ID the caller resolved, the record is a replay target; `reconcile_absent_deletes` passes that ID
+    - A record that names the leaf is not a replay target for the aggregation switch
+
+    ## Classes and Methods
+
+    - EthernetBaseOrchestrator._can_replay_absent_delete
+    """
+    orchestrator = _two_switches(EthernetTrunkHostInterfaceOrchestrator)
+    record = _record("trunk", "nx-os", AGG_DEFAULT)
+    del record["switchId"]
+
+    assert orchestrator._can_replay_absent_delete(record, SN_AGG) is True
+    assert orchestrator._can_replay_absent_delete(record | {"switchId": SN_LEAF}, SN_AGG) is False
+    assert orchestrator._can_replay_absent_delete(record, SN_LEAF) is False
+    assert orchestrator.rest_send.response_count == 0
+
+
 @pytest.mark.parametrize(
     ("record", "expected"),
     [
