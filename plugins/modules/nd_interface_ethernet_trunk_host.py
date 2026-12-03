@@ -262,7 +262,10 @@ options:
                   port_type_edge_trunk:
                     description:
                     - Whether spanning-tree edge port behavior (PortFast) is enabled on the trunk.
-                    - The ND default is V(true).
+                    - The ND default is V(true), except on a switch with the aggregation role, where it is V(false).
+                    - When this option is omitted for an interface on an aggregation switch, O(state=replaced) and O(state=overridden)
+                      set V(false). Set V(true) explicitly to keep edge port behavior enabled there. An explicit value always takes effect.
+                    - When this option is omitted under O(state=merged), an interface that is already a trunk host keeps its current value.
                     - Applies when policy_type is C(trunkHost).
                     type: bool
                   qos:
