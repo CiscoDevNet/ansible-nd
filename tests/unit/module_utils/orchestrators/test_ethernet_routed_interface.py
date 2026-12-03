@@ -559,8 +559,8 @@ def test_ethernet_routed_orchestrator_00410() -> None:
     - The unnamed configured XE interface set (none in this fixture beyond GigabitEthernet3) plus the named one
       resolve correctly: GigabitEthernet3 is retained because it is named
     - Re-run with config naming ONLY Ethernet1/7: GigabitEthernet3 is excluded from the result
-    - The unnamed defaults-only NX-OS routed port Ethernet1/20 is in scope in both runs: the switch has no role, so its default is a
-      trunk host and `overridden` returns the port to it (issue #725)
+    - The unnamed defaults-only NX-OS routed port Ethernet1/20 is out of scope in both runs: the switch has no role, so its default
+      is not known and `overridden` leaves the port alone (PR #729 review)
 
     ## Classes and Methods
 
@@ -587,7 +587,7 @@ def test_ethernet_routed_orchestrator_00410() -> None:
         )
         result = orchestrator.query_all()
     kept = {iface["interfaceName"] for iface in result}
-    assert kept == {"Ethernet1/7", "Ethernet1/20", "GigabitEthernet3"}
+    assert kept == {"Ethernet1/7", "GigabitEthernet3"}
 
     def responses_nx_only():
         yield responses_ethernet_routed("test_query_all_overridden_00410a")
@@ -603,7 +603,7 @@ def test_ethernet_routed_orchestrator_00410() -> None:
         )
         result = orchestrator.query_all()
     kept = {iface["interfaceName"] for iface in result}
-    assert kept == {"Ethernet1/7", "Ethernet1/20"}
+    assert kept == {"Ethernet1/7"}
 
 
 # =============================================================================
@@ -662,9 +662,7 @@ def test_ethernet_routed_orchestrator_00420(state) -> None:
     - Switch FDO11111AAA returns Ethernet1/7 (configured routedHost), Ethernet1/20 and Ethernet1/21 (both defaults-only)
     - Config names `ethernet1/20` only
     - Result keeps Ethernet1/7 (configured) and Ethernet1/20 (named default); Ethernet1/21 (unnamed default) is dropped under
-      `merged` and `replaced`
-    - Under `overridden` Ethernet1/21 is in scope: the switch has no role, so its default is a trunk host and the unnamed routed
-      default is returned to it (issue #725)
+      every state. The switch has no role, so its default is not known and `overridden` does not sweep the port (PR #729 review)
 
     ## Classes and Methods
 
@@ -686,8 +684,7 @@ def test_ethernet_routed_orchestrator_00420(state) -> None:
         )
         result = orchestrator.query_all()
     kept = {iface["interfaceName"] for iface in result}
-    swept = {"Ethernet1/21"} if state == "overridden" else set()
-    assert kept == {"Ethernet1/7", "Ethernet1/20"} | swept
+    assert kept == {"Ethernet1/7", "Ethernet1/20"}
 
 
 # =============================================================================
