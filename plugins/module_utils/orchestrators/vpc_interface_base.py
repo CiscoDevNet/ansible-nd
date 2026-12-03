@@ -811,7 +811,7 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         if self.deploy:
             self._queue_preview_derived_discovery(model_instance.interface_name, switch_id)
 
-    def _can_replay_absent_delete(self, existing_data: dict | None) -> bool:
+    def _can_replay_absent_delete(self, existing_data: dict | None, switch_id: str | None = None) -> bool:  # pylint: disable=unused-argument
         """Allow only ND's structurally vPC discovery echo whose policy carries no intent (absent, or only `peerSwitchId` on ND 4.2.1)."""
 
         if existing_data is None:
