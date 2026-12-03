@@ -1,0 +1,29 @@
+# Test code for nd_manage_l3out
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+- name: Test that we have a Nexus Dashboard host, username and password
+  ansible.builtin.fail:
+    msg: 'Please define the following variables: ansible_host, ansible_user and ansible_password.'
+  when: ansible_host is not defined or ansible_user is not defined or ansible_password is not defined
+
+- name: Set facts - nd_info with output_level
+  ansible.builtin.set_fact:
+    nd_info: &nd_info
+      output_level: '{{ api_key_output_level | default("debug") }}'
+
+- name: Run setup tasks
+  ansible.builtin.include_tasks: setup_latest.yaml
+  tags: always
+
+- name: Run merged state tests
+  ansible.builtin.include_tasks: merged_latest_modular.yaml
+  tags: merged
+
+- name: Run replaced state tests
+  ansible.builtin.include_tasks: replaced_latest_modular.yaml
+  tags: replaced
+
+- name: Run deleted state tests
+  ansible.builtin.include_tasks: deleted_latest_modular.yaml
+  tags: deleted

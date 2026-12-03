@@ -3,13 +3,15 @@
 #
 # Override these in your inventory or extra-vars to match a real ND 4.1+ testbed.
 
-test_fabric_name: "{{ nd_test_fabric_name | default('jeet-fabric-ibgp') }}"
-test_fabric1_name: "{{ nd_test_fabric1_name | default('jeet-fabric-ibgp') }}"
-test_fabric2_name: "{{ nd_test_fabric2_name | default('jeet-fabric-ext') }}"
+test_fabric_name: "{{ nd_test_fabric_name | default('ibgp-l3out-test') }}"
+test_fabric1_name: "{{ nd_test_fabric1_name | default('ibgp-l3out-test') }}"
+test_fabric2_name: "{{ nd_test_fabric2_name | default('ext-l3out-test') }}"
 test_vrf1_name: "{{ nd_test_vrf1_name | default('vrf1') }}"
 test_vrf2_name: "{{ nd_test_vrf2_name | default('vrf1') }}"
 test_tenant1_name: "{{ nd_test_tenant1_name | default(omit) }}"
 test_tenant2_name: "{{ nd_test_tenant2_name | default(omit) }}"
+test_route_map_in_name: "{{ nd_test_route_map_in_name | default('rm-in') }}"
+test_route_map_out_name: "{{ nd_test_route_map_out_name | default('rm-out') }}"
 test_switch1_id: "{{ nd_test_switch1_id | default('9LJHKH3VF1S') }}"
 test_switch2_id: "{{ nd_test_switch2_id | default('9W5HXHTY88P') }}"
 # Management IP variants for testing IP-based switch_id resolution
@@ -22,192 +24,69 @@ test_switch2_subif: "{{ nd_test_switch2_subif | default('Ethernet1/2') }}"
 test_subinterface_vlan_id: "{{ nd_test_subinterface_vlan_id | default(100) | int }}"
 test_dci_link_ready: "{{ nd_test_dci_link_ready | default(false) | bool }}"
 
-# L3Out names used across tests
+# L3Out names used across tests - GENERIC (for backward compatibility)
 test_l3out_bgp_name: ansible-test-l3out-bgp
 test_l3out_static_name: ansible-test-l3out-static
 test_l3out_svi_name: ansible-test-l3out-svi
 
-# L3Out configs used across tests (YAML anchors reference these)
-l3out_bgp:
-  name: "{{ test_l3out_bgp_name }}"
-  fabric1_name: "{{ test_fabric1_name }}"
-  fabric2_name: "{{ test_fabric2_name }}"
-  vrf1_name: "{{ test_vrf1_name }}"
-  vrf2_name: "{{ test_vrf2_name }}"
-  tenant1_name: "{{ test_tenant1_name }}"
-  tenant2_name: "{{ test_tenant2_name }}"
-  configured_fabrics: both
-  ip_version: ipv4
-  connectivity_details:
-    routing_interface_type: routed
-    links:
-      - mtu: 9216
-        ipv4_mask_length: 30
-        switch1_details:
-          switch_id: "{{ test_switch1_id }}"
-          interface_name: "{{ test_switch1_interface }}"
-          interface_ipv4_address: 10.0.0.1
-        switch2_details:
-          switch_id: "{{ test_switch2_id }}"
-          interface_name: "{{ test_switch2_interface }}"
-          interface_ipv4_address: 10.0.0.2
-  routing_details:
-    routing_protocol: bgp
-    bgp:
-      auth: false
-      bfd: true
-      hold_interval: 180
-      keep_alive_interval: 60
-      fabric1_details:
-        advertise_default_route: true
-        ipv4_peering_details:
-          ipv4_route_map_in: rm-in
-          ipv4_route_map_out: rm-out
-      fabric2_details:
-        advertise_default_route: true
-        ipv4_peering_details:
-          ipv4_route_map_in: rm-in
-          ipv4_route_map_out: rm-out
+# L3Out names for ROUTED interface type tests
+test_l3out_bgp_routed_name: ansible-test-l3out-bgp-routed
+test_l3out_static_routed_name: ansible-test-l3out-static-routed
 
-l3out_bgp_updated:
-  name: "{{ test_l3out_bgp_name }}"
-  fabric1_name: "{{ test_fabric1_name }}"
-  fabric2_name: "{{ test_fabric2_name }}"
-  vrf1_name: "{{ test_vrf1_name }}"
-  vrf2_name: "{{ test_vrf2_name }}"
-  tenant1_name: "{{ test_tenant1_name }}"
-  tenant2_name: "{{ test_tenant2_name }}"
-  configured_fabrics: both
-  ip_version: ipv4
-  connectivity_details:
-    routing_interface_type: routed
-    links:
-      - mtu: 9216
-        ipv4_mask_length: 30
-        switch1_details:
-          switch_id: "{{ test_switch1_id }}"
-          interface_name: "{{ test_switch1_interface }}"
-          interface_ipv4_address: 10.0.0.1
-        switch2_details:
-          switch_id: "{{ test_switch2_id }}"
-          interface_name: "{{ test_switch2_interface }}"
-          interface_ipv4_address: 10.0.0.2
-  routing_details:
-    routing_protocol: bgp
-    bgp:
-      auth: false
-      bfd: true
-      hold_interval: 240
-      keep_alive_interval: 60
-      fabric1_details:
-        advertise_default_route: true
-        ipv4_peering_details:
-          ipv4_route_map_in: rm-in
-          ipv4_route_map_out: rm-out
-      fabric2_details:
-        advertise_default_route: true
-        ipv4_peering_details:
-          ipv4_route_map_in: rm-in
-          ipv4_route_map_out: rm-out
+# L3Out names for SUBINTERFACE type tests
+test_l3out_bgp_subif_name: ansible-test-l3out-bgp-subif
+test_l3out_static_subif_name: ansible-test-l3out-static-subif
 
-l3out_static:
-  name: "{{ test_l3out_static_name }}"
-  fabric1_name: "{{ test_fabric1_name }}"
-  fabric2_name: "{{ test_fabric2_name }}"
-  vrf1_name: "{{ test_vrf1_name }}"
-  vrf2_name: "{{ test_vrf2_name }}"
-  configured_fabrics: fabric1
-  ip_version: ipv4
-  connectivity_details:
-    routing_interface_type: subInterface
-    links:
-      - vlan_id: 100
-        mtu: 1500
-        ipv4_mask_length: 24
-        switch1_details:
-          switch_id: "{{ test_switch1_id }}"
-          interface_name: "{{ test_switch1_subif }}.{{ test_subinterface_vlan_id }}"
-          interface_ipv4_address: 192.168.100.1
-          interface_description: "Link to external network"
-        switch2_details:
-          switch_id: "{{ test_switch2_id }}"
-          interface_name: "{{ test_switch2_subif }}.{{ test_subinterface_vlan_id }}"
-          interface_ipv4_address: 192.168.100.2
-          interface_description: "Link from DC1"
-  routing_details:
-    routing_protocol: static
-    static:
-      fabric1_static_routes:
-        - ip_version: ipv4
-          ip_prefix: 0.0.0.0/0
-          next_hop: 192.168.100.254
-          switch_ids:
-            - "{{ test_switch1_id }}"
-          route_preference: 1
+# L3Out names for SVI type tests
+test_l3out_bgp_svi_name: ansible-test-l3out-bgp-svi
+test_l3out_static_svi_name: ansible-test-l3out-static-svi
 
-l3out_static_replaced:
-  name: "{{ test_l3out_static_name }}"
-  fabric1_name: "{{ test_fabric1_name }}"
-  fabric2_name: "{{ test_fabric2_name }}"
-  vrf1_name: "{{ test_vrf1_name }}"
-  vrf2_name: "{{ test_vrf2_name }}"
-  configured_fabrics: both
-  ip_version: ipv4
-  connectivity_details:
-    routing_interface_type: routed
-    links:
-      - mtu: 9216
-        ipv4_mask_length: 30
-        switch1_details:
-          switch_id: "{{ test_switch1_id }}"
-          interface_name: "{{ test_switch1_interface }}"
-          interface_ipv4_address: 10.0.1.1
-        switch2_details:
-          switch_id: "{{ test_switch2_id }}"
-          interface_name: "{{ test_switch2_interface }}"
-          interface_ipv4_address: 10.0.1.2
-  routing_details:
-    routing_protocol: bgp
-    bgp:
-      bfd: false
-      fabric1_details:
-        advertise_default_route: false
+# Interface variables for ROUTED type (single interface pair)
+test_switch1_interface_routed: "{{ nd_test_switch1_interface_routed | default('Ethernet1/1') }}"
+test_switch2_interface_routed: "{{ nd_test_switch2_interface_routed | default('Ethernet1/2') }}"
 
-l3out_svi:
-  name: "{{ test_l3out_svi_name }}"
-  fabric1_name: "{{ test_fabric1_name }}"
-  fabric2_name: "{{ test_fabric2_name }}"
-  vrf1_name: "{{ test_vrf1_name }}"
-  vrf2_name: "{{ test_vrf2_name }}"
-  configured_fabrics: both
-  ip_version: both
-  connectivity_details:
-    routing_interface_type: svi
-    links:
-      - vlan_id: 200
-        mtu: 9216
-        ipv4_mask_length: 24
-        ipv6_prefix_length: 64
-        ipv4_pim: true
-        switch1_details:
-          switch_id: "{{ test_switch1_id }}"
-          interface_name: Vlan200
-          interface_ipv4_address: 10.200.0.1
-          interface_ipv6_address: "2001:db8:200::1"
-        switch2_details:
-          switch_id: "{{ test_switch2_id }}"
-          interface_name: Vlan200
-          interface_ipv4_address: 10.200.0.2
-          interface_ipv6_address: "2001:db8:200::2"
-  routing_details:
-    routing_protocol: bgp
-    bgp:
-      bfd: true
-      fabric1_details:
-        advertise_host_routes: true
-        ipv4_peering_details:
-          ipv4_route_map_in: rm-v4-in
-          ipv4_route_map_out: rm-v4-out
-        ipv6_peering_details:
-          ipv6_route_map_in: rm-v6-in
-          ipv6_route_map_out: rm-v6-out
+# Alternate interface variables for ROUTED type (used for replacement testing to avoid conflicts)
+test_switch1_interface_routed_alt: "{{ nd_test_switch1_interface_routed_alt | default('Ethernet1/5') }}"
+test_switch2_interface_routed_alt: "{{ nd_test_switch2_interface_routed_alt | default('Ethernet1/6') }}"
+
+# Interface variables for SUBINTERFACE type (different port pair to avoid conflicts)
+test_switch1_interface_subif: "{{ nd_test_switch1_interface_subif | default('Ethernet1/3') }}"
+test_switch2_interface_subif: "{{ nd_test_switch2_interface_subif | default('Ethernet1/3') }}"
+
+# Alternate interface variables for SUBINTERFACE type (used for replacement testing to avoid conflicts)
+test_switch1_interface_subif_alt: "{{ nd_test_switch1_interface_subif_alt | default('Ethernet1/7') }}"
+test_switch2_interface_subif_alt: "{{ nd_test_switch2_interface_subif_alt | default('Ethernet1/8') }}"
+
+# Interface variables for SVI type (uses VLAN interface - no conflict)
+test_vlan_id_svi: "{{ nd_test_vlan_id_svi | default(200) | int }}"
+
+# Alternate VLAN variables for SVI type (used for replacement testing to avoid conflicts)
+test_vlan_id_svi_alt: "{{ nd_test_vlan_id_svi_alt | default(201) | int }}"
+
+# ============================================================================
+# LINK CONFIGURATION VARIABLES
+# ============================================================================
+# These variables parameterize link creation/deletion for different test types.
+# Used in link tasks to maintain proper link identification while avoiding
+# hardcoded values.
+
+# SUBINTERFACE Link Configuration (eBGP for both BGP and Static tests)
+# Note: Link uses eBGP as base connectivity, L3Out defines actual routing
+# Merge/deletion links use a separate subnet from replacement links (.100/.101).
+link_subif_bgp_asn_local: "{{ nd_link_subif_bgp_asn_local | default(10001) }}"
+link_subif_bgp_asn_remote: "{{ nd_link_subif_bgp_asn_remote | default(10003) }}"
+link_subif_ip_local: "{{ nd_link_subif_ip_local | default('192.168.102.1') }}"
+link_subif_ip_remote: "{{ nd_link_subif_ip_remote | default('192.168.102.2') }}"
+link_subif_mtu: "{{ nd_link_subif_mtu | default(9216) }}"
+# L3Out configurations for REPLACED state tests
+# This file contains target configurations for protocol replacement tests
+# - BGP → Static replacements
+# - Static → BGP replacements
+# Organized by interface type: routed, subinterface (subif), and SVI
+#
+# IMPORTANT: These configs use TYPE-SPECIFIC L3Out names and interfaces
+# to avoid resource conflicts during sequential test execution.
+
+# ============================================================================
+# ROUTED INTERFACE TYPE - REPLACEMENT TARGETS
+# ============================================================================

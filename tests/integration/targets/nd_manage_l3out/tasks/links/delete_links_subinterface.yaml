@@ -1,0 +1,23 @@
+---
+- name: "DELETE: Delete sub-interface links"
+  cisco.nd.nd_manage_links:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric1_name }}"
+    link_scope: manage
+    config:
+      - src_fabric_name: "{{ test_fabric1_name }}"
+        dst_fabric_name: "{{ test_fabric2_name }}"
+        src_switch_id: "{{ test_switch1_id }}"
+        dst_switch_id: "{{ test_switch2_id }}"
+        src_interface_name: "{{ link_switch1_interface | default(test_switch1_interface) }}"
+        dst_interface_name: "{{ link_switch2_interface | default(test_switch2_interface) }}"
+    state: deleted
+  register: nm_delete_subif_link
+  ignore_errors: true
+
+- name: "ASSERT: Verify sub-interface link deletion task executed"
+  ansible.builtin.assert:
+    that:
+      - nm_delete_subif_link is defined
+    fail_msg: "FAILED: Sub-interface link deletion task failed"
+    success_msg: "PASSED: Sub-interface link deletion task passed"

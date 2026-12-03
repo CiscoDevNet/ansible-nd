@@ -1,0 +1,29 @@
+---
+# Latest nd_manage_l3out integration tests - DELETED STATE - MODULAR DESIGN
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+#
+# This file orchestrates deletion tests for all interface types.
+# Each interface type is isolated in its own file with:
+# - Link creation (type-specific)
+# - Deletion tests (single and bulk)
+# - Idempotency verification
+# - Cleanup (delete links)
+
+- name: "Test BGP Routed L3Out Deletions"
+  ansible.builtin.include_tasks: deleted/bgp_routed.yaml
+
+- name: "Test BGP Subinterface L3Out Deletions"
+  ansible.builtin.include_tasks: deleted/bgp_subif.yaml
+
+- name: "Test BGP SVI L3Out Deletions"
+  ansible.builtin.include_tasks: deleted/bgp_svi.yaml
+
+- name: "Test Static Routed L3Out Deletions"
+  ansible.builtin.include_tasks: deleted/static_routed.yaml
+
+- name: "Test Static Subinterface L3Out Deletions"
+  ansible.builtin.include_tasks: deleted/static_subif.yaml
+
+- name: "Test Static SVI L3Out Deletions"
+  ansible.builtin.include_tasks: deleted/static_svi.yaml
