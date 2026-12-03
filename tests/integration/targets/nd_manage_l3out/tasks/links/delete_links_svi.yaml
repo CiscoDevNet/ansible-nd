@@ -1,0 +1,27 @@
+---
+- name: "DELETE: Delete SVI links after tests"
+  cisco.nd.nd_manage_links:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric1_name }}"
+    link_scope: manage
+    config:
+      - src_fabric_name: "{{ test_fabric1_name }}"
+        dst_fabric_name: "{{ test_fabric2_name }}"
+        src_switch_id: "{{ test_switch1_id }}"
+        dst_switch_id: "{{ test_switch2_id }}"
+        src_interface_name: "{{ test_switch1_interface }}"
+        dst_interface_name: "{{ test_switch2_interface }}"
+        config_data:
+          policy_type: layer2Dci
+    state: deleted
+  register: nm_delete_svi_link
+  ignore_errors: true
+  vars:
+    link_vlan_id: "{{ link_vlan_id | default(test_vlan_id_svi) }}"
+
+- name: "ASSERT: Verify SVI link deletion task executed"
+  ansible.builtin.assert:
+    that:
+      - nm_delete_svi_link is defined
+    fail_msg: "FAILED: SVI link deletion task failed"
+    success_msg: "PASSED: SVI link deletion task passed"

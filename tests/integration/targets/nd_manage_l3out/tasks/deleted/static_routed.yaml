@@ -1,0 +1,214 @@
+---
+# Static Routed L3Out - Deletion Tests
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+#
+# This file handles deletion test scenarios for static routed L3Out:
+# - Direct deletion (without prior detach)
+# - Deletion after detach operation
+# - Idempotent deletion verification
+# - Bulk deletion with multiple L3Outs
+# - Complete link setup and cleanup
+
+# --- PHASE 1: PRE-CLEANUP - Ensure clean state ---
+- name: "PRE-CLEANUP: Delete all Static routed L3Outs (if they exist)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+      - name: "{{ l3out_bgp_routed.name }}"
+    state: deleted
+  register: pre_cleanup_delete_l3out_result
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Delete routed links (if they exist)"
+  ansible.builtin.include_tasks: ../links/delete_links_routed.yaml
+  vars:
+    link_switch1_interface: "{{ test_switch1_interface_routed }}"
+    link_switch2_interface: "{{ test_switch2_interface_routed }}"
+  ignore_errors: true
+
+# --- PHASE 2: CREATE - Setup resources for testing ---
+- name: "SETUP: Create prerequisite routed links for deletion tests"
+  ansible.builtin.include_tasks: ../links/create_link_routed.yaml
+
+# ============================================================================
+# SCENARIO 1: Direct Deletion (Unattached)
+# ============================================================================
+
+- name: "DELETED Static routed: Create L3Out for unattached deletion test"
+  cisco.nd.nd_manage_l3out: &delete_static_routed_create
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_routed }}"
+    state: merged
+  register: nm_deleted_static_routed_create
+
+- name: "DELETED Static routed: Delete without detach (check mode)"
+  cisco.nd.nd_manage_l3out: &delete_static_routed_unattached
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+    state: deleted
+  check_mode: true
+  register: cm_deleted_static_routed_unattached
+
+- name: "DELETED Static routed: Delete without detach (normal mode)"
+  cisco.nd.nd_manage_l3out: *delete_static_routed_unattached
+  register: nm_deleted_static_routed_unattached
+
+- name: "DELETED Static routed: Verify unattached deletion"
+  ansible.builtin.assert:
+    that:
+      - nm_deleted_static_routed_create is changed
+      - cm_deleted_static_routed_unattached is changed
+      - nm_deleted_static_routed_unattached is changed
+
+# --- Idempotent deletion verification ---
+
+- name: "DELETED IDEMPOTENT Static routed: Re-delete already deleted (check mode)"
+  cisco.nd.nd_manage_l3out: *delete_static_routed_unattached
+  check_mode: true
+  register: cm_deleted_static_routed_idem
+
+- name: "DELETED IDEMPOTENT Static routed: Re-delete already deleted (normal mode)"
+  cisco.nd.nd_manage_l3out: *delete_static_routed_unattached
+  register: nm_deleted_static_routed_idem
+
+- name: "DELETED IDEMPOTENT Static routed: Verify no change on re-delete"
+  ansible.builtin.assert:
+    that:
+      - cm_deleted_static_routed_idem is not changed
+      - nm_deleted_static_routed_idem is not changed
+
+# ============================================================================
+# SCENARIO 2: Deletion with Detach (Attached)
+# ============================================================================
+
+- name: "DELETED WITH DETACH Static routed: Recreate for detach test"
+  cisco.nd.nd_manage_l3out: &delete_static_routed_create_for_detach
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_routed }}"
+    state: merged
+  register: nm_deleted_static_routed_create_for_detach
+
+- name: "DELETED WITH DETACH Static routed: Detach before deletion"
+  cisco.nd.nd_manage_l3out: &delete_static_routed_detach
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+        attach: false
+        fabric1_name: "{{ l3out_static_routed.fabric1_name }}"
+        fabric2_name: "{{ l3out_static_routed.fabric2_name }}"
+        vrf1_name: "{{ l3out_static_routed.vrf1_name }}"
+        vrf2_name: "{{ l3out_static_routed.vrf2_name }}"
+        tenant1_name: "{{ l3out_static_routed.tenant1_name }}"
+        tenant2_name: "{{ l3out_static_routed.tenant2_name }}"
+        configured_fabrics: "{{ l3out_static_routed.configured_fabrics }}"
+        ip_version: "{{ l3out_static_routed.ip_version }}"
+        connectivity_details: "{{ l3out_static_routed.connectivity_details }}"
+        routing_details: "{{ l3out_static_routed.routing_details }}"
+    state: merged
+  register: nm_deleted_static_routed_detach
+
+- name: "DELETED WITH DETACH Static routed: Verify detach changed"
+  ansible.builtin.assert:
+    that:
+      - nm_deleted_static_routed_create_for_detach is changed
+      - nm_deleted_static_routed_detach is changed
+
+- name: "DELETED WITH DETACH Static routed: Delete after detach (check mode)"
+  cisco.nd.nd_manage_l3out: &delete_static_routed_after_detach
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+    state: deleted
+  check_mode: true
+  register: cm_deleted_static_routed_after_detach
+
+- name: "DELETED WITH DETACH Static routed: Delete after detach (normal mode)"
+  cisco.nd.nd_manage_l3out: *delete_static_routed_after_detach
+  register: nm_deleted_static_routed_after_detach
+
+- name: "DELETED WITH DETACH Static routed: Verify deletion after detach"
+  ansible.builtin.assert:
+    that:
+      - cm_deleted_static_routed_after_detach is changed
+      - nm_deleted_static_routed_after_detach is changed
+
+# ============================================================================
+# SCENARIO 3: Bulk Deletion (Static + BGP routed)
+# ============================================================================
+
+- name: "DELETED BULK Static/BGP routed: Create both for bulk deletion test"
+  cisco.nd.nd_manage_l3out: &delete_bulk_routed_create
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_routed }}"
+      - "{{ l3out_bgp_routed }}"
+    state: merged
+  register: nm_deleted_bulk_routed_create
+
+- name: "DELETED BULK Static/BGP routed: Delete both (check mode)"
+  cisco.nd.nd_manage_l3out: &delete_bulk_routed
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+      - name: "{{ l3out_bgp_routed.name }}"
+    state: deleted
+  check_mode: true
+  register: cm_deleted_bulk_routed
+
+- name: "DELETED BULK Static/BGP routed: Delete both (normal mode)"
+  cisco.nd.nd_manage_l3out: *delete_bulk_routed
+  register: nm_deleted_bulk_routed
+
+- name: "DELETED BULK Static/BGP routed: Verify bulk deletion"
+  ansible.builtin.assert:
+    that:
+      - nm_deleted_bulk_routed_create is changed
+      - cm_deleted_bulk_routed is changed
+      - nm_deleted_bulk_routed is changed
+
+- name: "DELETED BULK IDEMPOTENT Static/BGP routed: Re-delete both"
+  cisco.nd.nd_manage_l3out: *delete_bulk_routed
+  register: nm_deleted_bulk_routed_idem
+
+- name: "DELETED BULK IDEMPOTENT Static/BGP routed: Verify no change"
+  ansible.builtin.assert:
+    that:
+      - nm_deleted_bulk_routed_idem is not changed
+
+# --- PHASE 3: POST-CLEANUP - Teardown resources ---
+- name: "POST-CLEANUP: Delete all Static routed L3Outs"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+      - name: "{{ l3out_bgp_routed.name }}"
+    state: deleted
+  register: post_cleanup_delete_result
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Verify Static routed L3Out delete"
+  ansible.builtin.debug:
+    msg: "L3Out delete result: {{ post_cleanup_delete_result }}"
+  when: post_cleanup_delete_result.failed | default(false)
+
+- name: "POST-CLEANUP: Delete routed links used by deletion tests"
+  ansible.builtin.include_tasks: ../links/delete_links_routed.yaml
+  vars:
+    link_switch1_interface: "{{ test_switch1_interface_routed }}"
+    link_switch2_interface: "{{ test_switch2_interface_routed }}"
+  ignore_errors: true
+

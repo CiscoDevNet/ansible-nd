@@ -1,0 +1,31 @@
+---
+# Latest nd_manage_l3out integration tests - REPLACED STATE - MODULAR DESIGN
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+#
+# This file orchestrates comprehensive protocol replacement tests for all interface types.
+# Each protocol+interface combination is in its own modular file with:
+# - Link creation (type-specific)
+# - Protocol replacement test (Static -> BGP or BGP -> Static)
+# - Idempotency verification
+# - Cleanup (detach and delete L3Out, delete links)
+
+# --- STATIC TO BGP REPLACEMENTS ---
+- name: "REPLACED: Run bgp_routed.yaml"
+  ansible.builtin.include_tasks: replaced/bgp_routed.yaml
+
+- name: "REPLACED: Run bgp_subif.yaml"
+  ansible.builtin.include_tasks: replaced/bgp_subif.yaml
+
+- name: "REPLACED: Run bgp_svi.yaml"
+  ansible.builtin.include_tasks: replaced/bgp_svi.yaml
+
+# --- BGP TO STATIC REPLACEMENTS ---
+- name: "REPLACED: Run static_routed.yaml"
+  ansible.builtin.include_tasks: replaced/static_routed.yaml
+
+- name: "REPLACED: Run static_subif.yaml"
+  ansible.builtin.include_tasks: replaced/static_subif.yaml
+
+- name: "REPLACED: Run static_svi.yaml"
+  ansible.builtin.include_tasks: replaced/static_svi.yaml

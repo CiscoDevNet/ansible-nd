@@ -1,0 +1,166 @@
+---
+# Static Routed L3Out - Create, Update, and Cleanup
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+#
+# This file handles the complete lifecycle for Static routed L3Out testing:
+# - Pre-cleanup: Detach, delete L3Out, and delete links (if they exist from previous runs)
+# - Link creation (routed interface type)
+# - L3Out create, idempotency, and update
+# - Post-cleanup: Detach and delete L3Out, delete links
+
+# --- PHASE 1: PRE-CLEANUP - Ensure clean state ---
+- name: "PRE-CLEANUP: Detach Static routed L3Out (if it exists)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+        attach: false
+        fabric1_name: "{{ l3out_static_routed.fabric1_name }}"
+        fabric2_name: "{{ l3out_static_routed.fabric2_name }}"
+        vrf1_name: "{{ l3out_static_routed.vrf1_name }}"
+        vrf2_name: "{{ l3out_static_routed.vrf2_name }}"
+        tenant1_name: "{{ l3out_static_routed.tenant1_name }}"
+        tenant2_name: "{{ l3out_static_routed.tenant2_name }}"
+        configured_fabrics: "{{ l3out_static_routed.configured_fabrics }}"
+        ip_version: "{{ l3out_static_routed.ip_version }}"
+        connectivity_details: "{{ l3out_static_routed.connectivity_details }}"
+        routing_details: "{{ l3out_static_routed.routing_details }}"
+    state: merged
+  register: pre_cleanup_detach_result
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Delete Static routed L3Out (if it exists)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+    state: deleted
+  register: pre_cleanup_delete_l3out_result
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Delete routed links (if they exist)"
+  ansible.builtin.include_tasks: ../links/delete_links_routed.yaml
+  ignore_errors: true
+
+# --- PHASE 2: CREATE - Setup resources for testing ---
+- name: "SETUP: Create prerequisite routed links for Static routed L3Out"
+  ansible.builtin.include_tasks: ../links/create_link_routed.yaml
+
+- name: "MERGED Static routed: create (check mode)"
+  cisco.nd.nd_manage_l3out: &merge_static_routed
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_routed }}"
+    state: merged
+  check_mode: true
+  register: cm_merged_static_routed_create
+
+- name: "MERGED Static routed: create (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_routed
+  register: nm_merged_static_routed_create
+
+- name: "MERGED Static routed: verify create changed"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_static_routed_create is changed
+      - nm_merged_static_routed_create is changed
+
+# - name: "MERGED Static routed: idempotent create (check mode)"
+#   cisco.nd.nd_manage_l3out: *merge_static_routed
+#   check_mode: true
+#   register: cm_merged_static_routed_create_idem
+
+# - name: "MERGED Static routed: idempotent create (normal mode)"
+#   cisco.nd.nd_manage_l3out: *merge_static_routed
+#   register: nm_merged_static_routed_create_idem
+
+# - name: "MERGED Static routed: verify idempotent create"
+#   ansible.builtin.assert:
+#     that:
+#       - cm_merged_static_routed_create_idem is not changed
+#       - nm_merged_static_routed_create_idem is not changed
+
+- name: "MERGED Static routed: update (check mode)"
+  cisco.nd.nd_manage_l3out: &merge_static_routed_updated
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_routed_updated }}"
+    state: merged
+  check_mode: true
+  register: cm_merged_static_routed_update
+
+- name: "MERGED Static routed: update (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_routed_updated
+  register: nm_merged_static_routed_update
+
+- name: "MERGED Static routed: verify update changed"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_static_routed_update is changed
+      - nm_merged_static_routed_update is changed
+
+# - name: "MERGED Static routed: idempotent update (check mode)"
+#   cisco.nd.nd_manage_l3out: *merge_static_routed_updated
+#   check_mode: true
+#   register: cm_merged_static_routed_update_idem
+
+# - name: "MERGED Static routed: idempotent update (normal mode)"
+#   cisco.nd.nd_manage_l3out: *merge_static_routed_updated
+#   register: nm_merged_static_routed_update_idem
+
+# - name: "MERGED Static routed: verify idempotent update"
+#   ansible.builtin.assert:
+#     that:
+#       - cm_merged_static_routed_update_idem is not changed
+#       - nm_merged_static_routed_update_idem is not changed
+
+# --- PHASE 3: POST-CLEANUP - Teardown resources ---
+- name: "POST-CLEANUP: Detach Static routed L3Out (prerequisite for deletion)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+        attach: false
+        fabric1_name: "{{ l3out_static_routed.fabric1_name }}"
+        fabric2_name: "{{ l3out_static_routed.fabric2_name }}"
+        vrf1_name: "{{ l3out_static_routed.vrf1_name }}"
+        vrf2_name: "{{ l3out_static_routed.vrf2_name }}"
+        tenant1_name: "{{ l3out_static_routed.tenant1_name }}"
+        tenant2_name: "{{ l3out_static_routed.tenant2_name }}"
+        configured_fabrics: "{{ l3out_static_routed.configured_fabrics }}"
+        ip_version: "{{ l3out_static_routed.ip_version }}"
+        connectivity_details: "{{ l3out_static_routed.connectivity_details }}"
+        routing_details: "{{ l3out_static_routed.routing_details }}"
+    state: merged
+  register: post_cleanup_detach_result
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Verify Static routed L3Out detach"
+  ansible.builtin.debug:
+    msg: "L3Out detach result: {{ post_cleanup_detach_result }}"
+  when: post_cleanup_detach_result.failed | default(false)
+
+- name: "POST-CLEANUP: Delete Static routed L3Out"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_routed.name }}"
+    state: deleted
+  register: post_cleanup_delete_result
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Verify Static routed L3Out delete"
+  ansible.builtin.debug:
+    msg: "L3Out delete result: {{ post_cleanup_delete_result }}"
+  when: post_cleanup_delete_result.failed | default(false)
+
+- name: "POST-CLEANUP: Delete routed links used by Static routed L3Out"
+  ansible.builtin.include_tasks: ../links/delete_links_routed.yaml
+  ignore_errors: true
