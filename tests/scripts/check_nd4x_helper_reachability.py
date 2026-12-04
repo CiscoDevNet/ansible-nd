@@ -73,25 +73,27 @@ def discover_consumers(targets_root: Path = TARGETS_ROOT) -> list[Consumer]:
     return consumers
 
 
-def _dependency_names(meta_path: Path) -> set[str]:
-    if not meta_path.is_file():
-        return set()
-    try:
-        meta = yaml.safe_load(meta_path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError:
-        return set()
-    dependencies = meta.get("dependencies", []) if isinstance(meta, dict) else []
-    if not isinstance(dependencies, list):
-        return set()
-
+def _dependency_names(meta_dir: Path) -> set[str]:
+    """Return dependency names from either Ansible role-meta filename."""
     names: set[str] = set()
-    for dependency in dependencies:
-        if isinstance(dependency, str):
-            names.add(dependency)
-        elif isinstance(dependency, dict):
-            name = dependency.get("role") or dependency.get("name")
-            if isinstance(name, str):
-                names.add(name)
+    for filename in ("main.yml", "main.yaml"):
+        meta_path = meta_dir / filename
+        if not meta_path.is_file():
+            continue
+        try:
+            meta = yaml.safe_load(meta_path.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue
+        dependencies = meta.get("dependencies", []) if isinstance(meta, dict) else []
+        if not isinstance(dependencies, list):
+            continue
+        for dependency in dependencies:
+            if isinstance(dependency, str):
+                names.add(dependency)
+            elif isinstance(dependency, dict):
+                name = dependency.get("role") or dependency.get("name")
+                if isinstance(name, str):
+                    names.add(name)
     return names
 
 
@@ -126,9 +128,11 @@ def contract_errors(
         errors.append(f"no harness consumers found under {TARGETS_ROOT}")
 
     for consumer in consumers:
-        meta_path = consumer.role_path / "meta" / "main.yml"
-        if HELPER_ROLE not in _dependency_names(meta_path):
-            errors.append(f"{consumer.name}: meta/main.yml must depend on role {HELPER_ROLE!r}")
+        meta_dir = consumer.role_path / "meta"
+        if HELPER_ROLE not in _dependency_names(meta_dir):
+            errors.append(
+                f"{consumer.name}: meta/main.yml or meta/main.yaml must depend on role {HELPER_ROLE!r}"
+            )
         outdated_calls = [call for call in consumer.calls if call[2] not in NEW_CALLS]
         if outdated_calls:
             examples = ", ".join(f"{_display_path(path, repo_root)}:{line_number} ({call})" for path, line_number, call in outdated_calls[:3])
@@ -155,7 +159,7 @@ def run_loader_smoke(
         consumer_role = consumer_roles_root / "nd4x_loader_probe"
         (consumer_role / "meta").mkdir(parents=True)
         (consumer_role / "tasks").mkdir()
-        (consumer_role / "meta" / "main.yml").write_text(
+        (consumer_role / "meta" / "main.yaml").write_text(
             "---\ndependencies:\n  - role: nd4x_test_helpers\n",
             encoding="utf-8",
         )
