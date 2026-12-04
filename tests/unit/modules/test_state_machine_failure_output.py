@@ -23,10 +23,10 @@ class _ModuleExit(SystemExit):
 class _CapturingModule(MockAnsibleModule):
     _socket_path = "/unused/fake-ansible-socket"
 
-    def __init__(self, config, ignore_errors):
+    def __init__(self, config, ignore_errors, *, state="merged"):
         super().__init__()
         self.params = {
-            "state": "merged",
+            "state": state,
             "config": config,
             "output_level": "normal",
             "ignore_errors": ignore_errors,
@@ -40,7 +40,7 @@ class _CapturingModule(MockAnsibleModule):
         raise _ModuleExit(True, {"msg": msg, **output})
 
 
-def _run_module(monkeypatch, module, config, ignore_errors, send):
+def _run_module(monkeypatch, module, config, ignore_errors, send, *, state="merged"):
     """Run the real module, sender, response handler and state machine without a controller."""
 
     class _SimulatedConnection:
@@ -53,7 +53,7 @@ def _run_module(monkeypatch, module, config, ignore_errors, send):
         def send_request(self, verb, path, payload=None):
             return send(verb, path, json.loads(payload) if payload is not None else None)
 
-    monkeypatch.setattr(module, "AnsibleModule", lambda **_kwargs: _CapturingModule(config, ignore_errors))
+    monkeypatch.setattr(module, "AnsibleModule", lambda **_kwargs: _CapturingModule(config, ignore_errors, state=state))
     monkeypatch.setattr(sender_nd, "Connection", _SimulatedConnection)
     with pytest.raises(_ModuleExit) as result:
         module.main()
@@ -241,6 +241,183 @@ def test_fabric_update_group_reports_attach_when_following_settings_write_fails(
     assert attachment["outcome"] == "succeeded"
     assert attachment["effect_confirmed"] is True
     assert attachment["after_known"] is False
+
+
+def _fabric_group_record(name, switch_ids):
+    return {
+        "updateGroupName": name,
+        "updateGroupSwitches": switch_ids,
+        "execution": "parallel",
+        "contingency": "continue",
+        "analysis": "noAnalysis",
+        "isMaintenance": False,
+        "isDisruptiveUpdate": False,
+    }
+
+
+@pytest.mark.parametrize("state,first_action", [("merged", "attachGroup"), ("deleted", "detachGroup")])
+@pytest.mark.parametrize("acknowledgement", ["empty", "foreign", "duplicate", "rejected"])
+def test_fabric_update_group_requires_exact_membership_receipt(fabric_context, monkeypatch, state, first_action, acknowledgement):
+    groups = {
+        "group-a": _fabric_group_record("group-a", ["FDO1"]),
+        **({"group-next": _fabric_group_record("group-next", ["FDO2"])} if state == "deleted" else {}),
+    }
+    requests = []
+    response_keys = {"attachGroup": "attachUpdateGroups", "detachGroup": "detachUpdateGroups"}
+
+    def send(verb, path, payload):
+        operation = path.rsplit("/", 1)[-1]
+        requests.append((verb, operation))
+        if (verb, operation) == ("GET", "updateGroups"):
+            return _response(200, "OK", {"updateGroups": list(deepcopy(groups).values())})
+        if verb == "GET":
+            return _response(200, "OK", deepcopy(groups[operation]))
+        if verb == "PUT":
+            groups[operation] = payload
+            return _response(200, "OK", {})
+
+        assert verb == "POST" and operation in response_keys
+        key = response_keys[operation]
+        (entry,) = payload[key]
+        name = entry["updateGroupName"]
+        first = operation == first_action and name == "group-a"
+        if first and acknowledgement == "rejected":
+            message_key = "warningMessage" if operation == "attachGroup" else "message"
+            return _response(207, "Multi-Status", {key: [{"updateGroupName": name, "status": "failed", message_key: "simulated membership rejection"}]})
+
+        if operation == "attachGroup":
+            groups[name]["updateGroupSwitches"].extend(entry["switchIds"])
+        else:
+            remaining = [switch_id for switch_id in groups[name]["updateGroupSwitches"] if switch_id not in entry["switchIds"]]
+            if remaining:
+                groups[name]["updateGroupSwitches"] = remaining
+            else:
+                del groups[name]
+        rows = [{"updateGroupName": name, "status": "success"}]
+        if first and acknowledgement == "empty":
+            rows = []
+        elif first and acknowledgement == "foreign":
+            rows = [{"updateGroupName": "foreign-group", "status": "success"}]
+        elif first and acknowledgement == "duplicate":
+            rows = rows * 2
+        return _response(207, "Multi-Status", {key: rows})
+
+    config = [{"update_group_name": "group-a", "update_group_switches": ["192.0.2.2"], "execution": "serial"}]
+    if state == "deleted":
+        config = [{"update_group_name": name} for name in groups]
+    result = _run_module(monkeypatch, nd_fabric_update_group, config, False, send, state=state)
+    output = result.output
+
+    assert requests == [("GET", "updateGroups"), ("GET", "group-a"), ("POST", first_action)], output.get("msg")
+    assert result.failed
+    assert output["changed"] is False
+    if acknowledgement == "rejected":
+        assert "simulated membership rejection" in output["msg"]
+        assert groups["group-a"]["updateGroupSwitches"] == ["FDO1"]
+        assert output["after"] == output["before"]
+        assert not output.get("may_have_changed")
+    else:
+        if state == "deleted":
+            assert set(groups) == {"group-next"}
+        else:
+            assert set(groups["group-a"]["updateGroupSwitches"]) == {"FDO1", "FDO2"}
+            assert groups["group-a"]["execution"] == "parallel"
+        assert output["may_have_changed"] is True
+        assert output["after_status"] == "unknown"
+        assert "group-a" in output["unknown_identifiers"]
+        assert "after" not in output and "diff" not in output
+
+
+@pytest.mark.parametrize("moves_existing_member", [False, True], ids=["unassigned-member", "cross-group-move"])
+def test_fabric_update_group_reconciles_confirmed_membership_update(fabric_context, monkeypatch, moves_existing_member):
+    groups = {"group-b": _fabric_group_record("group-b", ["FDO2"])}
+    if moves_existing_member:
+        groups["group-a"] = _fabric_group_record("group-a", ["FDO1"])
+    requests = []
+
+    def send(verb, path, payload):
+        operation = path.rsplit("/", 1)[-1]
+        requests.append((verb, operation))
+        if (verb, operation) == ("GET", "updateGroups"):
+            return _response(200, "OK", {"updateGroups": list(deepcopy(groups).values())})
+        if (verb, operation) == ("GET", "group-b"):
+            return _response(200, "OK", deepcopy(groups["group-b"]))
+        if (verb, operation) == ("PUT", "group-b"):
+            assert set(payload["updateGroupSwitches"]) == {"FDO1", "FDO2"}
+            groups["group-b"] = deepcopy(payload)
+            return _response(200, "OK", {})
+
+        assert (verb, operation) == ("POST", "attachGroup")
+        (entry,) = payload["attachUpdateGroups"]
+        assert entry["updateGroupName"] == "group-b"
+        assert entry["switchIds"] == ["FDO1"]
+        if moves_existing_member:
+            del groups["group-a"]
+        groups["group-b"]["updateGroupSwitches"].extend(entry["switchIds"])
+        return _response(207, "Multi-Status", {"attachUpdateGroups": [{"updateGroupName": "group-b", "status": "success"}]})
+
+    config = [{"update_group_name": "group-b", "update_group_switches": ["192.0.2.1", "192.0.2.2"]}]
+    result = _run_module(monkeypatch, nd_fabric_update_group, config, False, send)
+    output = result.output
+
+    assert requests == [("GET", "updateGroups"), ("GET", "group-b"), ("POST", "attachGroup"), ("PUT", "group-b")], output.get("msg")
+    assert not result.failed
+    assert output["changed"] is True
+    assert set(groups["group-b"]["updateGroupSwitches"]) == {"FDO1", "FDO2"}
+    if moves_existing_member:
+        assert "group-a" not in groups
+        assert output["after_status"] == "unknown"
+        assert "group-b" in output["unknown_identifiers"]
+        assert "after" not in output and "diff" not in output
+        (attachment,) = output["action_results"]
+        assert attachment["correlation"][0]["possible_source_groups"] == ["group-a"]
+    else:
+        assert output["after_status"] == "confirmed"
+        (group,) = output["after"]
+        assert group["update_group_name"] == "group-b"
+        assert set(group["update_group_switches"]) == {"192.0.2.1", "192.0.2.2"}
+
+
+def test_fabric_update_group_retains_attach_success_when_detach_unconfirmed(fabric_context, monkeypatch):
+    group = _fabric_group_record("group-a", ["FDO1"])
+    requests = []
+
+    def send(verb, path, payload):
+        operation = path.rsplit("/", 1)[-1]
+        requests.append((verb, operation))
+        if (verb, operation) == ("GET", "updateGroups"):
+            return _response(200, "OK", {"updateGroups": [deepcopy(group)]})
+        if (verb, operation) == ("GET", "group-a"):
+            return _response(200, "OK", deepcopy(group))
+        if (verb, operation) == ("POST", "attachGroup"):
+            (entry,) = payload["attachUpdateGroups"]
+            assert entry["updateGroupName"] == "group-a"
+            assert entry["switchIds"] == ["FDO2"]
+            group["updateGroupSwitches"].extend(entry["switchIds"])
+            return _response(207, "Multi-Status", {"attachUpdateGroups": [{"updateGroupName": "group-a", "status": "success"}]})
+
+        assert (verb, operation) == ("POST", "detachGroup")
+        (entry,) = payload["detachUpdateGroups"]
+        assert entry["updateGroupName"] == "group-a"
+        assert entry["switchIds"] == ["FDO1"]
+        group["updateGroupSwitches"].remove("FDO1")
+        return _response(207, "Multi-Status", {"detachUpdateGroups": []})
+
+    config = [{"update_group_name": "group-a", "update_group_switches": ["192.0.2.2"], "execution": "serial"}]
+    result = _run_module(monkeypatch, nd_fabric_update_group, config, False, send, state="replaced")
+    output = result.output
+
+    assert requests == [("GET", "updateGroups"), ("GET", "group-a"), ("POST", "attachGroup"), ("POST", "detachGroup")], output.get("msg")
+    assert result.failed
+    assert "Incomplete detachUpdateGroups response" in output["msg"]
+    assert group["updateGroupSwitches"] == ["FDO2"]
+    assert group["execution"] == "parallel"
+    assert output["changed"] is True
+    assert output["after_status"] == "unknown"
+    assert "after" not in output and "diff" not in output
+    (attachment,) = output["action_results"]
+    assert attachment["effect_confirmed"] is True
+    assert attachment["correlation"][0]["source"] == "attachGroup"
 
 
 @pytest.mark.parametrize("ignore_errors", [False, True])

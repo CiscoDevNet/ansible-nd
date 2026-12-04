@@ -36,7 +36,7 @@ ND apply the change and return `success` instead.
 from __future__ import annotations
 
 import ipaddress
-from collections import Counter
+from collections import defaultdict
 from typing import Any, ClassVar, Type
 
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.base import NDEndpointBaseModel
@@ -376,57 +376,53 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
             "forceCreated": model_instance.force_created,
         }
 
-    def _attach(self, attach_items: list[dict], *, check_status: bool = True) -> ResponseType:
-        """
-        # Summary
-
-        POST `attachGroup` with the supplied `attachUpdateGroups` items. Bulk create checks the
-        returned statuses after collecting per-group evidence.
-
-        ## Raises
-
-        ### RuntimeError
-
-        - If the request fails or any per-item status is not `success`.
-        """
+    def _attach(self, attach_items: list[dict]) -> ResponseType:
+        """Send an attach request for the caller to correlate with its group operations."""
         api_endpoint = self._configure_endpoint(self.create_endpoint())
-        result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data={"attachUpdateGroups": attach_items})
-        if check_status:
-            self._raise_on_207_action_errors(result, "attachUpdateGroups", "warningMessage")
-        return result
+        return self._request(path=api_endpoint.path, verb=api_endpoint.verb, data={"attachUpdateGroups": attach_items})
 
     def prepare_mutations(self, existing: NDConfigCollection, proposed: NDConfigCollection, check_mode: bool = False) -> None:
         """Keep the tracked groups, including updates accepted before the bulk attach."""
         self._existing_update_groups = existing
 
-    def _groups_with_independent_membership(
-        self, complete_groups: set[str], model_instances: list[FabricUpdateGroupModel], attach_items: list[dict]
-    ) -> set[str]:
-        """Exclude groups whose attachment may have moved switches between groups."""
-        existing_switches = set()
+    def _membership_overlaps(self, requested_switches: dict[str, set[str]]) -> dict[str, set[str]]:
+        """Find other groups whose membership an attachment could change."""
+        owners_by_switch: dict[str, set[str]] = defaultdict(set)
+        unknown_membership = set()
         for group in self._existing_update_groups or ():
             if group.update_group_switches is None:
-                return set()
-            existing_switches.update(group.update_group_switches)
+                unknown_membership.add(group.update_group_name)
+                continue
+            for switch in group.update_group_switches:
+                owners_by_switch[switch].add(group.update_group_name)
+        for group_name, switches in requested_switches.items():
+            for switch in switches:
+                owners_by_switch[switch].add(group_name)
 
-        # GET projects known switch IDs to their inventory IPs. Include both forms
-        # from the request to compare against the projected IPs and raw switch IDs.
-        requested_switches = {
-            model.update_group_name: set(attach_item["switchIds"]) | set(model.update_group_switches or [])
-            for model, attach_item in zip(model_instances, attach_items)
-        }
-        counts = Counter(switch for switches in requested_switches.values() for switch in switches)
-        return {
-            name
-            for name in complete_groups
-            if not (requested_switches[name] & existing_switches) and all(counts[switch] == 1 for switch in requested_switches[name])
-        }
+        overlaps = {}
+        for group_name, switches in requested_switches.items():
+            other_groups = set(unknown_membership)
+            for switch in switches:
+                other_groups.update(owners_by_switch[switch])
+            other_groups.discard(group_name)
+            if other_groups:
+                overlaps[group_name] = other_groups
+        return overlaps
 
     @staticmethod
-    def _bulk_attach_result(response: ResponseType, group_names: list[str], complete_groups: set[str]) -> MutationResult:
-        """Correlate exact attach responses and separate attachment from completed settings."""
+    def _group_action_result(
+        response: ResponseType,
+        response_key: str,
+        group_names: list[str],
+        complete_groups: set[str],
+        *,
+        creates_groups: bool = False,
+    ) -> MutationResult:
+        """Correlate one attach or detach acknowledgement to each requested group."""
+        attach = response_key == "attachUpdateGroups"
+        message_key = "warningMessage" if attach else "message"
         rows_by_name: dict[str, list[dict]] = {name: [] for name in group_names}
-        rows = response.get("attachUpdateGroups") if isinstance(response, dict) else None
+        rows = response.get(response_key) if isinstance(response, dict) else None
         protocol_errors: list[str] = []
         if isinstance(rows, list):
             unexpected_row = False
@@ -437,14 +433,14 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
                 else:
                     unexpected_row = True
             if unexpected_row:
-                protocol_errors.append("Unexpected group identifier in attachUpdateGroups response")
+                protocol_errors.append(f"Unexpected group identifier in {response_key} response")
 
         outcomes = []
         for name, matched_rows in rows_by_name.items():
             statuses = tuple(row.get("status") for row in matched_rows)
             if statuses == ("success",):
                 outcome = MutationOutcome.SUCCEEDED
-            elif statuses in (("failed",), ("warning",)):
+            elif statuses == ("failed",) or (attach and statuses == ("warning",)):
                 outcome = MutationOutcome.FAILED
             else:
                 outcome = MutationOutcome.UNKNOWN
@@ -453,19 +449,31 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
                     name,
                     outcome,
                     statuses=statuses,
-                    messages=tuple(row["warningMessage"] for row in matched_rows if isinstance(row.get("warningMessage"), str)),
-                    after_known=outcome is MutationOutcome.FAILED or (outcome is MutationOutcome.SUCCEEDED and name in complete_groups),
+                    messages=tuple(row[message_key] for row in matched_rows if isinstance(row.get(message_key), str)),
+                    # A create warning may reserve a group name without attaching any switches.
+                    after_known=(
+                        outcome is MutationOutcome.FAILED
+                        and not (creates_groups and statuses == ("warning",))
+                        or (outcome is MutationOutcome.SUCCEEDED and name in complete_groups)
+                    ),
                 )
             )
         return MutationResult(tuple(outcomes), tuple(protocol_errors))
 
-    @staticmethod
-    def _membership_change_acknowledged(response: ResponseType, response_key: str, group_name: str) -> bool:
-        """Require the action response to name and acknowledge the requested group."""
-        rows = response.get(response_key) if isinstance(response, dict) else None
-        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-            return False
-        return rows[0].get("updateGroupName") == group_name and rows[0].get("status") == "success"
+    def _require_group_acknowledgements(self, response: ResponseType, response_key: str, result: MutationResult) -> None:
+        """Stop later writes unless the action acknowledged each requested group."""
+        message_key = "warningMessage" if response_key == "attachUpdateGroups" else "message"
+        try:
+            self._raise_on_207_action_errors(response, response_key, message_key)
+        except RuntimeError as error:
+            raise MutationResultError(str(error), result) from error
+
+        unconfirmed = [str(entry.identifier) for entry in result.outcomes if entry.outcome is not MutationOutcome.SUCCEEDED]
+        details = list(result.protocol_errors)
+        if unconfirmed:
+            details.append(f"Unconfirmed groups: {', '.join(unconfirmed)}")
+        if details:
+            raise MutationResultError(f"Incomplete {response_key} response: {', '.join(details)}", result)
 
     def _detach(self, detach_items: list[dict]) -> ResponseType:
         """
@@ -481,7 +489,8 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
         """
         api_endpoint = self._configure_endpoint(self.detach_group_endpoint())
         result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data={"detachUpdateGroups": detach_items})
-        self._raise_on_207_action_errors(result, "detachUpdateGroups", "message")
+        receipt = self._group_action_result(result, "detachUpdateGroups", [item["updateGroupName"] for item in detach_items], set())
+        self._require_group_acknowledgements(result, "detachUpdateGroups", receipt)
         return result
 
     def _get_group_raw(self, update_group_name: str) -> dict:
@@ -585,7 +594,7 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
         payload = self._resolve_switches_in_payload(merged.to_payload())
         self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload)
 
-    def create(self, model_instance: FabricUpdateGroupModel, **kwargs) -> ResponseType:
+    def create(self, model_instance: FabricUpdateGroupModel, **kwargs) -> MutationResponseType:
         """
         # Summary
 
@@ -599,9 +608,9 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
         - If a switch IP cannot be resolved, a request fails, or `attachGroup` reports a non-success status.
         """
         try:
-            self._attach([self._attach_item(model_instance)])
-            self._apply_settings(model_instance)
-            return {}
+            return self.create_bulk([model_instance], **kwargs)
+        except MutationResultError as error:
+            raise MutationResultError(f"Create failed for {model_instance.get_identifier_value()}: {error}", error.result) from error
         except Exception as e:
             raise RuntimeError(f"Create failed for {model_instance.get_identifier_value()}: {e}") from e
 
@@ -621,36 +630,46 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
         try:
             attach_items = [self._attach_item(m) for m in model_instances]
             group_names = [item["updateGroupName"] for item in attach_items]
+            requested_switches = {
+                model.update_group_name: set(attach_item["switchIds"]) | set(model.update_group_switches or [])
+                for model, attach_item in zip(model_instances, attach_items)
+            }
+            overlaps = self._membership_overlaps(requested_switches)
             complete_groups = set()
             if self._state not in ("replaced", "overridden"):
                 complete_groups.update(model.update_group_name for model in model_instances if not self._model_has_settings(model))
-            attach_result = self._attach(attach_items, check_status=False)
+            attach_result = self._attach(attach_items)
         except Exception as error:
             raise RuntimeError(f"Bulk create failed: {error}") from error
 
         try:
-            self._raise_on_207_action_errors(attach_result, "attachUpdateGroups", "warningMessage")
-            result = self._bulk_attach_result(attach_result, group_names, complete_groups)
-            unconfirmed_groups = [str(entry.identifier) for entry in result.outcomes if entry.outcome is MutationOutcome.UNKNOWN]
-            if result.protocol_errors or unconfirmed_groups:
-                details = list(result.protocol_errors)
-                if unconfirmed_groups:
-                    details.append(f"Unconfirmed groups: {', '.join(unconfirmed_groups)}")
-                raise RuntimeError(f"Incomplete attachUpdateGroups response: {', '.join(details)}")
+            result = self._group_action_result(attach_result, "attachUpdateGroups", group_names, complete_groups, creates_groups=True)
+            self._require_group_acknowledgements(attach_result, "attachUpdateGroups", result)
             for model_instance in model_instances:
                 self._apply_settings(model_instance)
                 complete_groups.add(model_instance.update_group_name)
         except Exception as error:
-            complete_groups = self._groups_with_independent_membership(complete_groups, model_instances, attach_items)
-            result = self._bulk_attach_result(attach_result, group_names, complete_groups)
+            result = self._group_action_result(attach_result, "attachUpdateGroups", group_names, complete_groups.difference(overlaps), creates_groups=True)
             raise MutationResultError(f"Bulk create failed: {error}", result) from error
 
-        independent_groups = self._groups_with_independent_membership(complete_groups, model_instances, attach_items)
-        if independent_groups != complete_groups:
-            return self._bulk_attach_result(attach_result, group_names, independent_groups)
+        if overlaps:
+            return self._group_action_result(attach_result, "attachUpdateGroups", group_names, complete_groups.difference(overlaps), creates_groups=True)
         return {}
 
-    def update(self, model_instance: FabricUpdateGroupModel, **kwargs) -> ResponseType:
+    @staticmethod
+    def _incomplete_membership_change(group_name: str, actions: list[str], source_groups: set[str]) -> MutationResult:
+        """Report acknowledged steps whose complete group state is uncertain."""
+        evidence = []
+        for action in actions:
+            record: dict[str, Any] = {"source": action, "match": "exact_update_group_name"}
+            if action == "attachGroup" and source_groups:
+                record["possible_source_groups"] = sorted(source_groups)
+            evidence.append(record)
+        return MutationResult(
+            (MutationResourceOutcome(group_name, MutationOutcome.SUCCEEDED, statuses=("success",) * len(actions), evidence=evidence, after_known=False),)
+        )
+
+    def update(self, model_instance: FabricUpdateGroupModel, **kwargs) -> MutationResponseType:
         """
         # Summary
 
@@ -673,8 +692,9 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
           update (e.g. changing `execution` or `reports`) possible without re-listing every switch.
         """
         acknowledged_actions = []
+        source_groups: set[str] = set()
+        update_group_name = model_instance.update_group_name
         try:
-            update_group_name = model_instance.update_group_name
             current_raw = self._get_group_raw(update_group_name)
             desired = model_instance.update_group_switches
             if desired is None:
@@ -688,26 +708,28 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
             to_add = [s for s in desired_ids if s not in current_ids]
             to_remove = [s for s in current_ids if s not in desired_ids]
             if to_add:
+                # Inventory can contain either management IPs or the original switch IDs.
+                added_switches = set(to_add)
+                added_addresses = {address for address, switch_id in zip(desired, desired_ids) if switch_id in added_switches}
+                source_groups = self._membership_overlaps({update_group_name: added_switches | added_addresses}).get(update_group_name, set())
                 response = self._attach([self._attach_item(model_instance, switch_ids=to_add)])
-                if self._membership_change_acknowledged(response, "attachUpdateGroups", update_group_name):
-                    acknowledged_actions.append("attachGroup")
+                receipt = self._group_action_result(response, "attachUpdateGroups", [update_group_name], set())
+                self._require_group_acknowledgements(response, "attachUpdateGroups", receipt)
+                acknowledged_actions.append("attachGroup")
             if to_remove:
-                response = self._detach([{"updateGroupName": update_group_name, "switchIds": to_remove}])
-                if self._membership_change_acknowledged(response, "detachUpdateGroups", update_group_name):
-                    acknowledged_actions.append("detachGroup")
+                self._detach([{"updateGroupName": update_group_name, "switchIds": to_remove}])
+                acknowledged_actions.append("detachGroup")
             self._apply_settings(model_instance, current_raw=current_raw)
+            if source_groups:
+                return self._incomplete_membership_change(update_group_name, acknowledged_actions, source_groups)
             return {}
         except Exception as error:
             message = f"Update failed for {model_instance.get_identifier_value()}: {error}"
             if acknowledged_actions:
-                outcome = MutationResourceOutcome(
-                    update_group_name,
-                    MutationOutcome.SUCCEEDED,
-                    statuses=("success",) * len(acknowledged_actions),
-                    evidence=tuple({"source": action, "match": "exact_update_group_name"} for action in acknowledged_actions),
-                    after_known=False,
-                )
-                raise MutationResultError(message, MutationResult((outcome,))) from error
+                result = self._incomplete_membership_change(update_group_name, acknowledged_actions, source_groups)
+                raise MutationResultError(message, result) from error
+            if isinstance(error, MutationResultError):
+                raise MutationResultError(message, error.result) from error
             raise RuntimeError(message) from error
 
     def delete(self, model_instance: FabricUpdateGroupModel, **kwargs) -> ResponseType:
@@ -733,6 +755,8 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
             else:
                 self._delete_group(update_group_name)
             return {}
+        except MutationResultError as error:
+            raise MutationResultError(f"Delete failed for {model_instance.get_identifier_value()}: {error}", error.result) from error
         except Exception as e:
             raise RuntimeError(f"Delete failed for {model_instance.get_identifier_value()}: {e}") from e
 
