@@ -24,13 +24,11 @@ defaults:
     evidence: ""
     reasons: [owner confirmation has not yet been recorded]
   profile: &profile
-    links: []
-    vpc_pairs: []
     resources: []
     interfabric_links: []
-    # managed_domains + runtime_vars are per-profile only; defining them here too makes
-    # every `<<: *profile` override a YAML duplicate key ("Using last defined value only").
-    timeouts: *normal_timeouts
+    # Removed: links, vpc_pairs, timeouts are per-profile only and would create YAML duplicate key
+    # warnings when overridden in individual profiles. managed_domains + runtime_vars are also
+    # per-profile only. Each profile that needs these must define them explicitly.
     restore: *restore
     confirmation: *pending
 

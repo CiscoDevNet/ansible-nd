@@ -106,6 +106,16 @@ class MaintenanceModeOrchestrator(NDBaseInterfaceOrchestrator[MaintenanceModeMod
     # second list GET).
     _snapshot_switch_ids: dict[str, str] | None = None
 
+    def preflight(self, model_instances) -> None:
+        """
+        Override base class preflight validation.
+        
+        query_all() already validates every switch_ip and rejects switches in migration mode,
+        so this override bypasses the base class's attribute access on model.switch_ip (which
+        doesn't exist on MaintenanceModeModel; it only exists on switches[*].switch_ip).
+        """
+        return None
+
     # ------------------------------------------------------------------ #
     # CRUD method overrides (action-shaped semantics)
     # ------------------------------------------------------------------ #

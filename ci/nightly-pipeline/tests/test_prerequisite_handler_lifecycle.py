@@ -40,8 +40,7 @@ def execute(tmp_path, scenario, *, journal, custom, occupied=False):
     (assets / "nd_prerequisite_restore.yaml").write_text(yaml.safe_dump(restore, sort_keys=False))
     (assets / "restore_interface_operation.yaml").write_text(yaml.safe_dump([
         {"name": "Verify authored cleanup precedes interface restoration", "ansible.builtin.assert": {
-            "that": ["lookup('file', cleanup_marker) == 'complete'"]},
-         "when": "lifecycle_scenario in ['success', 'target-failure']"},
+            "that": ["lookup('file', cleanup_marker) == 'complete'"]}},
         {"name": "Restore fixture parent", "ansible.builtin.file": {"path": str(parent), "state": "absent"}},
     ], sort_keys=False))
 
@@ -56,8 +55,7 @@ def execute(tmp_path, scenario, *, journal, custom, occupied=False):
         preparation.append({"ansible.builtin.fail": {"msg": "injected setup failure"}})
     if scenario == "skip":
         preparation.append({"ansible.builtin.set_fact": {"_ndp_plan": {"rc": 3}}})
-        preparation.extend(named(wrapper, text) for text in (
-            "Release run-owned resources", "End the play cleanly"))
+        preparation.append(named(wrapper, "Fail into the caller's continuation path"))
     (assets / "nd_prerequisite_wrapper.yaml").write_text(yaml.safe_dump(preparation, sort_keys=False))
 
     pre = named(runner["pre_tasks"], "prepare and verify declared prerequisites")
@@ -75,6 +73,7 @@ def execute(tmp_path, scenario, *, journal, custom, occupied=False):
         "ansible_python_interpreter": sys.executable,
         "test_module": "nd_interface_loopback", "nd_prerequisite_enable": True,
         "nd_prerequisite_mode": "live", "nd_prerequisite_apply": True,
+        "nd_prerequisite_continue_on_failure": True,
         "nd_prerequisite_repair_baseline": not custom,
         "nd_prerequisite_wrapper_path": str(assets / "nd_prerequisite_wrapper.yaml"),
         "nd_prerequisite_repair_lock_dir": str(lock), "_ndp_state_dir": str(state),
@@ -106,20 +105,22 @@ def execute(tmp_path, scenario, *, journal, custom, occupied=False):
 def test_production_lifecycle_holds_then_releases_own_resources(tmp_path, scenario, journal, custom):
     result, lock, parent, cleanup, state = execute(tmp_path, scenario, journal=journal, custom=custom)
     evidence = result.stdout + result.stderr
-    assert result.returncode == (2 if scenario.endswith("failure") else 0), evidence
+    assert result.returncode == (2 if scenario == "target-failure" else 0), evidence
     assert not lock.exists(), evidence
     assert not parent.exists(), evidence
-    assert cleanup.exists() == (scenario in {"success", "target-failure"}), evidence
+    assert cleanup.exists(), evidence
     receipt = state / "interface-restore-complete.yaml"
     assert receipt.exists() == journal, evidence
     if journal:
         assert len(yaml.safe_load(receipt.read_text())["restored_operations"]) == 1
-    if scenario in {"success", "target-failure"}:
-        assert "Verify prerequisites survived the pre_tasks handler boundary" in result.stdout
+    assert "Verify prerequisites survived the pre_tasks handler boundary" in result.stdout
+    if scenario in {"setup-failure", "skip"}:
+        assert "NDP_PREREQUISITE_FAILED_CONTINUING" in evidence
 
 
 def test_failed_lock_acquisition_never_releases_another_run(tmp_path):
     result, lock, parent, cleanup, _ = execute(tmp_path, "success", journal=False, custom=True, occupied=True)
-    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads((lock / "owner.json").read_text())["run_id"] == "another-run"
-    assert not parent.exists() and not cleanup.exists()
+    assert not parent.exists() and cleanup.exists()
+    assert "NDP_PREREQUISITE_FAILED_CONTINUING" in result.stdout

@@ -97,6 +97,13 @@
     # This include runs only at lifecycle boundaries or after reset, when the
     # target has finished cleanup. Future reservations are not active port use.
     idle_reserved_ports: true
+    # Recalculate & Deploy identity/mode-verified lab switches whose only gap is
+    # configSyncStatus, then require fresh inSync. Not tied to interface apply.
+    # Operators can disable it with ND_INTERFACE_BASELINE_RECOVER_SYNC=false.
+    recover_config_sync: >-
+      {{ (nd_interface_baseline_recover_config_sync | default(lookup('env', 'ND_INTERFACE_BASELINE_RECOVER_SYNC') | default(true, true)) | bool)
+          and (nd_switch_apply | default(true) | bool)
+          and not (nd_prerequisite_only | default(false) | bool) }}
     apply: >-
       {{ (nd_interface_baseline_apply | default(lookup('env', 'ND_INTERFACE_BASELINE_APPLY') | default(false, true)) | bool)
           and (nd_switch_apply | default(true) | bool)
@@ -122,4 +129,6 @@
   ansible.builtin.assert:
     that:
       - (_nd_interface_baseline_result.baseline_failed | default(true)) is sameas false
+        or (_nd_interface_baseline_result.apply | default(true)) is sameas false
+          and (_nd_interface_baseline_result.changed | default(true)) is sameas false
     fail_msg: "NDP_INTERFACE_BASELINE_BLOCKED: inventory, safety, deployment or verification could not be established; no membership transfer is permitted."

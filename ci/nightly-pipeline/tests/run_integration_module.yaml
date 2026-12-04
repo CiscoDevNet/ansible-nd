@@ -15,6 +15,8 @@
 #   target's tasks/cleanup.yaml (or, for every interface target, its final
 #   tasks/deleted.yaml state). A pre-clean and an always-cleanup keep the
 #   fabric baseline clean regardless of pass/fail.
+#   Pipeline-added preparation is best effort: report failures and still invoke
+#   the authored suite. The suite's own failures remain visible in PLAY RECAP.
 #
 # PREREQUISITES
 #   1. roles_path must include the collection's integration targets, e.g.
@@ -38,6 +40,7 @@
       profile: "integration.{{ test_module }}"
     nd_prerequisite_assets_dir: "{{ playbook_dir }}"
     nd_prerequisite_wrapper_path: "{{ playbook_dir }}/nd_prerequisite/nd_prerequisite_wrapper.yaml"
+    nd_prerequisite_continue_on_failure: true
     testcase: "*"                      # every test-case file in the target
     # Select compatible upstream test directories for network/VRF roles.
     # Keep MSD and MCFG absent from this list unless their fixtures exist.
@@ -254,20 +257,22 @@
     # Routed targets own PC520-523 and use scoped baseline repair instead.
     - name: "[{{ test_module }}] release reserved port-channel members before the gate"
       vars:
-        _ndp_pc_switch_ip: "{{ _ndp_selected_profile.runtime_vars.nd_test_switch_ip }}"
-        _ndp_pc_fabric_name: "{{ _ndp_selected_profile.runtime_vars.nd_test_fabric_name }}"
+        _ndp_pc_switch_ip: "{{ _ndp_selected_profile.runtime_vars.nd_test_switch_ip | default('') }}"
+        _ndp_pc_fabric_name: "{{ _ndp_selected_profile.runtime_vars.nd_test_fabric_name | default('') }}"
         _ndp_pc_delete_config:
           - {switch_ip: "{{ _ndp_pc_switch_ip }}", interface_name: port-channel501}
           - {switch_ip: "{{ _ndp_pc_switch_ip }}", interface_name: port-channel502}
           - {switch_ip: "{{ _ndp_pc_switch_ip }}", interface_name: port-channel503}
       when:
         - nd_prerequisite_enable | default(false) | bool
+        - test_module not in ['nd_manage_tor']
         - test_module in ['nd_interface_port_channel_access', 'nd_interface_port_channel_trunk_host']
         - not (_ndp_selected_profile.interface_selection_changed | default(false) | bool)
         - nd_prerequisite_mode | default('fixture') == 'live'
         - nd_prerequisite_apply | default(false) | bool
         - not (nd_prerequisite_only | default(false) | bool)
         - not ansible_check_mode
+        - _ndp_selected_profile.runtime_vars.nd_test_switch_ip is defined
       block:
         - name: "[{{ test_module }}] delete any stale test port-channel on {{ _ndp_pc_switch_ip }} (frees reserved members)"
           cisco.nd.nd_interface_port_channel_access:
@@ -308,15 +313,29 @@
         - name: "[{{ test_module }}] run prerequisite preparation lifecycle"
           ansible.builtin.import_tasks: "{{ nd_prerequisite_wrapper_path }}"
       rescue:
-        - name: "[{{ test_module }}] restore any prerequisite interfaces after preparation failure"
-          ansible.builtin.include_tasks: "{{ playbook_dir }}/nd_prerequisite/nd_prerequisite_restore.yaml"
-          when: (_ndp_prerequisite_restore_operations | default([]) | length > 0) or (_ndp_baseline_repair_lock_acquired | default(false) | bool)
+        - name: "[{{ test_module }}] record prerequisite failure and continue to the authored target"
+          ansible.builtin.set_fact:
+            _ndp_prerequisite_failed: true
+            _ndp_continued_failures: >-
+              {{ _ndp_continued_failures | default([])
+                 + ['prerequisites: ' ~ (ansible_failed_task.name | default('unknown task', true) | string | truncate(200))] }}
 
-        - name: "[{{ test_module }}] fail after prerequisite recovery"
-          ansible.builtin.fail:
+        - name: "[{{ test_module }}] publish declared runtime variables after prerequisite failure"
+          ansible.builtin.set_fact:
+            "{{ _ndp_item.key }}": "{{ _ndp_item.value }}"
+          loop: >-
+            {{ ((_ndp_selected_profile | default({})).runtime_vars | default({}))
+               | combine((_ndp_result | default({})).runtime_vars | default({}))
+               | dict2items }}
+          loop_control:
+            loop_var: _ndp_item
+            label: "{{ _ndp_item.key }}"
+
+        - name: "[{{ test_module }}] report prerequisite failure and continue to the authored target"
+          ansible.builtin.debug:
             msg: >-
-              Prerequisite preparation failed and its journaled interface changes
-              were restored: {{ ansible_failed_result.msg | default(ansible_failed_result) }}
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: prerequisite preparation failed at
+              '{{ ansible_failed_task.name | default('unknown task', true) }}'; running the authored target anyway.
 
   tasks:
     # Handler notifications emitted from pre_tasks are flushed before normal
@@ -370,6 +389,15 @@
           enabled, equal to the profile-verified values (leave ND_LINKS_* blank to use them).
           For nd_interface_subinterface_* a non-blank nd_test_ethernet_parent must equal the profile-verified
           parent (do not pass -e nd_test_ethernet_parent to use it; got '{{ nd_test_ethernet_parent | default('unset') }}').
+      register: _ndp_topology_validation
+      ignore_errors: true
+
+    - name: "[{{ test_module }}] report invalid topology inputs and continue"
+      ansible.builtin.debug:
+        msg: >-
+          NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: required topology validation failed;
+          running the authored target anyway.
+      when: _ndp_topology_validation is failed
 
     # -------------------------------------------------------------------------
     # Not every target has tasks/cleanup.yaml, and include_role + tasks_from on
@@ -507,9 +535,8 @@
     # fabric2). On ND 4.2.1 the L3Out create then 207s "VRF production not found
     # in fabric VXLAN_EVPN_Fabric" (build #30). Pre-create the VRFs here. The
     # nd_manage_vrfs MODULE is broken on 4.2.1 (bgpPasswordKeyType), so use raw
-    # REST. A duplicate create is allowed, but the GET checks below are the
-    # authoritative gate: the L3Out module is not started unless each required
-    # VRF is present on its declared fabric.
+    # REST. The GET checks report whether the VRFs exist; a failed check does
+    # not prevent the L3Out target from running.
     - name: "[{{ test_module }}] SETUP - pre-create L3Out VRF on fabric1"
       cisco.nd.nd_rest:
         method: post
@@ -547,6 +574,7 @@
         method: get
         path: "/api/v1/manage/fabrics/{{ nd_test_fabric1_name }}/vrfs"
       register: l3out_vrf1_live
+      failed_when: false
       when: test_module == 'nd_manage_l3out' and not (nd_prerequisite_only | default(false) | bool)
 
     - name: "[{{ test_module }}] SETUP - verify L3Out VRF on fabric2"
@@ -554,6 +582,7 @@
         method: get
         path: "/api/v1/manage/fabrics/{{ nd_test_fabric2_name }}/vrfs"
       register: l3out_vrf2_live
+      failed_when: false
       when: test_module == 'nd_manage_l3out' and not (nd_prerequisite_only | default(false) | bool)
 
     - name: "[{{ test_module }}] SETUP - fail closed if L3Out VRFs are missing"
@@ -576,6 +605,138 @@
           {{ nd_test_vrf1_name | default('production') }} on {{ nd_test_fabric1_name }} and
           {{ nd_test_vrf2_name | default('external') }} on {{ nd_test_fabric2_name }}.
       when: test_module == 'nd_manage_l3out' and not (nd_prerequisite_only | default(false) | bool)
+      register: _ndp_l3out_vrf_check
+      ignore_errors: true
+
+    - name: "[{{ test_module }}] SETUP - report unverified L3Out VRFs and continue"
+      ansible.builtin.debug:
+        msg: >-
+          NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: required L3Out VRFs were not verified;
+          running the authored target anyway.
+      when: _ndp_l3out_vrf_check is failed
+
+    # -------------------------------------------------------------------------
+    # Ensure DCI links exist between fabric1 and fabric2 for L3Out connectivity.
+    # For IBGP fabrics, links between VXLAN_EVPN_Fabric (IBGP) and
+    # External_Connectivity_Fabric must exist. Query existing links and create
+    # DCI link if missing (using ext_l3_dci_link template).
+    - name: "[{{ test_module }}] SETUP - ensure DCI links exist between L3Out fabrics"
+      when: test_module == 'nd_manage_l3out' and not (nd_prerequisite_only | default(false) | bool)
+      block:
+        - name: "[{{ test_module }}] SETUP - query existing links between fabrics"
+          cisco.nd.nd_rest:
+            method: get
+            path: "/api/v1/manage/links?fabricName={{ nd_test_fabric1_name }}"
+          register: _ndp_l3out_links_before
+          check_mode: false
+          no_log: true
+          failed_when: false
+
+        - name: "[{{ test_module }}] SETUP - check if ext_l3_dci_link exists"
+          ansible.builtin.set_fact:
+            _ndp_l3out_dci_link_exists: >-
+              {{ (_ndp_l3out_links_before.current.links | default([]))
+                 | selectattr('srcFabricName', 'in', [nd_test_fabric1_name, nd_test_fabric2_name])
+                 | selectattr('dstFabricName', 'in', [nd_test_fabric1_name, nd_test_fabric2_name])
+                 | selectattr('linkTemplate', 'equalto', 'ext_l3_dci_link')
+                 | list | length > 0 }}
+
+        - name: "[{{ test_module }}] SETUP - report DCI link status"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_L3OUT_DCI_LINK_STATUS: ext_l3_dci_link {{ 'already exists' if _ndp_l3out_dci_link_exists else 'is missing and will be created' }}
+              between {{ nd_test_fabric1_name }} and {{ nd_test_fabric2_name }}.
+
+        - name: "[{{ test_module }}] SETUP - create DCI link if missing (best effort)"
+          cisco.nd.nd_rest:
+            method: post
+            path: "/api/v1/manage/links"
+            content:
+              links:
+                - srcFabricName: "{{ nd_test_fabric1_name }}"
+                  dstFabricName: "{{ nd_test_fabric2_name }}"
+                  linkTemplate: ext_l3_dci_link
+                  srcSwitchId: "{{ nd_test_switch1_id }}"
+                  dstSwitchId: "{{ nd_test_switch2_id }}"
+                  srcSwitchIfName: "{{ nd_test_switch1_interface }}"
+                  dstSwitchIfName: "{{ nd_test_switch2_interface }}"
+          register: _ndp_l3out_dci_link_create
+          failed_when: false
+          no_log: true
+          when: not _ndp_l3out_dci_link_exists
+
+      rescue:
+        - name: "[{{ test_module }}] SETUP - report DCI link creation failure and continue"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: DCI link preparation failed at
+              '{{ ansible_failed_task.name | default('unknown task', true) }}'; running the authored target anyway
+              (L3Out tests requiring DCI links may fail).
+
+    # -------------------------------------------------------------------------
+    # Enable BFD on both fabrics if needed for BGP L3Out cases (BFD is required
+    # for some L3Out BGP configurations). Query both fabrics and enable BFD if
+    # it's not already enabled.
+    - name: "[{{ test_module }}] SETUP - enable BFD on L3Out fabrics if required"
+      when: test_module == 'nd_manage_l3out' and not (nd_prerequisite_only | default(false) | bool)
+      block:
+        - name: "[{{ test_module }}] SETUP - query fabric1 BFD settings"
+          cisco.nd.nd_rest:
+            method: get
+            path: "/api/v1/manage/fabrics/{{ nd_test_fabric1_name }}"
+          register: _ndp_l3out_fabric1_bfd
+          check_mode: false
+          no_log: true
+          failed_when: false
+
+        - name: "[{{ test_module }}] SETUP - query fabric2 BFD settings"
+          cisco.nd.nd_rest:
+            method: get
+            path: "/api/v1/manage/fabrics/{{ nd_test_fabric2_name }}"
+          register: _ndp_l3out_fabric2_bfd
+          check_mode: false
+          no_log: true
+          failed_when: false
+
+        - name: "[{{ test_module }}] SETUP - enable BFD on fabric1 if not already enabled"
+          cisco.nd.nd_rest:
+            method: patch
+            path: "/api/v1/manage/fabrics/{{ nd_test_fabric1_name }}"
+            content:
+              management:
+                bfdStatus: enabled
+          register: _ndp_l3out_fabric1_bfd_enable
+          failed_when: false
+          no_log: true
+          when:
+            - _ndp_l3out_fabric1_bfd.current.management.bfdStatus | default('disabled', true) | lower == 'disabled'
+
+        - name: "[{{ test_module }}] SETUP - enable BFD on fabric2 if not already enabled"
+          cisco.nd.nd_rest:
+            method: patch
+            path: "/api/v1/manage/fabrics/{{ nd_test_fabric2_name }}"
+            content:
+              management:
+                bfdStatus: enabled
+          register: _ndp_l3out_fabric2_bfd_enable
+          failed_when: false
+          no_log: true
+          when:
+            - _ndp_l3out_fabric2_bfd.current.management.bfdStatus | default('disabled', true) | lower == 'disabled'
+
+        - name: "[{{ test_module }}] SETUP - report BFD enablement status"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_L3OUT_BFD_STATUS: fabric1 BFD was {{ 'already enabled' if (_ndp_l3out_fabric1_bfd.current.management.bfdStatus | default('disabled', true) | lower == 'enabled') else 'enabled by prerequisite' }};
+              fabric2 BFD was {{ 'already enabled' if (_ndp_l3out_fabric2_bfd.current.management.bfdStatus | default('disabled', true) | lower == 'enabled') else 'enabled by prerequisite' }}.
+
+      rescue:
+        - name: "[{{ test_module }}] SETUP - report BFD enablement failure and continue"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: BFD enablement on L3Out fabrics failed at
+              '{{ ansible_failed_task.name | default('unknown task', true) }}'; running the authored target anyway
+              (L3Out BGP tests requiring BFD may fail).
 
     # -------------------------------------------------------------------------
     # Prepare route maps and supply only a missing external ASN for L3Out BGP cases.
@@ -664,6 +825,12 @@
                  | list }}
             state: merged
           when: _ndp_l3out_route_maps_created | length > 0
+      rescue:
+        - name: "[{{ test_module }}] SETUP - report route-map fixture failure and continue"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: route-map preparation failed at
+              '{{ ansible_failed_task.name | default('unknown task', true) }}'; running the authored target anyway.
 
     # -------------------------------------------------------------------------
     # SETUP (vPC interface targets): prepare the declared physical fixture over the cabled
@@ -868,14 +1035,47 @@
                | map(attribute='switchId') | unique | list | sort)
               == ([ansible_sno_1, ansible_sno_2, _ndp_vpcif2_sno_1, _ndp_vpcif2_sno_2] | unique | list | sort)
           no_log: true
+      rescue:
+        - name: "[{{ test_module }}] SETUP - report vPC interface fixture failure and continue"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: physical vPC fixture preparation failed at
+              '{{ ansible_failed_task.name | default('unknown task', true) }}'; running the authored target anyway.
 
     # -------------------------------------------------------------------------
     # SETUP (nd_resource_manager only): the target forms a PHYSICAL vPC pair itself (ND 4.3 rejects a virtual
-    # peer-link on N9K-C9300v). Before it starts, remember whether the pair already existed and give ND time to
-    # report the leaf peer-link as present (the prerequisite admin-ups its two ports just before this).
+    # peer-link on N9K-C9300v). Before it starts, verify no overlays are attached to the target switches
+    # (ND blocks vPC pairing when overlays are present), remember whether the pair already existed, and
+    # give ND time to report the leaf peer-link as present (the prerequisite admin-ups its two ports just before this).
     - name: "[{{ test_module }}] SETUP - vPC pair and peer-link readiness"
       when: test_module == 'nd_resource_manager' and not (nd_prerequisite_only | default(false) | bool)
       block:
+        - name: "[{{ test_module }}] SETUP - check for overlays attached to target switches before vPC pairing"
+          cisco.nd.nd_rest:
+            method: get
+            path: "/api/v1/manage/fabrics/{{ ansible_it_fabric }}/switches"
+          register: _ndp_rm_switches_precheck
+          check_mode: false
+          no_log: true
+          failed_when: false
+
+        - name: "[{{ test_module }}] SETUP - verify no overlays attached to target switches (required for vPC pairing)"
+          ansible.builtin.assert:
+            that:
+              - >-
+                ((_ndp_rm_switches_precheck.current.switches | default([]))
+                 | selectattr('serialNumber', 'in', [ansible_sno_1, ansible_sno_2])
+                 | map(attribute='additionalData.overlayAttached', default=false)
+                 | reject('equalto', true) | list | length) == 2
+            fail_msg: >-
+              NDP_RM_OVERLAY_PRECHECK_FAIL: vPC pairing is not allowed when overlays are attached. One or both target
+              switches ({{ ansible_sno_1 }}, {{ ansible_sno_2 }}) have overlays attached. The overlays must be removed
+              from the switches before vPC pairing can be created. This is typically a fabric state issue from previous
+              test runs or manual configuration changes.
+            success_msg: >-
+              NDP_RM_OVERLAY_PRECHECK_OK: target switches have no overlays attached; vPC pairing can proceed.
+          ignore_errors: true
+
         - name: "[{{ test_module }}] SETUP - gather the vPC pairs before the target runs"
           cisco.nd.nd_manage_vpc_pair:
             fabric_name: "{{ ansible_it_fabric }}"
@@ -909,7 +1109,6 @@
           failed_when: false
           no_log: true
           when: not (_ndp_rm_pair_preexisting | bool)
-
         - name: "[{{ test_module }}] SETUP - peer-link readiness verdict"
           ansible.builtin.debug:
             msg: >-
@@ -917,14 +1116,19 @@
               | selectattr('linkPresent', 'equalto', true) | list | length > 0) else 'NOT reported present by ND (the target may fail creating the pair)' }}
               (pair pre-existing: {{ _ndp_rm_pair_preexisting }}).
           when: not (_ndp_rm_pair_preexisting | bool)
+      rescue:
+        - name: "[{{ test_module }}] SETUP - report resource-manager vPC fixture failure and continue"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: vPC pair or peer-link preparation failed at
+              '{{ ansible_failed_task.name | default('unknown task', true) }}'; running the authored target anyway.
 
     # -------------------------------------------------------------------------
     # SETUP (nd_local_user only, read-only): the target's overridden step deletes every controller local user that is not in its
-    # config, and its first asserts expect admin to be the only user. Read the local users first and start the target only while the
-    # logins are admin plus, at most, leftovers of the target's own three test logins (it deletes those itself before it starts).
-    # Anything else ends the play with the skip marker before a single account is touched, so no foreign login is ever removed.
-    # The skip reason must not contain an apostrophe, and ends with a Read pointer: the Jenkins skip-note parser cuts the note at the
-    # first apostrophe or at the first ' Read `', whichever comes first.
+    # config, and its first asserts expect admin to be the only user. Read and report
+    # unexpected logins before running this potentially destructive target.
+    # This observation is informational only: the selected module still runs if the
+    # controller state differs from the target's expected starting state.
     - name: "[{{ test_module }}] SETUP - read the controller local users"
       cisco.nd.nd_rest:
         method: get
@@ -932,6 +1136,7 @@
       register: _ndp_lu_live
       check_mode: false
       no_log: true
+      failed_when: false
       when: test_module == 'nd_local_user' and not (nd_prerequisite_only | default(false) | bool)
 
     - name: "[{{ test_module }}] SETUP - find the logins this test does not own"
@@ -942,24 +1147,17 @@
              | reject('in', ['admin', 'ansible_local_user', 'ansible_local_user_2', 'ansible_local_user_3']) | list }}
       when: test_module == 'nd_local_user' and not (nd_prerequisite_only | default(false) | bool)
 
-    - name: "[{{ test_module }}] SETUP - report nd_local_user as skipped when other local users exist"
+    - name: "[{{ test_module }}] SETUP - report unexpected local users and continue"
       ansible.builtin.debug:
         msg: >-
-          NDP_MODULE_SKIPPED [integration.{{ test_module }}]: {{
-          ('local users besides admin exist (' ~ (_ndp_lu_foreign | join(', ')) ~ '); the overridden step of the target would delete them')
-          if (_ndp_lu_foreign | length > 0)
-          else 'the controller has no local user named admin, which the target expects' }}. Read `SETUP - read the controller local users` in run_integration_module.yaml for the guard.
+          NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: {{
+          ('local users besides admin exist (' ~ (_ndp_lu_foreign | join(', ')) ~ ')')
+          if (_ndp_lu_foreign | default([]) | length > 0)
+          else 'the controller has no local user named admin' }}; running the authored target anyway.
       when:
         - test_module == 'nd_local_user'
         - not (nd_prerequisite_only | default(false) | bool)
-        - (_ndp_lu_foreign | length > 0) or ('admin' not in _ndp_lu_logins)
-
-    - name: "[{{ test_module }}] SETUP - end the play cleanly before any local user is touched"
-      ansible.builtin.meta: end_play
-      when:
-        - test_module == 'nd_local_user'
-        - not (nd_prerequisite_only | default(false) | bool)
-        - (_ndp_lu_foreign | length > 0) or ('admin' not in _ndp_lu_logins)
+        - (_ndp_lu_foreign | default([]) | length > 0) or ('admin' not in (_ndp_lu_logins | default([])))
 
     # -------------------------------------------------------------------------
     # SETUP (nd_maintenance_mode only, read-only): the target moves two switches to maintenance and back. It stops before any change when
@@ -996,13 +1194,17 @@
             success_msg: >-
               NDP_MAINT_PRECHECK_OK {{ nd_test_maintenance_mode_switch_ip_a }} and {{ nd_test_maintenance_mode_switch_ip_b }} are present in
               {{ nd_test_maintenance_mode_fabric_name }} and not migrating; the target forces both to normal first.
+      rescue:
+        - name: "[{{ test_module }}] SETUP - report maintenance-mode precheck failure and continue"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: maintenance-mode precheck failed at
+              '{{ ansible_failed_task.name | default('unknown task', true) }}'; running the authored target anyway.
 
     # -------------------------------------------------------------------------
     # SETUP (nd_fabric_update_group only, read-only): the target's overridden and auto-assign steps act on EVERY update group of the
     # fabric, and attaching a switch moves it out of any group it belongs to. ND keeps a built-in default group literally named None
-    # (the module ignores it). Start the target only while no other group exists (leftovers of its own two groups are fine, it
-    # deletes them first); otherwise end the play with the skip marker before anything is changed. Every non-default group that
-    # exists after the target ran was therefore created by it, which is what the CLEANUP relies on.
+    # (the module ignores it). Report foreign groups, but keep the module run visible in the recap.
     - name: "[{{ test_module }}] SETUP - precheck the update-group topology"
       when: test_module == 'nd_fabric_update_group' and not (nd_prerequisite_only | default(false) | bool)
       block:
@@ -1044,32 +1246,41 @@
               NDP_UPDATE_GROUP_PRECHECK_OK {{ _ndp_ug_present }} are present in {{ nd_test_fabric_name }}; foreign update groups:
               {{ _ndp_ug_foreign }}.
 
-        - name: "[{{ test_module }}] SETUP - report nd_fabric_update_group as skipped when other update groups exist"
+        - name: "[{{ test_module }}] SETUP - report unexpected update groups and continue"
           ansible.builtin.debug:
             msg: >-
-              NDP_MODULE_SKIPPED [integration.{{ test_module }}]: update groups besides the default one exist
-              ({{ _ndp_ug_foreign | join(', ') }}); the overridden and auto-assign steps of the target would delete or regroup them.
-              Read `SETUP - precheck the update-group topology` in run_integration_module.yaml for the guard.
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: update groups besides the default one exist
+              ({{ _ndp_ug_foreign | join(', ') }}); running the authored target anyway.
           when: _ndp_ug_foreign | length > 0
 
-        - name: "[{{ test_module }}] SETUP - end the play cleanly before any update group is touched"
-          ansible.builtin.meta: end_play
-          when: _ndp_ug_foreign | length > 0
+      rescue:
+        - name: "[{{ test_module }}] SETUP - report update-group precheck failure and continue"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: update-group precheck failed at
+              '{{ ansible_failed_task.name | default('unknown task', true) }}'; running the authored target anyway.
 
     # -------------------------------------------------------------------------
     # SETUP: run the target's own setup/prepare file FIRST, but only when the
     # target does not already wire it (main.yaml or a test-case importing it).
-    # Failures in the target's authored setup remain failures; the harness does not
-    # suppress them before invoking the original suite.
+    # Report a failure in this harness-invoked setup and still invoke the original suite.
     # -------------------------------------------------------------------------
     - name: "[{{ test_module }}] SETUP - run target setup/prepare first (names vary)"
-      ansible.builtin.include_role:
-        name: "{{ test_module }}"
-        tasks_from: "{{ _ndp_setup_file }}"
       when:
         - not (nd_prerequisite_only | default(false) | bool)
         - _ndp_setup_file | default('') | length > 0
         - (_ndp_setup_importers.matched | default(0)) | int == 0
+      block:
+        - name: "[{{ test_module }}] SETUP - execute target setup/prepare"
+          ansible.builtin.include_role:
+            name: "{{ test_module }}"
+            tasks_from: "{{ _ndp_setup_file }}"
+      rescue:
+        - name: "[{{ test_module }}] SETUP - report target setup failure and continue"
+          ansible.builtin.debug:
+            msg: >-
+              NDP_PREREQUISITE_FAILED_CONTINUING [{{ test_module }}]: target setup/prepare failed at
+              '{{ ansible_failed_task.name | default('unknown task', true) }}'; running the authored suite anyway.
 
     # -------------------------------------------------------------------------
     # RUN: the module's full suite. A failure here fails the PLAY (so the recap

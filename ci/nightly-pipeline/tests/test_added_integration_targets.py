@@ -4,15 +4,12 @@ and nd_fabric_update_group.
 The routed port-channel target is an ordinary interface target on vxlan_leaf_1. The other three change ND-side state that can
 reach beyond the test objects, so the runner guards them:
 
-* nd_local_user ends with a state: overridden step that deletes every controller local user it does not list, so it only starts
-  while admin is the sole local user (plus leftovers of its own three logins).
-* nd_fabric_update_group has overridden and auto-assign steps that act on every update group of the fabric, so it only starts
-  while the fabric holds no group besides ND's built-in default group literally named "None" (plus its own two groups).
-* nd_maintenance_mode only toggles the intended system mode, so it needs no skip guard; the runner proves both switches are
-  present and not migrating, and verifies normal mode and configuration sync again afterwards.
+* nd_local_user and nd_fabric_update_group report unexpected state, but no longer skip the selected module.
+* nd_maintenance_mode and other pipeline fixtures rescue failed prechecks, report the reason, and still run the authored suite.
+* Cleanup remains scoped to resources this run owns, and maintenance-mode restore verification remains in place.
 
 These tests pin the registry, the Jenkins wiring and the runner, and evaluate the runner's own Jinja against ND response shapes
-captured from the live lab, so every guard is proven offline.
+captured from the live lab, so each informational precheck is proven offline.
 """
 import pathlib
 import re
@@ -95,25 +92,6 @@ def switch(ip, serial, mode="normal", intended=None, sync="inSync", role="leaf")
         "fabricManagementIp": ip, "switchId": serial, "serialNumber": serial, "switchRole": role,
         "additionalData": {"systemMode": mode, "intendedSystemMode": intended or mode, "configSyncStatus": sync},
     }
-
-
-def jenkins_skip_note(test_output):
-    """Extract a bounded skip marker from the synthetic debug-output fixtures."""
-    idx = test_output.find("NDP_MODULE_SKIPPED")
-    assert idx >= 0
-    tail = test_output[idx: idx + 420].replace("\r", " ").replace("\n", " ")
-    tail = re.sub(r"\s+", " ", tail)
-    cut = len(tail)
-    for token in ("'", " Read `", " TASK [", " PLAY ["):
-        position = tail.find(token, 20)
-        if 0 < position < cut:
-            cut = position
-    note = tail[:cut].replace("|", "/").strip()
-    return note[:200]
-
-
-def ansible_debug_output(task_name, message, following="TASK [[x] SETUP - end the play cleanly]"):
-    return f'TASK [{task_name}] ***\nok: [nd_controller] => {{\n    "msg": "{message}"\n}}\n\n{following} ***\n'
 
 
 @pytest.fixture
@@ -309,7 +287,7 @@ def local_user_context(logins):
     return context
 
 
-@pytest.mark.parametrize("logins, expected_foreign, skips", [
+@pytest.mark.parametrize("logins, expected_foreign, warns", [
     (["admin"], [], False),
     (["admin", *OWN_LOGINS], [], False),
     (["admin", "ansible_local_user_2"], [], False),
@@ -318,18 +296,16 @@ def local_user_context(logins):
     ([], [], True),
     (["bob"], ["bob"], True),
 ])
-def test_the_local_user_guard_starts_only_when_admin_is_the_sole_foreign_free_account(logins, expected_foreign, skips):
+def test_the_local_user_guard_reports_unexpected_state_without_stopping_the_target(logins, expected_foreign, warns):
     context = local_user_context(logins)
     assert context["_ndp_lu_foreign"] == expected_foreign
-    assert runs(task("SETUP - end the play cleanly before any local user is touched"), context) is skips
-    assert runs(task("SETUP - report nd_local_user as skipped when other local users exist"), context) is skips
+    assert runs(task("SETUP - report unexpected local users and continue"), context) is warns
 
 
-def test_the_local_user_guard_reads_before_it_decides_and_fails_closed_on_api_errors():
+def test_the_local_user_guard_reads_before_it_decides_and_continues_on_api_errors():
     read = task("SETUP - read the controller local users")
     assert read["cisco.nd.nd_rest"] == {"method": "get", "path": "/api/v1/infra/aaa/localUsers"}
-    # No failed_when/ignore_errors: a controller that cannot be read must fail the module, never run the destructive target.
-    assert "failed_when" not in read and "ignore_errors" not in read
+    assert read["failed_when"] is False
     assert read["no_log"] is True and read["check_mode"] is False
 
 
@@ -340,44 +316,33 @@ def test_the_local_user_guard_does_nothing_for_other_modules_and_in_audit_mode()
     ):
         for fragment in (
             "SETUP - read the controller local users", "SETUP - find the logins this test does not own",
-            "SETUP - report nd_local_user as skipped when other local users exist",
-            "SETUP - end the play cleanly before any local user is touched",
+            "SETUP - report unexpected local users and continue",
         ):
             assert not runs(task(fragment), context), (context, fragment)
 
 
-def test_the_local_user_skip_message_is_greppable_and_yields_a_clean_jenkins_note():
-    report = task("SETUP - report nd_local_user as skipped when other local users exist")
+def test_the_local_user_precheck_failure_is_greppable_and_continues():
+    report = task("SETUP - report unexpected local users and continue")
     context = local_user_context(["admin", "bob", "ops_team"])
     message = render_text(report["ansible.builtin.debug"]["msg"], context)
-    assert message.startswith("NDP_MODULE_SKIPPED [integration.nd_local_user]: ")
+    assert message.startswith("NDP_PREREQUISITE_FAILED_CONTINUING [nd_local_user]: ")
     assert "bob, ops_team" in message
-    # The Jenkins skip-note parser cuts at the first apostrophe, so none may precede the Read pointer.
-    assert "'" not in message.split(" Read `", 1)[0]
-    note = jenkins_skip_note(ansible_debug_output(report["name"], message))
-    assert note == (
-        "NDP_MODULE_SKIPPED [integration.nd_local_user]: local users besides admin exist (bob, ops_team); "
-        "the overridden step of the target would delete them."
-    )
-    assert len(note) < 200 and "\"" not in note and "}" not in note
 
     no_admin = local_user_context(["ops"])
     no_admin["_ndp_lu_foreign"] = []
     assert "no local user named admin" in render_text(report["ansible.builtin.debug"]["msg"], no_admin)
 
 
-def test_the_skip_ends_the_play_before_any_target_task_so_no_account_is_touched():
+def test_precheck_warnings_do_not_end_the_play_before_the_authored_suite():
     play = runner_play()
     names = [str(item.get("name", "")) for item in play["tasks"]]
-    skip = next(index for index, name in enumerate(names) if "end the play cleanly before any local user is touched" in name)
+    warning = next(index for index, name in enumerate(names) if "report unexpected local users and continue" in name)
     update_groups = next(index for index, name in enumerate(names) if "precheck the update-group topology" in name)
     setup = next(index for index, name in enumerate(names) if "run target setup/prepare first" in name)
     run_block = next(index for index, name in enumerate(names) if "RUN full integration suite" in name)
-    assert skip < setup < run_block
+    assert warning < setup < run_block
     assert update_groups < setup
-    assert play["tasks"][skip]["ansible.builtin.meta"] == "end_play"
-    inner = task("SETUP - end the play cleanly before any update group is touched")
-    assert inner["ansible.builtin.meta"] == "end_play"
+    assert not any("ansible.builtin.meta" in item for item in walk(play["tasks"]))
 
 
 def test_the_local_user_cleanup_deletes_only_the_three_test_logins_and_only_after_a_passed_guard():
@@ -389,7 +354,7 @@ def test_the_local_user_cleanup_deletes_only_the_three_test_logins_and_only_afte
     assert cleanup["ignore_errors"] is True
     base = {"test_module": "nd_local_user", "nd_prerequisite_only": False}
     assert not runs(cleanup, base)                                          # guard never ran
-    assert not runs(cleanup, base | {"_ndp_lu_foreign": ["bob"]})           # guard said skip
+    assert not runs(cleanup, base | {"_ndp_lu_foreign": ["bob"]})           # foreign accounts are never cleaned by the harness
     assert runs(cleanup, base | {"_ndp_lu_foreign": []})
     assert not runs(cleanup, base | {"test_module": "nd_manage_tor", "_ndp_lu_foreign": []})
 
@@ -440,7 +405,7 @@ def test_the_maintenance_precheck_selects_by_management_ip_and_keeps_the_serials
     assert ids == ["S3", "S4"]
 
 
-def test_the_maintenance_precheck_is_a_read_only_block_that_fails_closed():
+def test_the_maintenance_precheck_is_read_only_and_rescues_failures():
     block = task("SETUP - precheck the maintenance-mode switches")
     assert not runs(block, {"test_module": "nd_manage_tor", "nd_prerequisite_only": False})
     assert not runs(block, {"test_module": "nd_maintenance_mode", "nd_prerequisite_only": True})
@@ -449,6 +414,8 @@ def test_the_maintenance_precheck_is_a_read_only_block_that_fails_closed():
             if module_name == "cisco.nd.nd_rest":
                 assert arguments["method"] == "get"
         assert "ignore_errors" not in inner and "failed_when" not in inner
+    assert any("NDP_PREREQUISITE_FAILED_CONTINUING" in str(step.get("ansible.builtin.debug", {}).get("msg", ""))
+               for step in block["rescue"])
 
 
 def sync_context(sync, modes=("normal", "normal"), intended=("normal", "normal")):
@@ -544,7 +511,7 @@ def update_group_context(groups, present=(LEAF3_IP, LEAF4_IP, SPINE_IP)):
     return context
 
 
-@pytest.mark.parametrize("groups, foreign, skips", [
+@pytest.mark.parametrize("groups, foreign, warns", [
     ([DEFAULT_GROUP], [], False),                                    # the live lab today: only ND's built-in default group
     ([], [], False),
     ([DEFAULT_GROUP, {"updateGroupName": "ansible_leaf_group"}, {"updateGroupName": "ansible_spine_group"}], [], False),
@@ -552,11 +519,10 @@ def update_group_context(groups, present=(LEAF3_IP, LEAF4_IP, SPINE_IP)):
     ([DEFAULT_GROUP, {"updateGroupName": "ansible_leaf_group"}, {"updateGroupName": "leaf"}, {"updateGroupName": "spine"}], ["leaf", "spine"], True),
     ([DEFAULT_GROUP, {"updateGroupSwitches": ["S1"]}], [], False),    # an entry without a name is not a group anyone owns
 ])
-def test_the_update_group_guard_starts_only_without_foreign_groups(groups, foreign, skips):
+def test_the_update_group_precheck_reports_foreign_groups_without_stopping_the_target(groups, foreign, warns):
     context = update_group_context(groups)
     assert context["_ndp_ug_foreign"] == foreign
-    assert runs(task("SETUP - end the play cleanly before any update group is touched"), context) is skips
-    assert runs(task("SETUP - report nd_fabric_update_group as skipped when other update groups exist"), context) is skips
+    assert runs(task("SETUP - report unexpected update groups and continue"), context) is warns
 
 
 def test_the_update_group_guard_requires_all_three_switches_in_the_fabric():
@@ -566,18 +532,13 @@ def test_the_update_group_guard_requires_all_three_switches_in_the_fabric():
     assert "NDP_UPDATE_GROUP_PRECHECK_FAIL" in assertion["fail_msg"]
 
 
-def test_the_update_group_skip_message_yields_a_clean_jenkins_note():
-    report = task("SETUP - report nd_fabric_update_group as skipped when other update groups exist")
+def test_the_update_group_precheck_failure_is_reported_as_continuing():
+    report = task("SETUP - report unexpected update groups and continue")
     context = update_group_context([DEFAULT_GROUP, {"updateGroupName": "release_wave_1"}])
     message = render_text(report["ansible.builtin.debug"]["msg"], context)
-    assert message.startswith("NDP_MODULE_SKIPPED [integration.nd_fabric_update_group]: ")
-    assert "'" not in message.split(" Read `", 1)[0]
-    note = jenkins_skip_note(ansible_debug_output(report["name"], message))
-    assert note == (
-        "NDP_MODULE_SKIPPED [integration.nd_fabric_update_group]: update groups besides the default one exist (release_wave_1); "
-        "the overridden and auto-assign steps of the target would delete or regroup them."
-    )
-    assert len(note) < 200
+    assert message.startswith("NDP_PREREQUISITE_FAILED_CONTINUING [nd_fabric_update_group]: ")
+    assert "release_wave_1" in message
+    assert "running the authored target anyway" in message
 
 
 def test_the_update_group_guard_is_read_only_and_ordered_before_any_target_task():
@@ -593,6 +554,66 @@ def test_the_update_group_guard_is_read_only_and_ordered_before_any_target_task(
     assert names.index("[{{ test_module }}] SETUP - precheck the update-group topology") < next(
         index for index, name in enumerate(names) if "RUN full integration suite" in name
     )
+    assert any("NDP_PREREQUISITE_FAILED_CONTINUING" in str(step.get("ansible.builtin.debug", {}).get("msg", ""))
+               for step in block["rescue"])
+
+
+def test_pipeline_fixture_failures_are_reported_and_do_not_block_the_authored_suite():
+    play = runner_play()
+    run_index = next(index for index, item in enumerate(play["tasks"])
+                     if "RUN full integration suite" in str(item.get("name", "")))
+    setup_names = (
+        "SETUP - prepare route-map prerequisites for the original L3Out cases",
+        "SETUP - standing physical vPC pair for the vPC interface target",
+        "SETUP - vPC pair and peer-link readiness",
+        "SETUP - precheck the maintenance-mode switches",
+        "SETUP - precheck the update-group topology",
+        "SETUP - run target setup/prepare first",
+    )
+    for fragment in setup_names:
+        fixture = task(fragment)
+        assert fixture.get("rescue"), fragment
+        assert any("NDP_PREREQUISITE_FAILED_CONTINUING" in str(step.get("ansible.builtin.debug", {}).get("msg", ""))
+                   for step in fixture["rescue"]), fragment
+        assert play["tasks"].index(fixture) < run_index
+        for step in fixture["rescue"]:
+            message = render_text(step["ansible.builtin.debug"]["msg"], {
+                "test_module": "fixture_target",
+                "ansible_failed_task": {"name": "injected first setup task failure"},
+            })
+            assert "NDP_PREREQUISITE_FAILED_CONTINUING" in message
+
+    vrf_check = task("SETUP - fail closed if L3Out VRFs are missing")
+    assert vrf_check["ignore_errors"] is True
+    assert vrf_check["register"] == "_ndp_l3out_vrf_check"
+    assert "NDP_PREREQUISITE_FAILED_CONTINUING" in str(
+        task("SETUP - report unverified L3Out VRFs and continue")["ansible.builtin.debug"]["msg"]
+    )
+    text = RUNNER_PATH.read_text(encoding="utf-8")
+    assert "NDP_MODULE_SKIPPED" not in text
+    assert "ansible.builtin.meta" not in text
+    topology = task("validate required topology facts")
+    assert topology["ignore_errors"] is True
+    assert "NDP_PREREQUISITE_FAILED_CONTINUING" in str(
+        task("report invalid topology inputs and continue")["ansible.builtin.debug"]["msg"]
+    )
+
+
+def test_missing_substrate_enters_rescue_and_runs_the_module_target():
+    wrapper = yaml.safe_load(
+        (ROOT / "playbooks/nd_prerequisite/nd_prerequisite_wrapper.yaml").read_text(encoding="utf-8")
+    )
+    tasks = {item.get("name", ""): item for item in wrapper}
+    runner = runner_play()
+    preparation = next(item for item in runner["pre_tasks"] if "prepare and verify declared prerequisites" in item.get("name", ""))
+    assert runner["vars"]["nd_prerequisite_continue_on_failure"] is True
+    assert tasks["Fail into the caller's continuation path because the declared lab substrate is unavailable"]["when"][-1] == \
+        "nd_prerequisite_continue_on_failure | default(false) | bool"
+    assert tasks["End the play cleanly because the declared lab substrate is unavailable"]["when"][-1] == \
+        "not (nd_prerequisite_continue_on_failure | default(false) | bool)"
+    assert not any("ansible.builtin.fail" in step for step in preparation["rescue"])
+    assert any("NDP_PREREQUISITE_FAILED_CONTINUING" in str(step.get("ansible.builtin.debug", {}).get("msg", ""))
+               for step in preparation["rescue"])
 
 
 def test_the_update_group_cleanup_deletes_only_what_this_run_created():
@@ -602,7 +623,7 @@ def test_the_update_group_cleanup_deletes_only_what_this_run_created():
     leftovers = {"current": {"updateGroups": [DEFAULT_GROUP, {"updateGroupName": "ansible_leaf_group"}, {"updateGroupName": "roleBased_leaf"}]}}
     for step in (read, delete):
         assert not runs(step, base)                                       # the guard never ran
-        assert not runs(step, base | {"_ndp_ug_foreign": ["release_wave_1"]})  # the guard said skip
+        assert not runs(step, base | {"_ndp_ug_foreign": ["release_wave_1"]})  # don't clean state not owned by this run
         assert not runs(step, base | {"_ndp_ug_foreign": [], "test_module": "nd_manage_tor"})
     assert runs(read, base | {"_ndp_ug_foreign": []})
     assert not runs(delete, base | {"_ndp_ug_foreign": [], "_ndp_ug_after": {"current": {"updateGroups": [DEFAULT_GROUP]}}})

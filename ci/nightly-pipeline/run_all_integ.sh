@@ -142,8 +142,11 @@ if [ "${ND_LINKS_ENABLE}" = "true" ]; then
   DEFAULT_MODULES+=(nd_manage_links)
 fi
 # Add nd_manage_l3out variants after links block (whether links is enabled or not)
-# so they always run but after links if links is enabled. Run iBGP variant first (uses subinterface),
-# then eBGP variant (uses routed interfaces requiring BFD + DCI links).
+# so they always run but after links if links is enabled.
+# NOTE: L3Out tests run in TWO rounds:
+#   Round 1 (First): nd_manage_l3out_ibgp - iBGP fabric with subinterface routing
+#   Round 2 (Second): nd_manage_l3out_ebgp - eBGP fabric with routed interfaces
+# subinterface = iBGP only. routed interfaces = eBGP fabric only.
 DEFAULT_MODULES+=(nd_manage_l3out_ibgp)
 DEFAULT_MODULES+=(nd_manage_l3out_ebgp)
 
@@ -258,9 +261,15 @@ module_extra_vars() {
       printf '%s' "-e ansible_it_fabric=${NETWORK_FABRIC_NAME} -e nd_network_standalone_fabric=${NETWORK_FABRIC_NAME}" ;;
     nd_manage_switches)
       printf '%s' "-e ansible_switch1=192.0.2.195 -e ansible_switch2=192.0.2.194 -e ansible_switch3=192.0.2.88" ;;
-    nd_manage_l3out|nd_manage_l3out_ibgp|nd_manage_l3out_ebgp)
-      # switch1 = vxlan_border_1 (SERIAL00004 / .88): the VXLAN-side L3Out
-      # endpoint physically cabled to external_edge_1 (SERIAL00005 / .89).
+    nd_manage_l3out_ibgp|nd_manage_l3out_ebgp)
+      # Both variants use same switch pair (physically cabled DCI link):
+      # switch1 = vxlan_border_1 (SERIAL00001 / .88): the VXLAN-side L3Out endpoint
+      # switch2 = external_edge_1 (SERIAL00005 / .89): the external-side endpoint
+      # Round 1: nd_manage_l3out_ibgp - iBGP fabric with subinterface routing
+      # Round 2: nd_manage_l3out_ebgp - eBGP fabric with routed interfaces
+      printf '%s' "-e nd_test_switch1_id=SERIAL00001 -e nd_test_switch1_mgmt_ip=192.0.2.88 -e nd_test_switch2_id=SERIAL00005 -e nd_test_switch2_mgmt_ip=192.0.2.89" ;;
+    nd_manage_l3out)
+      # Legacy: single L3Out test (routed = eBGP only)
       printf '%s' "-e nd_test_switch1_id=SERIAL00004 -e nd_test_switch1_mgmt_ip=192.0.2.88 -e nd_test_switch2_id=SERIAL00005 -e nd_test_switch2_mgmt_ip=192.0.2.89" ;;
     nd_interface_subinterface_managed|nd_interface_subinterface_unmanaged)
       # Parents must PRE-EXIST (setup never creates them): routed Eth1/1 (the existing leaf_1<->external_edge_1
