@@ -65,6 +65,62 @@ def test_max_attempts_preserves_first_failed_response_without_replay(verb, monke
     assert next(responses)["RETURN_CODE"] == 200
 
 
+def test_capture_mutation_attempts_preserves_retry_order_and_terminal_history():
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = ResponseGenerator(
+        iter(
+            [
+                {"RETURN_CODE": 503, "MESSAGE": "Service Unavailable", "DATA": {}},
+                {"RETURN_CODE": 400, "MESSAGE": "Bad Request", "DATA": {}, "modified": "true"},
+                {"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {}, "modified": "false"},
+                {"RETURN_CODE": 204, "MESSAGE": "No Content", "DATA": {}},
+            ]
+        )
+    )
+    instance = RestSend({"check_mode": False})
+    instance.sender = sender
+    instance.response_handler = ResponseHandler()
+    instance.unit_test = True
+    instance.path = "/api/v1/test"
+    instance.verb = HttpVerbEnum.POST
+
+    with instance.capture_mutation_attempts() as attempts:
+        instance.commit()
+        assert instance.response_count == instance.result_count == 1
+        instance.commit()
+
+    recorded = list(attempts)
+    assert [(attempt.request_number, attempt.attempt_number, attempt.handed_off, attempt.return_code, attempt.modified) for attempt in recorded] == [
+        (1, 1, True, 503, None),
+        (1, 2, True, 400, True),
+        (2, 1, True, 200, False),
+    ]
+    instance.commit()
+
+    assert attempts == recorded
+    assert [response["RETURN_CODE"] for response in instance.responses] == [400, 200, 204]
+    assert instance.result_count == 3
+
+
+@pytest.mark.parametrize("verb,path", [(HttpVerbEnum.GET, "/api/v1/test"), (HttpVerbEnum.POST, "/api/v1/fabrics/fab/interfaceActions/preview")])
+def test_capture_mutation_attempts_excludes_reads(verb, path):
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = ResponseGenerator(iter([{"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {}}]))
+    instance = RestSend({"check_mode": False})
+    instance.sender = sender
+    instance.response_handler = ResponseHandler()
+    instance.verb = verb
+    instance.path = path
+
+    with instance.capture_mutation_attempts() as attempts:
+        instance.commit()
+
+    assert attempts == []
+    assert instance.response_count == instance.result_count == 1
+
+
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "1"])
 def test_max_attempts_rejects_invalid_limits(value):
     with pytest.raises(ValueError, match="positive integer"):

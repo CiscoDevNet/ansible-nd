@@ -7,6 +7,7 @@ from __future__ import absolute_import, annotations, division, print_function
 
 import logging
 from collections.abc import Sequence
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from typing import Any, Callable
@@ -542,7 +543,12 @@ class NDStateMachine:
             responses_before = transport.response_count
 
         try:
-            response = operation(*args, **kwargs)
+            with transport.capture_mutation_attempts() if checkpoint is not None else nullcontext(()) as attempts:
+                try:
+                    response = operation(*args, **kwargs)
+                finally:
+                    if checkpoint is not None:
+                        checkpoint.attempts = tuple(attempts)
         except Exception as e:
             if checkpoint is not None:
                 if isinstance(e, MutationResultError):
@@ -554,6 +560,7 @@ class NDStateMachine:
                         dispatches == 1
                         and transport.response_count == responses_before + 1
                         and transport.return_code in self.model_orchestrator.mutation_rejection_statuses
+                        and not checkpoint.confirmed_attempt_change
                     )
                     unknown = dispatches > 0 and not rejected
                     checkpoint.resolve(

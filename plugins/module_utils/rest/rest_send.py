@@ -15,6 +15,9 @@ import copy
 import inspect
 import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from time import monotonic, process_time, sleep
 from typing import Any, Optional, Union
 
@@ -23,6 +26,17 @@ from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.response_h
 from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.sender import SenderProtocol
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
 from ansible_collections.cisco.nd.plugins.module_utils.rest.read_history import compact_consumed_get_response
+
+
+@dataclass(frozen=True)
+class MutationAttempt:
+    """Compact evidence from one send attempt within a mutation capture."""
+
+    request_number: int
+    attempt_number: int
+    handed_off: bool | None
+    return_code: int | None
+    modified: bool | None
 
 
 class RestSend:  # pylint: disable=too-many-public-methods
@@ -137,6 +151,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
         # Counts dispatches even if the transport raises before recording a response.
         self.mutation_attempt_count = 0
         self.deployment_attempt_count = 0
+        self._mutation_attempts: list[MutationAttempt] | None = None
         self.performance_profile = None
 
         # See save_settings() and restore_settings()
@@ -345,6 +360,11 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self.sender.path = self.path
         self.sender.verb = self.verb
         self.sender.payload = self.payload
+        request_path = str(self.path or "")
+        deployment = self.verb != HttpVerbEnum.GET and "interfaceActions/deploy" in request_path
+        mutation = self.verb != HttpVerbEnum.GET and not deployment and "interfaceActions/preview" not in request_path
+        capture = self._mutation_attempts if mutation else None
+        request_number = capture[-1].request_number + 1 if capture else 1
         success = False
         attempts = 0
         while timeout > 0 and success is False:
@@ -355,14 +375,14 @@ class RestSend:  # pylint: disable=too-many-public-methods
 
             profile = self.performance_profile
             start_wall, start_cpu = (monotonic(), process_time()) if profile is not None else (0.0, 0.0)
-            if self.verb != HttpVerbEnum.GET:
-                request_path = str(self.path or "")
-                if "interfaceActions/deploy" in request_path:
-                    self.deployment_attempt_count += 1
-                elif "interfaceActions/preview" not in request_path:
-                    self.mutation_attempt_count += 1
+            if deployment:
+                self.deployment_attempt_count += 1
+            elif mutation:
+                self.mutation_attempt_count += 1
+            handoffs_before = getattr(self._sender, "mutation_dispatch_count", None) if capture is not None else None
+            response = None
+            attempts += 1
             try:
-                attempts += 1
                 self.sender.commit()
             except ValueError as error:
                 if profile is not None:
@@ -376,8 +396,12 @@ class RestSend:  # pylint: disable=too-many-public-methods
                         verb=self.verb.value, path=self.path, payload=self._payload, response=None, start_wall=start_wall, start_cpu=start_cpu
                     )
                 raise
+            else:
+                response = self.sender.response
+            finally:
+                if capture is not None:
+                    capture.append(self._mutation_attempt(request_number, attempts, handoffs_before, response))
 
-            response = self.sender.response
             if profile is not None:
                 profile.record_request(
                     verb=self.verb.value, path=self.path, payload=self._payload, response=response, start_wall=start_wall, start_cpu=start_cpu
@@ -430,6 +454,33 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self._result.append(self.result_current)
         self._committed_payload = copy.deepcopy(self._payload)
         self._payload = None
+
+    @contextmanager
+    def capture_mutation_attempts(self) -> Iterator[list[MutationAttempt]]:
+        """Collect individual attempts without changing terminal response history."""
+        previous = self._mutation_attempts
+        capture: list[MutationAttempt] = []
+        self._mutation_attempts = capture
+        try:
+            yield capture
+        finally:
+            self._mutation_attempts = previous
+
+    def _mutation_attempt(self, request_number: int, attempt_number: int, handoffs_before: int | None, response: dict[str, Any] | None) -> MutationAttempt:
+        if isinstance(response, dict):
+            return_code = response.get("RETURN_CODE")
+            modified = str(response.get("modified", "")).strip().lower()
+            return MutationAttempt(
+                request_number,
+                attempt_number,
+                True,
+                return_code if isinstance(return_code, int) else None,
+                {"true": True, "false": False}.get(modified),
+            )
+
+        handoffs_after = getattr(self._sender, "mutation_dispatch_count", None)
+        handed_off = handoffs_after > handoffs_before if isinstance(handoffs_before, int) and isinstance(handoffs_after, int) else None
+        return MutationAttempt(request_number, attempt_number, handed_off, None, None)
 
     @property
     def mutation_dispatch_count(self) -> int:
