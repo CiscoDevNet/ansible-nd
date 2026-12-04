@@ -238,12 +238,14 @@ options:
             description:
             - Typically Loopback100 IP Address Range.
             - IPv4 range used when O(config.management.underlay_ipv6=false).
+            - An explicit prefix length is required when a value is supplied, for example C(10.10.0.0/24).
             type: str
             default: "10.10.0.0/24"
           multisite_underlay_subnet_range:
             description:
             - Address range to assign P2P DCI Links.
             - IPv4 range used when O(config.management.underlay_ipv6=false).
+            - An explicit prefix length is required when a value is supplied, for example C(10.10.1.0/24).
             type: str
             default: "10.10.1.0/24"
           multisite_underlay_subnet_target_mask:
@@ -257,12 +259,14 @@ options:
             description:
             - Typically Loopback100 IPv6 Address Range.
             - Applies when O(config.management.underlay_ipv6=true).
+            - An explicit prefix length is required when a value is supplied, for example C(fd00::a10:0/120).
             type: str
             default: "fd00::a10:0/120"
           multisite_underlay_ipv6_subnet_range:
             description:
             - Address range to assign P2P DCI IPv6 Links.
             - Applies when O(config.management.underlay_ipv6=true).
+            - An explicit prefix length is required when a value is supplied, for example C(fd00::a11:0/120).
             type: str
             default: "fd00::a11:0/120"
           multisite_underlay_ipv6_subnet_target_mask:

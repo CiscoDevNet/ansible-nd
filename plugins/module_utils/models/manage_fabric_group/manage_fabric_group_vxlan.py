@@ -435,6 +435,19 @@ class VxlanFabricGroupManagementModel(NDNestedModel):
         default=None,
     )
 
+    @field_validator(
+        "multisite_loopback_ip_range",
+        "multisite_underlay_subnet_range",
+        "multisite_loopback_ipv6_range",
+        "multisite_underlay_ipv6_subnet_range",
+    )
+    @classmethod
+    def validate_multisite_pool_prefix(cls, value: str | None) -> str | None:
+        """Require an explicit prefix for a supplied multisite pool."""
+        if value is not None and "/" not in value:
+            raise ValueError("Specify an explicit prefix length in CIDR notation, such as '10.10.0.0/24' or 'fd00::a10:0/120'.")
+        return value
+
     @field_validator("anycast_gateway_mac")
     @classmethod
     def validate_mac(cls, value: str) -> str:

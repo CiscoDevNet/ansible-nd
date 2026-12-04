@@ -312,6 +312,7 @@ options:
               or O(config.management.mvpn_vrf_route_import_id=true) with IPv4 underlay.
             - MVPN VRI ID range (minimum 1, maximum 65535) for vPC.
             - Applicable when TRM is enabled with IPv6 underlay, or mvpn_vrf_route_import_id is enabled with IPv4 underlay.
+            - When omitted during a full replacement, the module preserves the current range returned by ND.
             type: str
           vrf_route_import_id_reallocation:
             description:
@@ -1816,7 +1817,8 @@ options:
           per_vrf_loopback_ipv6_range:
             description:
             - Applies when O(config.management.per_vrf_loopback_auto_provision_ipv6=true).
-            - IPv6 per-VRF loopback address pool in CIDR notation. A bare IPv6 address is accepted as C(/128).
+            - IPv6 per-VRF loopback address pool in CIDR notation.
+            - An explicit prefix length is required when a value is supplied, for example C(fd00::a05:0/112).
             type: str
             default: "fd00::a05:0/112"
           per_vrf_unique_loopback_auto_provision:
@@ -1841,6 +1843,7 @@ options:
             description:
             - Applies when O(config.management.per_vrf_unique_loopback_auto_provision_v6=true).
             - IPv6 CIDR prefix pool to assign unique addresses to loopbacks on VTEPs on a per VRF basis.
+            - An explicit prefix length is required when a value is supplied, for example C(fd00::a06:0/112).
             type: str
             default: "fd00::a06:0/112"
           ip_service_level_agreement_id_range:
@@ -2316,7 +2319,7 @@ options:
                 - interFabric
                 - interFabricAndExternal
                 - intraFabric
-                default: intraFabric
+                default: interFabric
               udp_categorization:
                 description:
                 - UDP categorization state.

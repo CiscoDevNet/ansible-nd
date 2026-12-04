@@ -114,7 +114,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
 
         self.params = params
         msg = "ENTERED RestSend(): "
-        msg += f"params: {self.params}"
+        msg += "parameters withheld" if self.params.get("_sensitive_fabric_settings") else f"params: {self.params}"
         self.log.debug(msg)
 
         self._check_mode: bool = False
@@ -265,6 +265,8 @@ class RestSend:  # pylint: disable=too-many-public-methods
             else:
                 self._commit_normal_mode()
         except (TypeError, ValueError) as error:
+            if self.params.get("_sensitive_fabric_settings"):
+                raise
             msg = f"{self.class_name}.{method_name}: "
             msg += "Error during commit. "
             msg += f"Error details: {error}"
@@ -347,6 +349,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self.sender.path = self.path
         self.sender.verb = self.verb
         self.sender.payload = self.payload
+        sensitive = getattr(self.sender, "sensitive_payload", False)
         success = False
         attempts = 0
         while timeout > 0 and success is False:
@@ -355,7 +358,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
             msg += f"timeout {timeout}, success {success}, verb {self.verb}, path {self.path}."
             self.log.debug(msg)
 
-            profile = self.performance_profile
+            profile = None if sensitive else self.performance_profile
             start_wall, start_cpu = (monotonic(), process_time()) if profile is not None else (0.0, 0.0)
             if self.verb != HttpVerbEnum.GET:
                 request_path = str(self.path or "")
@@ -371,6 +374,8 @@ class RestSend:  # pylint: disable=too-many-public-methods
                     profile.record_request(
                         verb=self.verb.value, path=self.path, payload=self._payload, response=None, start_wall=start_wall, start_cpu=start_cpu
                     )
+                if sensitive:
+                    raise
                 raise ValueError(error) from error
             except Exception:  # pylint: disable=broad-except
                 if profile is not None:
@@ -389,16 +394,19 @@ class RestSend:  # pylint: disable=too-many-public-methods
             try:
                 self.response_handler.response = self.response_current
                 self.response_handler.verb = self.verb
+                if sensitive:
+                    self.response_handler.sensitive_response = True
                 self.response_handler.commit()
                 self.result_current = self.response_handler.result
             except (TypeError, ValueError) as error:
                 msg = f"{self.class_name}.{method_name}: "
                 msg += "Error building response/result. "
-                msg += f"Error detail: {error}"
+                if not sensitive:
+                    msg += f"Error detail: {error}"
                 self.log.debug(msg)
                 raise ValueError(msg) from error
 
-            if self.log.isEnabledFor(logging.DEBUG):
+            if not sensitive and self.log.isEnabledFor(logging.DEBUG):
                 msg = f"{self.class_name}.{method_name}: "
                 msg += f"timeout: {timeout}. "
                 msg += f"result_current: {json.dumps(self.result_current, indent=4, sort_keys=True)}."

@@ -48,6 +48,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.enum
     RouteReflectorCountEnum,
     StpRootOptionEnum,
     TelemetryCollectionTypeEnum,
+    TelemetryTrafficAnalyticsScopeEnum,
     UnderlayMulticastGroupAddressLimitEnum,
     VpcPeerKeepAliveOptionEnum,
     VrfLiteAutoConfigEnum,
@@ -71,6 +72,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.mana
     RequiredFabricIPv6MulticastGroupSubnet,
     RequiredFabricIPAddress,
     ScheduledBackupTime,
+    TelemetryFlowCollectionModel,
     TelemetrySettingsModel,
     default_site_id_from_bgp_asn,
     validate_bgp_asn_value,
@@ -156,7 +158,7 @@ class VxlanIbgpManagementModel(FabricManagementModel):
         "leafCount",
         "spineCount",
     }
-    replacement_preserve_fields: ClassVar[set[str]] = _opaque_replacement_fields
+    replacement_preserve_fields: ClassVar[set[str]] = _opaque_replacement_fields | {"mvpnVrfRouteImportIdRange"}
     replacement_preserve_secret_fields: ClassVar[set[str]] = set()
     config_exclude_fields: ClassVar[set[str]] = _opaque_replacement_fields
 
@@ -2007,6 +2009,14 @@ class VxlanIbgpManagementModel(FabricManagementModel):
         default=True,
     )
 
+    @field_validator("per_vrf_loopback_ipv6_range", "per_vrf_unique_loopback_ipv6_range")
+    @classmethod
+    def validate_loopback_ipv6_prefix(cls, value: str | None) -> str | None:
+        """Require an explicit prefix length for per-VRF IPv6 loopback pools."""
+        if value is not None and "/" not in value:
+            raise ValueError("Specify an explicit IPv6 prefix length, for example 'fd00::/112'.")
+        return value
+
     @field_validator("overlay_mode", mode="before")
     @classmethod
     def deserialize_overlay_mode(cls, value: Any, info: ValidationInfo) -> Any:
@@ -2128,6 +2138,26 @@ class IbgpTelemetrySettingsModel(TelemetrySettingsModel):
         return {key: value for key, value in data.items() if key not in keys}
 
 
+class VxlanIbgpTelemetryFlowCollectionModel(TelemetryFlowCollectionModel):
+    """Flow collection defaults for standard iBGP VXLAN."""
+
+    traffic_analytics_scope: TelemetryTrafficAnalyticsScopeEnum = Field(
+        alias="trafficAnalyticsScope",
+        description="Traffic analytics scope",
+        default=TelemetryTrafficAnalyticsScopeEnum.INTER_FABRIC,
+    )
+
+
+class VxlanIbgpTelemetrySettingsModel(IbgpTelemetrySettingsModel):
+    """Telemetry settings for standard iBGP VXLAN."""
+
+    flow_collection: VxlanIbgpTelemetryFlowCollectionModel = Field(
+        alias="flowCollection",
+        description="Flow collection settings",
+        default_factory=VxlanIbgpTelemetryFlowCollectionModel,
+    )
+
+
 class FabricIbgpModel(FabricBaseModel):
     """
     # Summary
@@ -2149,7 +2179,7 @@ class FabricIbgpModel(FabricBaseModel):
     _argspec_exclude_fields: ClassVar[set[str]] = {"alert_suspend"}
 
     alert_suspend: ClassVar[None] = None
-    telemetry_settings: IbgpTelemetrySettingsModel | None = Field(alias="telemetrySettings", description="Telemetry configuration", default=None)
+    telemetry_settings: VxlanIbgpTelemetrySettingsModel | None = Field(alias="telemetrySettings", description="Telemetry configuration", default=None)
 
     telemetry_collection_type: TelemetryCollectionTypeEnum = Field(
         alias="telemetryCollectionType", description="Telemetry collection method.", default=TelemetryCollectionTypeEnum.OUT_OF_BAND
@@ -2179,7 +2209,7 @@ class FabricIbgpModel(FabricBaseModel):
         """Narrow internally created shared settings without materializing energy defaults."""
         if isinstance(value, dict) and value and set(value) <= {"energy_management", "energyManagement"} and (info.context or {}).get("mode") == "response":
             return None
-        if isinstance(value, TelemetrySettingsModel) and not isinstance(value, IbgpTelemetrySettingsModel):
+        if isinstance(value, TelemetrySettingsModel) and not isinstance(value, cls.model_fields["telemetry_settings"].annotation):
             if "energy_management" in value.model_fields_set and (info.context or {}).get("mode") != "response":
                 raise ValueError("energy_management is not managed by the iBGP fabric module")
             return value.model_dump(exclude={"energy_management"}, exclude_unset=True)

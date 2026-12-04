@@ -128,7 +128,7 @@ def test_ipv4_pool_fields_reject_invalid_addresses_wrong_family_and_missing_or_i
 
 
 @pytest.mark.parametrize(("model_class", "management_class"), FAMILIES)
-@pytest.mark.parametrize("field", [entry[0] for entry in IPV6_POOLS])
+@pytest.mark.parametrize("field", [entry[0] for entry in IPV6_POOLS] + ["per_vrf_unique_loopback_ipv6_range"])
 @pytest.mark.parametrize("value", ("not-an-ip/120", "2001:db8:::1/120", "192.0.2.1/24", "2001:db8::1/129", "2001:db8::1/-1"))
 def test_ipv6_pool_fields_reject_invalid_addresses_wrong_family_and_invalid_prefix(model_class, management_class, field, value):
     """Every IPv6 pool checks address family and the IPv6 prefix limits."""
@@ -137,14 +137,59 @@ def test_ipv6_pool_fields_reject_invalid_addresses_wrong_family_and_invalid_pref
 
 
 @pytest.mark.parametrize(("model_class", "management_class"), FAMILIES)
-@pytest.mark.parametrize("field", [entry[0] for entry in IPV6_POOLS] + ["per_vrf_unique_loopback_ipv6_range"])
-def test_ipv6_pool_fields_preserve_existing_bare_address_as_implicit_128(model_class, management_class, field):
-    """The approved IPv6 shorthand stays valid and retains its original spelling."""
+@pytest.mark.parametrize("field", [entry[0] for entry in IPV6_POOLS if entry[0] != "per_vrf_loopback_ipv6_range"])
+def test_other_ipv6_pool_fields_preserve_bare_address_spelling(model_class, management_class, field):
+    """Other IPv6 pools keep their existing wire representation for bare addresses."""
     value = "2001:0DB8:0000::7"
     model = model_class.from_config(_config(**{field: value}))
     assert getattr(model.management, field) == value
     alias = management_class.model_fields[field].alias
     assert model.to_payload()["management"][alias] == value
+
+
+@pytest.mark.parametrize(("model_class", "management_class"), FAMILIES)
+@pytest.mark.parametrize("field", ("per_vrf_loopback_ipv6_range", "per_vrf_unique_loopback_ipv6_range"))
+def test_per_vrf_ipv6_loopback_pool_requires_explicit_prefix(model_class, management_class, field):
+    """Fail before creating a payload if the user supplies only an address."""
+    config = _validate_argspec(model_class, _config(**{field: "2001:db8::7"}))
+    with pytest.raises(ValidationError, match="explicit IPv6 prefix length"):
+        model_class.from_config(config)
+
+
+@pytest.mark.parametrize(("model_class", "management_class"), FAMILIES)
+@pytest.mark.parametrize("prefix", (112, 128))
+def test_unique_per_vrf_ipv6_loopback_pool_preserves_explicit_prefix_through_replay(model_class, management_class, prefix):
+    """Preserve explicit lengths and address spelling through the API and gathered replay."""
+    field = "per_vrf_unique_loopback_ipv6_range"
+    alias = "perVrfUniqueLoopbackIpv6Range"
+    explicit = f"2001:0DB8:0000::7/{prefix}"
+
+    proposed = model_class.from_config(_validate_argspec(model_class, _config(**{field: explicit})))
+    assert getattr(proposed.management, field) == explicit
+    assert field in proposed.management.model_fields_set
+    payload = proposed.to_payload()
+    assert payload["management"][alias] == explicit
+
+    existing = model_class.from_response(payload)
+    assert existing.get_diff(proposed, exclude_unset=True) is True
+    assert existing.get_diff(proposed, exclude_unset=False) is True
+
+    gathered = existing.to_gathered_config()
+    assert gathered["management"][field] == explicit
+    replayed = model_class.from_config(_validate_argspec(model_class, gathered))
+    assert existing.get_diff(replayed, exclude_unset=False) is True
+
+
+@pytest.mark.parametrize(("model_class", "management_class"), FAMILIES)
+def test_unique_per_vrf_ipv6_loopback_pool_preserves_omission(model_class, management_class):
+    """The pool retains its default on omission and remains nullable in the model."""
+    field = "per_vrf_unique_loopback_ipv6_range"
+    alias = "perVrfUniqueLoopbackIpv6Range"
+    assert getattr(management_class.model_validate({field: None}), field) is None
+
+    omitted = model_class.from_config(_config())
+    assert omitted.to_payload()["management"][alias] == "fd00::a06:0/112"
+    assert field not in omitted.management.model_fields_set
 
 
 @pytest.mark.parametrize(("model_class", "management_class"), FAMILIES)

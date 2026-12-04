@@ -149,10 +149,13 @@ class VxlanEbgpManagementModel(FabricManagementModel):
         "leafCount",
         "spineCount",
         "systemQosClassification",
+    }
+    replacement_preserve_fields: ClassVar[set[str]] = _opaque_replacement_fields | {
+        "bgpAsnRange",
+        "mvpnVrfRouteImportIdRange",
         "vrfLiteIpv6SubnetRange",
         "vrfLiteIpv6SubnetTargetMask",
     }
-    replacement_preserve_fields: ClassVar[set[str]] = _opaque_replacement_fields | {"bgpAsnRange", "mvpnVrfRouteImportIdRange"}
     replacement_preserve_secret_fields: ClassVar[set[str]] = set()
     config_exclude_fields: ClassVar[set[str]] = _opaque_replacement_fields
 
@@ -889,6 +892,18 @@ class VxlanEbgpManagementModel(FabricManagementModel):
         ge=8,
         le=31,
     )
+    vrf_lite_ipv6_subnet_range: IPv6CIDR = Field(
+        alias="vrfLiteIpv6SubnetRange",
+        description="IPv6 address range for VRF Lite point-to-point connections",
+        default=None,
+    )
+    vrf_lite_ipv6_subnet_target_mask: int | None = Field(
+        alias="vrfLiteIpv6SubnetTargetMask",
+        description="IPv6 VRF Lite subnet mask length",
+        default=None,
+        ge=112,
+        le=127,
+    )
     auto_unique_vrf_lite_ip_prefix: bool = Field(
         alias="autoUniqueVrfLiteIpPrefix",
         description=(
@@ -1557,6 +1572,14 @@ class VxlanEbgpManagementModel(FabricManagementModel):
     pim_keys: Annotated[list[KeychainKeyEntryModel] | None, NDMinimumVersion("4.3.1")] = Field(
         alias="pimKeys", description="PIM keychain entries.", default=None, json_schema_extra={"secret": False}
     )
+
+    @field_validator("per_vrf_unique_loopback_ipv6_range")
+    @classmethod
+    def validate_unique_loopback_ipv6_prefix(cls, value: str | None) -> str | None:
+        """Require an explicit prefix length for the unique loopback pool."""
+        if value is not None and "/" not in value:
+            raise ValueError("Specify an explicit IPv6 prefix length, for example 'fd00::a06:0/112'.")
+        return value
 
     @field_validator("overlay_mode", mode="before")
     @classmethod

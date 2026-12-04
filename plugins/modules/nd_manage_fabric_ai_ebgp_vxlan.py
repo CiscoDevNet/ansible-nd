@@ -531,6 +531,16 @@ options:
             - Applied to addresses from O(config.management.vrf_lite_subnet_range) for VRF Lite connections.
             type: int
             default: 30
+          vrf_lite_ipv6_subnet_range:
+            description:
+            - IPv6 address range in CIDR notation for VRF Lite point-to-point connections.
+            - When omitted during a full replacement, the module preserves the current range returned by ND.
+            type: str
+          vrf_lite_ipv6_subnet_target_mask:
+            description:
+            - IPv6 VRF Lite subnet mask length from 112 through 127.
+            - When omitted during a full replacement, the module preserves the current mask returned by ND.
+            type: int
           auto_unique_vrf_lite_ip_prefix:
             description:
             - When enabled, IP prefix allocated to the VRF LITE IFC is not reused on VRF extension
@@ -688,6 +698,7 @@ options:
             description:
             - IPv6 prefix pool for per-VRF unique loopbacks.
             - Available in ND 4.3.1 or later.
+            - An explicit prefix length is required when a value is supplied, for example C(fd00::a06:0/112).
             type: str
             default: 'fd00::a06:0/112'
           vrf_template:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import ValidationError
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.manage_fabric_ai_ebgp_vxlan import FabricAiEbgpVxlanModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.manage_fabric_ebgp_vxlan import FabricEbgpModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.manage_fabric_ai_ebgp_vxlan import ManageAiEbgpVxlanFabricOrchestrator
@@ -87,3 +88,22 @@ def test_ebgp_explicit_empty_newer_collection_is_gated_by_presence(model_class, 
     model = model_class.from_config({"fabric_name": "ebgp_defaults", "management": {"bgp_asn": "65001", "pim_keys": []}})
     with pytest.raises(RuntimeError, match=r"management\.pim_keys.*requires ND 4\.3\.1"):
         _orchestrator(orchestrator, "4.2.1").preflight([model])
+
+
+@pytest.mark.parametrize(("model_class", "orchestrator"), FAMILIES)
+def test_unique_ipv6_loopback_pool_rejects_bare_address(model_class, orchestrator):
+    config = {"fabric_name": "ebgp_defaults", "management": {"bgp_asn": "65001", "per_vrf_unique_loopback_ipv6_range": "fd00::a46:0"}}
+    with pytest.raises(ValidationError, match="explicit IPv6 prefix length"):
+        model_class.from_config(config)
+
+
+@pytest.mark.parametrize(("model_class", "orchestrator"), FAMILIES)
+def test_unique_ipv6_loopback_pool_preserves_explicit_prefix_on_4_3(model_class, orchestrator):
+    value = "fd00::a46:0/112"
+    config = {"fabric_name": "ebgp_defaults", "management": {"bgp_asn": "65001", "per_vrf_unique_loopback_ipv6_range": value}}
+    model = model_class.from_config(config)
+    _orchestrator(orchestrator, "4.3.1").preflight([model])
+    payload = model.to_payload()
+    assert payload["management"]["perVrfUniqueLoopbackIpv6Range"] == value
+    observed = model_class.from_response(payload)
+    assert observed.get_diff(model, exclude_unset=True)

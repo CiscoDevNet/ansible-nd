@@ -279,10 +279,11 @@ def test_manage_fabric_replacement_00050(model_class, fabric_type) -> None:
     - Opaque roots stay out of config, gathered output, and argument specs.
     """
     response = _fabric_response(fabric_type)
+    scope = "interFabric" if model_class is FabricIbgpModel else "intraFabric"
     response["telemetrySettings"] = {
         "flowCollection": {
             "trafficAnalytics": "disabled",
-            "trafficAnalyticsScope": "intraFabric",
+            "trafficAnalyticsScope": scope,
             "udpCategorization": "disabled",
             "operatingMode": "flowTelemetry",
             "trafficAnalyticsCompatibilityProtocol": "netflow",
@@ -336,6 +337,7 @@ def test_manage_fabric_replacement_00050(model_class, fabric_type) -> None:
     # Response normalization must not mutate the endpoint result retained by callers.
     assert response["telemetrySettings"]["flowCollection"]["flowRules"]["vrfFlowRules"][0]["uuid"] == "controller-vrf-uuid"
     flow_payload = candidate.to_payload()["telemetrySettings"]["flowCollection"]
+    assert flow_payload["trafficAnalyticsScope"] == scope
     assert flow_payload["flowCollectionModes"] == {"netFlow": True, "sFlow": False, "flowTelemetry": False}
     assert flow_payload["flowRules"]["vrfFlowRules"][0] == {
         "name": "vrf-rule",
@@ -432,3 +434,58 @@ def test_manage_fabric_replacement_00090(model_class, fabric_type) -> None:
     assert candidate.to_diff_dict()["management"]["nxapiHttp"] is True
     assert candidate.to_payload()["management"]["nxapiHttp"] is True
     assert existing.get_diff(candidate, exclude_unset=False) is True
+
+
+@pytest.mark.parametrize("model_class,fabric_type", EBGP_CASES)
+def test_manage_fabric_replacement_00100(model_class, fabric_type) -> None:
+    """Verify public VRF Lite IPv6 inputs preserve controller values independently."""
+    options = model_class.get_argument_spec(include_defaults=True)["config"]["options"]["management"]["options"]
+    assert options["vrf_lite_ipv6_subnet_range"] == {"type": "str"}
+    assert options["vrf_lite_ipv6_subnet_target_mask"] == {"type": "int"}
+
+    existing_range = "fd00::beef:0/112"
+    existing_mask = 124
+    existing = model_class.from_response(
+        _fabric_response(fabric_type, vrfLiteIpv6SubnetRange=existing_range, vrfLiteIpv6SubnetTargetMask=existing_mask)
+    )
+    assert existing.management.vrf_lite_ipv6_subnet_range == existing_range
+    assert existing.management.vrf_lite_ipv6_subnet_target_mask == existing_mask
+
+    gathered = existing.to_gathered_config()
+    assert gathered["management"]["vrf_lite_ipv6_subnet_range"] == existing_range
+    assert gathered["management"]["vrf_lite_ipv6_subnet_target_mask"] == existing_mask
+    assert existing.get_diff(model_class.from_config(gathered), exclude_unset=False) is True
+
+    omitted = model_class.from_config(_fabric_config())
+    assert "vrfLiteIpv6SubnetRange" not in omitted.to_payload()["management"]
+    assert "vrfLiteIpv6SubnetTargetMask" not in omitted.to_payload()["management"]
+    preserved = omitted.prepare_for_replacement(existing)
+    payload = preserved.to_payload()["management"]
+    assert payload["vrfLiteIpv6SubnetRange"] == existing_range
+    assert payload["vrfLiteIpv6SubnetTargetMask"] == existing_mask
+    assert existing.get_diff(preserved, exclude_unset=False) is True
+
+    explicit_range = model_class.from_config(_fabric_config(vrf_lite_ipv6_subnet_range="fd00::cafe:0/112"))
+    payload = explicit_range.prepare_for_replacement(existing).to_payload()["management"]
+    assert payload["vrfLiteIpv6SubnetRange"] == "fd00::cafe:0/112"
+    assert payload["vrfLiteIpv6SubnetTargetMask"] == existing_mask
+
+    explicit_mask = model_class.from_config(_fabric_config(vrf_lite_ipv6_subnet_target_mask=127))
+    payload = explicit_mask.prepare_for_replacement(existing).to_payload()["management"]
+    assert payload["vrfLiteIpv6SubnetRange"] == existing_range
+    assert payload["vrfLiteIpv6SubnetTargetMask"] == 127
+
+
+@pytest.mark.parametrize("model_class", (FabricEbgpModel, FabricAiEbgpVxlanModel))
+def test_manage_fabric_replacement_00110(model_class) -> None:
+    """Verify IPv6 CIDR syntax and inclusive VRF Lite target mask bounds."""
+    for target_mask in (112, 127):
+        proposed = model_class.from_config(_fabric_config(vrf_lite_ipv6_subnet_range="fd00::a33:0/112", vrf_lite_ipv6_subnet_target_mask=target_mask))
+        assert proposed.to_payload()["management"]["vrfLiteIpv6SubnetTargetMask"] == target_mask
+
+    with pytest.raises(ValidationError):
+        model_class.from_config(_fabric_config(vrf_lite_ipv6_subnet_range="10.0.0.0/24"))
+    with pytest.raises(ValidationError):
+        model_class.from_config(_fabric_config(vrf_lite_ipv6_subnet_target_mask=111))
+    with pytest.raises(ValidationError):
+        model_class.from_config(_fabric_config(vrf_lite_ipv6_subnet_target_mask=128))
