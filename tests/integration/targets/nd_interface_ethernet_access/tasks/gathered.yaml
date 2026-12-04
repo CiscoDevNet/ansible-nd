@@ -1,8 +1,24 @@
 ---
 # Integration tests for nd_interface_ethernet_access gathered state.
 #
-# These tests run AFTER merged.yaml has seeded the fabric with known access host
-# interface configurations from vars/main.yaml.
+# This file seeds the interfaces it reads and removes them at the end, so it does not depend on the state the
+# preceding scenario leaves behind. main.yaml runs it after overridden.yaml, which resets Ethernet1/41-44 (issue #703).
+
+- name: "GATHERED SETUP: Seed Ethernet1/41 and Ethernet1/42-43 with the base configs"
+  cisco.nd.nd_interface_ethernet_access:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ ethernet_41 }}"
+      - "{{ ethernet_42_43 }}"
+    state: merged
+  register: nm_gathered_seed
+
+- name: "GATHERED SETUP: Verify the seed was accepted"
+  ansible.builtin.assert:
+    that:
+      - nm_gathered_seed is not failed
+      - nm_gathered_seed.after | selectattr('interface_name', 'in', ['Ethernet1/41', 'Ethernet1/42', 'Ethernet1/43']) | list | length == 3
 
 - name: "GATHERED: Read all accessHost interfaces in the fabric"
   cisco.nd.nd_interface_ethernet_access:
@@ -269,3 +285,22 @@
       - nm_gathered_abbrev is not changed
       - nm_gathered_abbrev.gathered | length == 1
       - nm_gathered_abbrev.gathered[0].interface_names == ["Ethernet1/41"]
+
+- name: "GATHERED CLEANUP: Remove the seeded interfaces so deleted.yaml starts from the overridden end state"
+  cisco.nd.nd_interface_ethernet_access:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - switch_ip: "{{ test_switch_ip }}"
+        interface_names:
+          - Ethernet1/41
+          - Ethernet1/42
+          - Ethernet1/43
+    state: deleted
+  register: nm_gathered_cleanup
+
+- name: "GATHERED CLEANUP: Verify the seeded interfaces were removed"
+  ansible.builtin.assert:
+    that:
+      - nm_gathered_cleanup is changed
+      - nm_gathered_cleanup.after | selectattr('interface_name', 'in', ['Ethernet1/41', 'Ethernet1/42', 'Ethernet1/43']) | list | length == 0
