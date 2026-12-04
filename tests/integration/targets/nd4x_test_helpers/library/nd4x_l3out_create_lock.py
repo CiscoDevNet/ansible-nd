@@ -12,8 +12,6 @@ read-before-create.  The controller therefore arbitrates ownership of the
 marker when multiple harness workers race to create it.
 """
 
-from __future__ import absolute_import, division, print_function
-
 DOCUMENTATION = r"""
 ---
 module: nd4x_l3out_create_lock

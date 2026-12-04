@@ -22,7 +22,7 @@ SPEC.loader.exec_module(CHECKER)
 HELPER_ROOT = CHECKER.HELPER_ROOT
 
 
-def _make_consumer(targets_root, call_name, *, helper_dependency):
+def _make_consumer(targets_root, call_name, *, helper_dependency, meta_filename="main.yml"):
     consumer_root = targets_root / "example_target"
     tasks = consumer_root / "tasks"
     tasks.mkdir(parents=True)
@@ -33,20 +33,22 @@ def _make_consumer(targets_root, call_name, *, helper_dependency):
     if helper_dependency:
         meta = consumer_root / "meta"
         meta.mkdir()
-        (meta / "main.yml").write_text(
+        (meta / meta_filename).write_text(
             f"---\ndependencies:\n  - role: {CHECKER.HELPER_ROLE}\n",
             encoding="utf-8",
         )
     return CHECKER.discover_consumers(targets_root)[0]
 
 
-def test_contract_accepts_migrated_consumer(tmp_path):
+@pytest.mark.parametrize("meta_filename", ["main.yml", "main.yaml"])
+def test_contract_accepts_migrated_consumer(tmp_path, meta_filename):
     targets_root = tmp_path / "targets"
     targets_root.mkdir()
     consumer = _make_consumer(
         targets_root,
         "nd4x_module_test",
         helper_dependency=True,
+        meta_filename=meta_filename,
     )
 
     errors = CHECKER.contract_errors([consumer], helper_root=HELPER_ROOT, repo_root=REPO_ROOT)
