@@ -69,20 +69,20 @@
       - cm_merged_bgp_svi_create is changed
       - nm_merged_bgp_svi_create is changed
 
-# - name: "MERGED BGP SVI: idempotent create (check mode)"
-#   cisco.nd.nd_manage_l3out: *merge_bgp_svi
-#   check_mode: true
-#   register: cm_merged_bgp_svi_create_idem
+- name: "MERGED BGP SVI: idempotent create (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_svi
+  check_mode: true
+  register: cm_merged_bgp_svi_create_idem
 
-# - name: "MERGED BGP SVI: idempotent create (normal mode)"
-#   cisco.nd.nd_manage_l3out: *merge_bgp_svi
-#   register: nm_merged_bgp_svi_create_idem
+- name: "MERGED BGP SVI: idempotent create (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_svi
+  register: nm_merged_bgp_svi_create_idem
 
-# - name: "MERGED BGP SVI: verify idempotent create"
-#   ansible.builtin.assert:
-#     that:
-#       - cm_merged_bgp_svi_create_idem is not changed
-#       - nm_merged_bgp_svi_create_idem is not changed
+- name: "MERGED BGP SVI: verify idempotent create"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_bgp_svi_create_idem is not changed
+      - nm_merged_bgp_svi_create_idem is not changed
 
 - name: "MERGED BGP SVI: update (check mode)"
   cisco.nd.nd_manage_l3out: &merge_bgp_svi_updated
@@ -104,20 +104,20 @@
       - cm_merged_bgp_svi_update is changed
       - nm_merged_bgp_svi_update is changed
 
-# - name: "MERGED BGP SVI: idempotent update (check mode)"
-#   cisco.nd.nd_manage_l3out: *merge_bgp_svi_updated
-#   check_mode: true
-#   register: cm_merged_bgp_svi_update_idem
+- name: "MERGED BGP SVI: idempotent update (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_svi_updated
+  check_mode: true
+  register: cm_merged_bgp_svi_update_idem
 
-# - name: "MERGED BGP SVI: idempotent update (normal mode)"
-#   cisco.nd.nd_manage_l3out: *merge_bgp_svi_updated
-#   register: nm_merged_bgp_svi_update_idem
+- name: "MERGED BGP SVI: idempotent update (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_svi_updated
+  register: nm_merged_bgp_svi_update_idem
 
-# - name: "MERGED BGP SVI: verify idempotent update"
-#   ansible.builtin.assert:
-#     that:
-#       - cm_merged_bgp_svi_update_idem is not changed
-#       - nm_merged_bgp_svi_update_idem is not changed
+- name: "MERGED BGP SVI: verify idempotent update"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_bgp_svi_update_idem is not changed
+      - nm_merged_bgp_svi_update_idem is not changed
 
 # --- PHASE 3: POST-CLEANUP - Teardown resources ---
 - name: "POST-CLEANUP: Detach BGP SVI L3Out (prerequisite for deletion)"

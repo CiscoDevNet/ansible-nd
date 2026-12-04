@@ -69,20 +69,20 @@
       - cm_merged_bgp_routed_create is changed
       - nm_merged_bgp_routed_create is changed
 
-# - name: "MERGED BGP routed: idempotent create (check mode)"
-#   cisco.nd.nd_manage_l3out: *merge_bgp_routed
-#   check_mode: true
-#   register: cm_merged_bgp_routed_create_idem
+- name: "MERGED BGP routed: idempotent create (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_routed
+  check_mode: true
+  register: cm_merged_bgp_routed_create_idem
 
-# - name: "MERGED BGP routed: idempotent create (normal mode)"
-#   cisco.nd.nd_manage_l3out: *merge_bgp_routed
-#   register: nm_merged_bgp_routed_create_idem
+- name: "MERGED BGP routed: idempotent create (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_routed
+  register: nm_merged_bgp_routed_create_idem
 
-# - name: "MERGED BGP routed: verify idempotent create"
-#   ansible.builtin.assert:
-#     that:
-#       - cm_merged_bgp_routed_create_idem is not changed
-#       - nm_merged_bgp_routed_create_idem is not changed
+- name: "MERGED BGP routed: verify idempotent create"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_bgp_routed_create_idem is not changed
+      - nm_merged_bgp_routed_create_idem is not changed
 
 - name: "MERGED BGP routed: update (check mode)"
   cisco.nd.nd_manage_l3out: &merge_bgp_routed_updated
@@ -104,20 +104,23 @@
       - cm_merged_bgp_routed_update is changed
       - nm_merged_bgp_routed_update is changed
 
-# - name: "MERGED BGP routed: idempotent update (check mode)"
-#   cisco.nd.nd_manage_l3out: *merge_bgp_routed_updated
-#   check_mode: true
-#   register: cm_merged_bgp_routed_update_idem
+- name: "MERGED BGP routed: idempotent update (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_routed_updated
+  check_mode: true
+  register: cm_merged_bgp_routed_update_idem
 
-# - name: "MERGED BGP routed: idempotent update (normal mode)"
-#   cisco.nd.nd_manage_l3out: *merge_bgp_routed_updated
-#   register: nm_merged_bgp_routed_update_idem
+- name: "MERGED BGP routed: idempotent update (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_routed_updated
+  register: nm_merged_bgp_routed_update_idem
 
-# - name: "MERGED BGP routed: verify idempotent update"
-#   ansible.builtin.assert:
-#     that:
-#       - cm_merged_bgp_routed_update_idem is not changed
-#       - nm_merged_bgp_routed_update_idem is not changed
+- name: "MERGED BGP routed: verify idempotent update"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_bgp_routed_update_idem is not changed
+      - nm_merged_bgp_routed_update_idem is not changed
+      - (cm_merged_bgp_routed_update_idem.before | selectattr('name', 'equalto', l3out_bgp_routed_updated.name) | first).attach
+      - (nm_merged_bgp_routed_update_idem.before | selectattr('name', 'equalto', l3out_bgp_routed_updated.name) | first).attach
+      - (nm_merged_bgp_routed_update_idem.before | selectattr('name', 'equalto', l3out_bgp_routed_updated.name) | first).routing_details.bgp.hold_interval == l3out_bgp_routed_updated.routing_details.bgp.hold_interval
 
 # --- PHASE 3: POST-CLEANUP - Teardown resources ---
 - name: "POST-CLEANUP: Detach BGP routed L3Out (prerequisite for deletion)"

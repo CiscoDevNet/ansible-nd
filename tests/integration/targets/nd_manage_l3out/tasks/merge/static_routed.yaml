@@ -69,20 +69,20 @@
       - cm_merged_static_routed_create is changed
       - nm_merged_static_routed_create is changed
 
-# - name: "MERGED Static routed: idempotent create (check mode)"
-#   cisco.nd.nd_manage_l3out: *merge_static_routed
-#   check_mode: true
-#   register: cm_merged_static_routed_create_idem
+- name: "MERGED Static routed: idempotent create (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_routed
+  check_mode: true
+  register: cm_merged_static_routed_create_idem
 
-# - name: "MERGED Static routed: idempotent create (normal mode)"
-#   cisco.nd.nd_manage_l3out: *merge_static_routed
-#   register: nm_merged_static_routed_create_idem
+- name: "MERGED Static routed: idempotent create (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_routed
+  register: nm_merged_static_routed_create_idem
 
-# - name: "MERGED Static routed: verify idempotent create"
-#   ansible.builtin.assert:
-#     that:
-#       - cm_merged_static_routed_create_idem is not changed
-#       - nm_merged_static_routed_create_idem is not changed
+- name: "MERGED Static routed: verify idempotent create"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_static_routed_create_idem is not changed
+      - nm_merged_static_routed_create_idem is not changed
 
 - name: "MERGED Static routed: update (check mode)"
   cisco.nd.nd_manage_l3out: &merge_static_routed_updated
@@ -104,20 +104,20 @@
       - cm_merged_static_routed_update is changed
       - nm_merged_static_routed_update is changed
 
-# - name: "MERGED Static routed: idempotent update (check mode)"
-#   cisco.nd.nd_manage_l3out: *merge_static_routed_updated
-#   check_mode: true
-#   register: cm_merged_static_routed_update_idem
+- name: "MERGED Static routed: idempotent update (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_routed_updated
+  check_mode: true
+  register: cm_merged_static_routed_update_idem
 
-# - name: "MERGED Static routed: idempotent update (normal mode)"
-#   cisco.nd.nd_manage_l3out: *merge_static_routed_updated
-#   register: nm_merged_static_routed_update_idem
+- name: "MERGED Static routed: idempotent update (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_routed_updated
+  register: nm_merged_static_routed_update_idem
 
-# - name: "MERGED Static routed: verify idempotent update"
-#   ansible.builtin.assert:
-#     that:
-#       - cm_merged_static_routed_update_idem is not changed
-#       - nm_merged_static_routed_update_idem is not changed
+- name: "MERGED Static routed: verify idempotent update"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_static_routed_update_idem is not changed
+      - nm_merged_static_routed_update_idem is not changed
 
 # --- PHASE 3: POST-CLEANUP - Teardown resources ---
 - name: "POST-CLEANUP: Detach Static routed L3Out (prerequisite for deletion)"
