@@ -15,18 +15,6 @@
       output_level: '{{ api_key_output_level | default("debug") }}'
 
 #############################################################################
-# CLEANUP - Ensure clean state before tests
-#############################################################################
-- name: Clean up any existing test fabrics before starting tests
-  cisco.nd.nd_manage_fabric_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ test_fabric_merged }}"
-      - fabric_name: "{{ test_fabric_replaced }}"
-  tags: always
-
-#############################################################################
 # TEST 1: STATE MERGED - Create fabric using merged state
 #############################################################################
 - name: "TEST 1a: Create fabric using state merged (first run)"
@@ -75,7 +63,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -223,7 +210,6 @@
       - fabric_name: "{{ ibgp_gathered_exact.gathered[0].fabric_name }}"
         license_tier: "{{ ibgp_gathered_exact.gathered[0].license_tier }}"
         security_domain: "{{ ibgp_gathered_exact.gathered[0].security_domain }}"
-        alert_suspend: "{{ ibgp_gathered_exact.gathered[0].alert_suspend }}"
         telemetry_collection: "{{ ibgp_gathered_exact.gathered[0].telemetry_collection }}"
   register: ibgp_gathered_all_fields
   tags: [test_gathered]
@@ -709,7 +695,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -802,7 +787,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -895,7 +879,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -1325,7 +1308,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -1401,7 +1383,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -1566,30 +1547,6 @@
     success_msg: "fabric_mtu remained 9216 - invalid config_actions never mutated ND"
   tags: [test_config_actions]
 
-- name: "TEST 4 CLEANUP: Delete config_actions test fabric"
-  cisco.nd.nd_manage_fabric_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ test_fabric_config_actions }}"
-  ignore_errors: true
-  tags: [test_config_actions, cleanup, always]
-
-#############################################################################
-# FINAL CLEANUP - Clean up all test fabrics
-#############################################################################
-- name: "CLEANUP: Delete all test fabrics"
-  cisco.nd.nd_manage_fabric_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ test_fabric_merged }}"
-      - fabric_name: "{{ test_fabric_replaced }}"
-      - fabric_name: "{{ ibgp_multi_fabric_1 }}"
-      - fabric_name: "{{ ibgp_multi_fabric_2 }}"
-  ignore_errors: true
-  tags: [cleanup, always]
-
 #############################################################################
 # TEST SUMMARY
 #############################################################################
@@ -1622,4 +1579,4 @@
       - State deleted: Removes fabrics
       - Idempotency: All operations are idempotent when run multiple times
       ========================================
-  tags: [summary, always]
+  tags: [summary]

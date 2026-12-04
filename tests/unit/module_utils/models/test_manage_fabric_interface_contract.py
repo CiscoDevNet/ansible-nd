@@ -217,6 +217,40 @@ def test_regular_fabric_argument_specs_expose_all_telemetry_enum_choices(model_c
 
 
 @pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
+def test_traffic_analytics_scope_default_is_fabric_specific(model_class):
+    """The standard iBGP default reaches the public spec and wire payload."""
+    expected_scope = "interFabric" if model_class is FabricIbgpModel else "intraFabric"
+    config = _input_config(model_class)
+    config["telemetry_collection"] = True
+    model = model_class.from_config(config)
+    options = model_class.get_argument_spec(include_defaults=True)["config"]["options"]
+    scope = options["telemetry_settings"]["options"]["flow_collection"]["options"]["traffic_analytics_scope"]
+
+    assert scope["default"] == expected_scope
+    assert "traffic_analytics_scope" not in model.telemetry_settings.flow_collection.model_fields_set
+    assert model.to_payload()["telemetrySettings"]["flowCollection"]["trafficAnalyticsScope"] == expected_scope
+
+
+def test_ibgp_traffic_analytics_scope_remains_explicitly_manageable():
+    """Compare the new default while preserving explicit scopes in sparse merges."""
+    config = _input_config(FabricIbgpModel)
+    config["telemetry_settings"] = {"flow_collection": {"traffic_analytics": "disabled"}}
+    defaulted = FabricIbgpModel.from_config(config)
+    defaulted_response = FabricIbgpModel.from_response(defaulted.to_payload())
+
+    config["telemetry_settings"]["flow_collection"]["traffic_analytics_scope"] = "intraFabric"
+    explicit = FabricIbgpModel.from_config(config)
+    explicit_response = FabricIbgpModel.from_response(explicit.to_payload())
+
+    assert defaulted_response.get_diff(defaulted, exclude_unset=False)
+    assert explicit.to_payload()["telemetrySettings"]["flowCollection"]["trafficAnalyticsScope"] == "intraFabric"
+    assert not explicit_response.get_diff(defaulted, exclude_unset=False)
+    assert explicit_response.get_diff(defaulted, exclude_unset=True)
+    merged = explicit_response.merge(defaulted)
+    assert merged.to_payload()["telemetrySettings"]["flowCollection"]["trafficAnalyticsScope"] == "intraFabric"
+
+
+@pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
 def test_regular_fabric_telemetry_enums_round_trip_through_wire_and_gathered(
     model_class,
 ):
