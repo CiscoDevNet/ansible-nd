@@ -155,10 +155,12 @@ options:
           - Custom VRF template parameters.
           - Supplying custom template fields makes the module use the user-defined VRF schema.
           - Values must be strings as required by the ND schema.
-          - Entries whose keys name a credential, for example C(bgpPassword), are masked in module output and omitted
-            from gathered output. Other entries are returned as is.
+          - Entries are treated as sensitive unless their key is a known public VRF template parameter, for example
+            C(vrfVlanId) or C(maxBgpPaths). Keys that name a credential, for example C(bgpPassword), are always sensitive.
+          - Sensitive entries are masked in logs and module output, including argument validation failures, and are
+            omitted from gathered output. Public entries are returned as is.
           - With O(state=replaced) or O(state=overridden), omitting this option keeps the template parameters on ND,
-            and omitted credential entries keep their ND values. Set it to V({}) to clear the template parameters.
+            and omitted sensitive entries keep their ND values. Set it to V({}) to clear the template parameters.
         type: dict
       default_security_action:
         description:
@@ -1024,7 +1026,7 @@ api_metadata:
 
 import logging
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible.module_utils.basic import AnsibleModule, _load_params
 from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.argument_spec import config_actions_spec
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.policies import RESOURCE_CONFIG_ACTIONS
@@ -1039,6 +1041,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_workflo
     VrfWorkflowCoordinator,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_argument_specs import (
+    drop_unset_vrf_template_keys,
+    mark_vrf_template_config_no_log,
     vrf_parent_argument_spec,
     vrf_standalone_argument_spec,
 )
@@ -1053,6 +1057,7 @@ def main():
     argument_spec.update(config_actions_spec(RESOURCE_CONFIG_ACTIONS))
     config_spec = vrf_parent_argument_spec()
     config_spec.update(vrf_standalone_argument_spec())
+    mark_vrf_template_config_no_log(config_spec, _load_params())
     argument_spec.update(
         fabric_name=dict(type="str", required=True),
         state=dict(
@@ -1081,6 +1086,7 @@ def main():
         supports_check_mode=True,
     )
     require_pydantic(module)
+    drop_unset_vrf_template_keys(module.params)
     setup_logging(module)
     module_log = logging.getLogger("nd.nd_manage_vrfs")
 

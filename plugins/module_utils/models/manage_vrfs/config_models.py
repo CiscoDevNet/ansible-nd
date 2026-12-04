@@ -20,7 +20,7 @@ netflow, bgp_password) are enforced by ``@model_validator`` hooks.
 
 from __future__ import annotations
 
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     ConfigDict,
@@ -43,6 +43,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.enums 
     DpuAffinity,
     VrfType,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_template_keys import is_sensitive_vrf_template_key
 
 _CUSTOM_VRF_TEMPLATE_FIELDS = (
     "service_vrf_template_name",
@@ -902,6 +903,10 @@ class VrfConfigModel(NDBaseModel):
             raise ValueError(f"vrf_type must be one of {VrfType.choices()}, got: {v}")
         return v
 
+    @classmethod
+    def _is_sensitive_container_key(cls, key: Any) -> bool:
+        return is_sensitive_vrf_template_key(key)
+
     @field_validator("vrf_template_config", mode="before")
     @classmethod
     def _validate_vrf_template_config(cls, v: dict[str, str] | None) -> dict[str, str] | None:
@@ -1487,6 +1492,10 @@ class VrfParentConfigModel(NDBaseModel):
         if v not in VrfType.choices():
             raise ValueError(f"vrf_type must be one of {VrfType.choices()}, got: {v}")
         return v
+
+    @classmethod
+    def _is_sensitive_container_key(cls, key: Any) -> bool:
+        return is_sensitive_vrf_template_key(key)
 
     @field_validator("vrf_template_config", mode="before")
     @classmethod
