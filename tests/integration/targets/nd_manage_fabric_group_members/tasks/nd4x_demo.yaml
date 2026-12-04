@@ -5,6 +5,7 @@
       output_level: "{{ api_key_output_level | default('debug') }}"
     nd4x_fgm_resource_names: "{{ [nd4x_fgm_fabric_group] + (nd4x_fgm_member_fabrics | map(attribute='name') | list) }}"
     nd4x_fgm_unknown_group_name: ansible_nd4x_fgm_no_such_group
+    nd4x_fgm_cleanup_enabled: false
   tags:
     - always
 
@@ -17,7 +18,7 @@
 
 - name: Record whether the controller supports the ND 4.x harness
   ansible.builtin.set_fact:
-    nd4x_fgm_supported: "{{ nd4x_fgm_version.current.platformVersion is version('4.0.0', '>=') }}"
+    nd4x_fgm_supported: "{{ nd4x_fgm_version.current.platformVersion is version('4.2.1', '>=') }}"
   tags:
     - always
 
@@ -25,7 +26,7 @@
   ansible.builtin.debug:
     msg: >-
       Skipping the ND 4.x fabric group members harness because controller
-      version {{ nd4x_fgm_version.current.platformVersion }} is older than 4.0.0.
+      version {{ nd4x_fgm_version.current.platformVersion }} is older than 4.2.1.
   when: not nd4x_fgm_supported | bool
   tags:
     - always
@@ -42,6 +43,10 @@
         label: "{{ item }}"
       register: nd4x_fgm_existing_resources
       ignore_errors: true
+      tags:
+        - nd4x_demo_merged
+        - nd4x_demo_deleted
+        - nd4x_demo_negative
 
     - name: Refuse to use names that exist or could not be checked
       ansible.builtin.assert:
@@ -50,13 +55,26 @@
             nd4x_fgm_existing_resources.results
             | selectattr('failed', 'defined')
             | selectattr('failed', 'equalto', true)
-            | selectattr('msg', 'search', '404')
+            | selectattr('status', 'defined')
+            | selectattr('status', 'equalto', 404)
             | list
             | length == nd4x_fgm_resource_names | length
         fail_msg: >-
           Every harness resource name must be unused and confirmed missing by
           the ND Manage API. Check for existing resources or connection errors;
           the harness will not take ownership of existing fabrics.
+      tags:
+        - nd4x_demo_merged
+        - nd4x_demo_deleted
+        - nd4x_demo_negative
+
+    - name: Enable cleanup after confirming all harness resource names are unused
+      ansible.builtin.set_fact:
+        nd4x_fgm_cleanup_enabled: true
+      tags:
+        - nd4x_demo_merged
+        - nd4x_demo_deleted
+        - nd4x_demo_negative
 
     - name: Check the negative-test fabric group name is unused
       cisco.nd.nd_rest:
@@ -64,6 +82,8 @@
         method: get
       register: nd4x_fgm_unknown_group_lookup
       ignore_errors: true
+      tags:
+        - nd4x_demo_negative
 
     - name: Require the negative-test name to be confirmed missing
       ansible.builtin.assert:
@@ -74,6 +94,8 @@
           The negative-test name {{ nd4x_fgm_unknown_group_name }} already
           exists or could not be confirmed missing. Refusing to run a test that
           might change membership on an existing fabric group.
+      tags:
+        - nd4x_demo_negative
 
     - name: Create and test harness-owned resources
       block:
@@ -89,6 +111,10 @@
           loop: "{{ nd4x_fgm_member_fabrics }}"
           loop_control:
             label: "{{ item.name }}"
+          tags:
+            - nd4x_demo_merged
+            - nd4x_demo_deleted
+            - nd4x_demo_negative
 
         - name: Create the harness fabric group
           cisco.nd.nd_manage_fabric_group_vxlan:
@@ -96,6 +122,10 @@
             state: merged
             config:
               - "{{ {'fabric_name': nd4x_fgm_fabric_group} | combine(nd4x_fgm_group_config) }}"
+          tags:
+            - nd4x_demo_merged
+            - nd4x_demo_deleted
+            - nd4x_demo_negative
 
         - name: Gather the newly created empty harness fabric group
           cisco.nd.nd_manage_fabric_group_members:
@@ -104,6 +134,10 @@
             state: gathered
             output_level: "{{ nd4x_fgm_info.output_level }}"
           register: nd4x_fgm_gathered_empty
+          tags:
+            - nd4x_demo_merged
+            - nd4x_demo_deleted
+            - nd4x_demo_negative
 
         - name: Verify gathering an empty group returns no members and makes no changes
           ansible.builtin.assert:
@@ -111,6 +145,10 @@
               - nd4x_fgm_gathered_empty is not changed
               - nd4x_fgm_gathered_empty.gathered is defined
               - nd4x_fgm_gathered_empty.gathered | length == 0
+          tags:
+            - nd4x_demo_merged
+            - nd4x_demo_deleted
+            - nd4x_demo_negative
 
         - name: Run merged membership through the shared harness
           cisco.nd.nd4x_module_test:
@@ -149,12 +187,18 @@
                   - jsonpath: "$.current.fabrics[?(@.name == '{{ nd4x_fgm_member_fabrics[1].name }}')]"
                     exists: true
           register: nd4x_fgm_merged
+          tags:
+            - nd4x_demo_merged
+            - nd4x_demo_deleted
 
         - name: Verify shared harness merge phase results
           ansible.builtin.assert:
             that:
               - nd4x_fgm_merged.first_run_result.changed | bool
               - not nd4x_fgm_merged.second_run_result.changed | bool
+          tags:
+            - nd4x_demo_merged
+            - nd4x_demo_deleted
 
         - name: Add the third member through the shared harness
           cisco.nd.nd4x_module_test:
@@ -189,6 +233,9 @@
                 expect:
                   - jsonpath: "$.current.fabrics[?(@.name == '{{ nd4x_fgm_member_fabrics[2].name }}')]"
                     exists: true
+          tags:
+            - nd4x_demo_merged
+            - nd4x_demo_deleted
 
         - name: Gather all harness fabric group members
           cisco.nd.nd_manage_fabric_group_members:
@@ -197,6 +244,9 @@
             state: gathered
             output_level: "{{ nd4x_fgm_info.output_level }}"
           register: nd4x_fgm_gathered
+          tags:
+            - nd4x_demo_merged
+            - nd4x_demo_deleted
 
         - name: Verify gathered membership contains exactly the harness members
           ansible.builtin.assert:
@@ -207,6 +257,9 @@
                 | map(attribute='member_name')
                 | sort
                 | list == (nd4x_fgm_member_fabrics | map(attribute='name') | sort | list)
+          tags:
+            - nd4x_demo_merged
+            - nd4x_demo_deleted
 
         - name: Remove the third harness member through the shared harness
           cisco.nd.nd4x_module_test:
@@ -241,6 +294,8 @@
                 expect:
                   - jsonpath: "$.current.fabrics[?(@.name == '{{ nd4x_fgm_member_fabrics[2].name }}')]"
                     exists: false
+          tags:
+            - nd4x_demo_deleted
 
         - name: Remove the first two harness members through the shared harness
           cisco.nd.nd4x_module_test:
@@ -276,6 +331,8 @@
                 expect:
                   - jsonpath: "$.current.fabrics"
                     equals: []
+          tags:
+            - nd4x_demo_deleted
 
         - name: Reject cluster_name for a single-cluster fabric group
           cisco.nd.nd_manage_fabric_group_members:
@@ -287,6 +344,8 @@
             output_level: "{{ nd4x_fgm_info.output_level }}"
           register: nd4x_fgm_cluster_name_error
           ignore_errors: true
+          tags:
+            - nd4x_demo_negative
 
         - name: Verify invalid single-cluster input is rejected without mutation
           ansible.builtin.assert:
@@ -294,6 +353,8 @@
               - nd4x_fgm_cluster_name_error is failed
               - "'cluster_name' in nd4x_fgm_cluster_name_error.msg"
               - not nd4x_fgm_cluster_name_error.changed | default(false) | bool
+          tags:
+            - nd4x_demo_negative
 
         - name: Reject a fabric name that does not identify a fabric group
           cisco.nd.nd_manage_fabric_group_members:
@@ -304,6 +365,8 @@
             output_level: "{{ nd4x_fgm_info.output_level }}"
           register: nd4x_fgm_unknown_group_error
           ignore_errors: true
+          tags:
+            - nd4x_demo_negative
 
         - name: Reject a member fabric used as the parent group
           cisco.nd.nd_manage_fabric_group_members:
@@ -314,6 +377,8 @@
             output_level: "{{ nd4x_fgm_info.output_level }}"
           register: nd4x_fgm_not_a_group_error
           ignore_errors: true
+          tags:
+            - nd4x_demo_negative
 
         - name: Verify invalid parent names are rejected without mutation
           ansible.builtin.assert:
@@ -324,67 +389,97 @@
               - nd4x_fgm_not_a_group_error is failed
               - "'is a fabric, not a fabric group' in nd4x_fgm_not_a_group_error.msg"
               - not nd4x_fgm_not_a_group_error.changed | default(false) | bool
+          tags:
+            - nd4x_demo_negative
 
-      always:
-        - name: Remove harness membership before deleting its resources
+        - name: Gather membership after rejected single-cluster requests
           cisco.nd.nd_manage_fabric_group_members:
             fabric_name: "{{ nd4x_fgm_fabric_group }}"
-            config:
-              - member_name: "{{ nd4x_fgm_member_fabrics[0].name }}"
-              - member_name: "{{ nd4x_fgm_member_fabrics[1].name }}"
-              - member_name: "{{ nd4x_fgm_member_fabrics[2].name }}"
-            state: deleted
+            config: []
+            state: gathered
             output_level: "{{ nd4x_fgm_info.output_level }}"
-          register: nd4x_fgm_members_cleanup
-          ignore_errors: true
+          register: nd4x_fgm_after_negative_requests
+          tags:
+            - nd4x_demo_negative
 
-        - name: Delete the harness fabric group
-          cisco.nd.nd_manage_fabric_group_vxlan:
-            output_level: "{{ nd4x_fgm_info.output_level }}"
-            state: deleted
-            config:
-              - fabric_name: "{{ nd4x_fgm_fabric_group }}"
-          register: nd4x_fgm_group_cleanup
-          ignore_errors: true
-
-        - name: Delete harness member fabrics
-          cisco.nd.nd_manage_fabric_ibgp_vxlan:
-            output_level: "{{ nd4x_fgm_info.output_level }}"
-            state: deleted
-            config:
-              - fabric_name: "{{ item.name }}"
-          loop: "{{ nd4x_fgm_member_fabrics }}"
-          loop_control:
-            label: "{{ item.name }}"
-          register: nd4x_fgm_member_fabrics_cleanup
-          ignore_errors: true
-
-        - name: Verify all harness-owned fabric resources are absent
-          cisco.nd.nd_rest:
-            path: "/api/v1/manage/fabrics/{{ item }}"
-            method: get
-          loop: "{{ nd4x_fgm_resource_names }}"
-          loop_control:
-            label: "{{ item }}"
-          register: nd4x_fgm_cleanup_resource_checks
-          ignore_errors: true
-
-        - name: Fail if any harness-owned fabric resource remains or could not be checked
+        - name: Verify rejected single-cluster requests left membership unchanged
           ansible.builtin.assert:
             that:
-              - >-
-                nd4x_fgm_cleanup_resource_checks.results
-                | selectattr('failed', 'defined')
-                | selectattr('failed', 'equalto', true)
-                | selectattr('msg', 'search', '404')
-                | list
-                | length == nd4x_fgm_resource_names | length
+              - nd4x_fgm_after_negative_requests is not changed
+              - nd4x_fgm_after_negative_requests.gathered == []
             fail_msg: >-
-              The ND 4.x fabric group members harness could not confirm that
-              all of its resources were removed. Group={{ nd4x_fgm_fabric_group }};
-              members={{ nd4x_fgm_member_fabrics | map(attribute='name') | list }}.
-              Cleanup results: members={{ nd4x_fgm_members_cleanup | default({}) }};
-              group={{ nd4x_fgm_group_cleanup | default({}) }};
-              member_fabrics={{ nd4x_fgm_member_fabrics_cleanup | default({}) }}.
+              A rejected single-cluster request changed the harness group's
+              membership. Expected no members, found
+              {{ nd4x_fgm_after_negative_requests.gathered }}.
+          tags:
+            - nd4x_demo_negative
+
+
+- name: Always clean up resources owned by the single-cluster harness
+  when:
+    - nd4x_fgm_supported | default(false) | bool
+    - nd4x_fgm_cleanup_enabled | default(false) | bool
+  block:
+    - name: Remove harness membership before deleting its resources
+      cisco.nd.nd_manage_fabric_group_members:
+        fabric_name: "{{ nd4x_fgm_fabric_group }}"
+        config:
+          - member_name: "{{ nd4x_fgm_member_fabrics[0].name }}"
+          - member_name: "{{ nd4x_fgm_member_fabrics[1].name }}"
+          - member_name: "{{ nd4x_fgm_member_fabrics[2].name }}"
+        state: deleted
+        output_level: "{{ nd4x_fgm_info.output_level }}"
+      register: nd4x_fgm_members_cleanup
+      ignore_errors: true
+
+    - name: Delete the harness fabric group
+      cisco.nd.nd_manage_fabric_group_vxlan:
+        output_level: "{{ nd4x_fgm_info.output_level }}"
+        state: deleted
+        config:
+          - fabric_name: "{{ nd4x_fgm_fabric_group }}"
+      register: nd4x_fgm_group_cleanup
+      ignore_errors: true
+
+    - name: Delete harness member fabrics
+      cisco.nd.nd_manage_fabric_ibgp_vxlan:
+        output_level: "{{ nd4x_fgm_info.output_level }}"
+        state: deleted
+        config:
+          - fabric_name: "{{ item.name }}"
+      loop: "{{ nd4x_fgm_member_fabrics }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: nd4x_fgm_member_fabrics_cleanup
+      ignore_errors: true
+
+    - name: Verify all harness-owned fabric resources are absent
+      cisco.nd.nd_rest:
+        path: "/api/v1/manage/fabrics/{{ item }}"
+        method: get
+      loop: "{{ nd4x_fgm_resource_names }}"
+      loop_control:
+        label: "{{ item }}"
+      register: nd4x_fgm_cleanup_resource_checks
+      ignore_errors: true
+
+    - name: Fail if any harness-owned fabric resource remains or could not be checked
+      ansible.builtin.assert:
+        that:
+          - >-
+            nd4x_fgm_cleanup_resource_checks.results
+            | selectattr('failed', 'defined')
+            | selectattr('failed', 'equalto', true)
+            | selectattr('status', 'defined')
+            | selectattr('status', 'equalto', 404)
+            | list
+            | length == nd4x_fgm_resource_names | length
+        fail_msg: >-
+          The ND 4.x fabric group members harness could not confirm that
+          all of its resources were removed. Group={{ nd4x_fgm_fabric_group }};
+          members={{ nd4x_fgm_member_fabrics | map(attribute='name') | list }}.
+          Cleanup results: members={{ nd4x_fgm_members_cleanup | default({}) }};
+          group={{ nd4x_fgm_group_cleanup | default({}) }};
+          member_fabrics={{ nd4x_fgm_member_fabrics_cleanup | default({}) }}.
   tags:
-    - nd4x_demo
+    - always

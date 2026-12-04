@@ -1,6 +1,7 @@
 ---
-# Dedicated resources owned by the opt-in ND 4.x fabric group members harness.
+# Dedicated resources owned by the ND 4.x fabric group members harness.
 # The harness checks that these names do not already exist before creating them.
+nd4x_fgm_mcfg_login_domain: mcfg
 nd4x_fgm_fabric_group: ansible_nd4x_fgm_group
 nd4x_fgm_member_fabrics:
   - name: ansible_nd4x_fgm_member_1

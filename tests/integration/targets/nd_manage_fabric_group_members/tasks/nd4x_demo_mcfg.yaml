@@ -14,7 +14,7 @@
 
 - name: Query Nexus Dashboard version for the MCFG harness
   cisco.nd.nd_version:
-    login_domain: mcfg
+    login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
     output_level: "{{ api_key_output_level | default('debug') }}"
   register: nd4x_mcfg_version
   tags:
@@ -23,9 +23,9 @@
 - name: Require ND 4.x for the MCFG harness
   ansible.builtin.assert:
     that:
-      - nd4x_mcfg_version.current.platformVersion is version('4.0.0', '>=')
+      - nd4x_mcfg_version.current.platformVersion is version('4.2.1', '>=')
     fail_msg: >-
-      The multi-cluster fabric group members harness requires ND 4.0.0 or
+      The multi-cluster fabric group members harness requires ND 4.2.1 or
       newer; found {{ nd4x_mcfg_version.current.platformVersion }}.
   tags:
     - always
@@ -62,7 +62,7 @@
 
 - name: Gather MCFG membership before resetting the harness member
   cisco.nd.nd_manage_fabric_group_members:
-    login_domain: mcfg
+    login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
     fabric_name: "{{ test_mcfg_group }}"
     config: []
     state: gathered
@@ -92,7 +92,7 @@
 
 - name: Remove only the configured MCFG harness member before the run
   cisco.nd.nd_manage_fabric_group_members:
-    login_domain: mcfg
+    login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
     fabric_name: "{{ test_mcfg_group }}"
     config:
       - member_name: "{{ test_mcfg_member }}"
@@ -105,7 +105,7 @@
 
 - name: Gather MCFG membership after removing the harness member
   cisco.nd.nd_manage_fabric_group_members:
-    login_domain: mcfg
+    login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
     fabric_name: "{{ test_mcfg_group }}"
     config: []
     state: gathered
@@ -163,7 +163,7 @@
   block:
     - name: Reject an MCFG member request that omits cluster_name
       cisco.nd.nd_manage_fabric_group_members:
-        login_domain: mcfg
+        login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
         fabric_name: "{{ test_mcfg_group }}"
         config:
           - member_name: "{{ test_mcfg_member }}"
@@ -181,6 +181,38 @@
         fail_msg: >-
           OneManage requires cluster_name to identify a member. The module must
           reject the request before issuing a membership change.
+
+    - name: Gather MCFG membership after the rejected request
+      cisco.nd.nd_manage_fabric_group_members:
+        login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
+        fabric_name: "{{ test_mcfg_group }}"
+        config: []
+        state: gathered
+        output_level: "{{ api_key_output_level | default('debug') }}"
+      register: nd4x_mcfg_after_negative_request
+
+    - name: Initialize MCFG member-cluster identities after the rejected request
+      ansible.builtin.set_fact:
+        nd4x_mcfg_after_negative_member_pairs: []
+
+    - name: Record MCFG member-cluster identities after the rejected request
+      ansible.builtin.set_fact:
+        nd4x_mcfg_after_negative_member_pairs: >-
+          {{ nd4x_mcfg_after_negative_member_pairs + [[item.member_name, item.cluster_name] | to_json] }}
+      loop: "{{ nd4x_mcfg_after_negative_request.gathered }}"
+      loop_control:
+        label: "{{ item.member_name }} / {{ item.cluster_name }}"
+
+    - name: Verify the rejected MCFG request left every membership unchanged
+      ansible.builtin.assert:
+        that:
+          - >-
+            nd4x_mcfg_after_negative_member_pairs | sort
+            == nd4x_mcfg_initial_member_pairs | sort
+        fail_msg: >-
+          The rejected request without cluster_name changed membership in
+          {{ test_mcfg_group }}. The complete member/cluster set must remain
+          unchanged.
 
     - name: Add the MCFG member through the shared harness
       cisco.nd.nd4x_module_test:
@@ -206,6 +238,9 @@
           - name: Snapshot all OneManage members before the MCFG merge
             path: "/api/v1/oneManage/manage/fabrics/{{ test_mcfg_group }}/members"
             expected_status: 200
+            pagination:
+              page_size: 100
+              collection_key: fabrics
             unordered_paths:
               - /fabrics
         nd_queries:
@@ -228,7 +263,7 @@
 
     - name: Gather MCFG members and verify the cluster identity
       cisco.nd.nd_manage_fabric_group_members:
-        login_domain: mcfg
+        login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
         fabric_name: "{{ test_mcfg_group }}"
         config: []
         state: gathered
@@ -279,6 +314,9 @@
           - name: Snapshot all OneManage members before the MCFG delete
             path: "/api/v1/oneManage/manage/fabrics/{{ test_mcfg_group }}/members"
             expected_status: 200
+            pagination:
+              page_size: 100
+              collection_key: fabrics
             unordered_paths:
               - /fabrics
         nd_queries:
@@ -301,7 +339,7 @@
 
     - name: Gather MCFG members after delete
       cisco.nd.nd_manage_fabric_group_members:
-        login_domain: mcfg
+        login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
         fabric_name: "{{ test_mcfg_group }}"
         config: []
         state: gathered
@@ -328,7 +366,7 @@
   always:
     - name: Remove only the MCFG member tuple owned by this harness run
       cisco.nd.nd_manage_fabric_group_members:
-        login_domain: mcfg
+        login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
         fabric_name: "{{ test_mcfg_group }}"
         config:
           - member_name: "{{ test_mcfg_member }}"
@@ -345,7 +383,7 @@
 
     - name: Gather MCFG members after cleanup
       cisco.nd.nd_manage_fabric_group_members:
-        login_domain: mcfg
+        login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
         fabric_name: "{{ test_mcfg_group }}"
         config: []
         state: gathered

@@ -395,19 +395,38 @@
   ignore_errors: true
 
 #############################################################################
-# OPT-IN ND 4.x HARNESS
+# ND 4.x HARNESS
 #
-# The legacy suite above remains the default. Select the harness explicitly
-# with --tags nd4x_demo.
+# The single-cluster harness runs as part of the default target. MCFG runs
+# when its inventory values are configured. Use --skip-tags nd4x_demo to run
+# the legacy suite alone.
 #############################################################################
-- name: Run the opt-in ND 4.x fabric group members harness
-  ansible.builtin.include_tasks: nd4x_demo.yaml
+- name: Run the ND 4.x fabric group members harness
+  ansible.builtin.include_tasks:
+    file: nd4x_demo.yaml
+    apply:
+      tags:
+        - nd4x_demo
   tags:
     - nd4x_demo
+    - nd4x_demo_merged
+    - nd4x_demo_deleted
+    - nd4x_demo_negative
 
-- name: Run the opt-in ND 4.x multi-cluster fabric group members harness
-  ansible.builtin.include_tasks: nd4x_demo_mcfg.yaml
+- name: Run the ND 4.x multi-cluster fabric group members harness
+  ansible.builtin.include_tasks:
+    file: nd4x_demo_mcfg.yaml
+    apply:
+      tags:
+        - nd4x_demo
+        - nd4x_demo_mcfg
   vars:
-    ansible_httpapi_login_domain: mcfg
+    ansible_httpapi_login_domain: "{{ nd4x_fgm_mcfg_login_domain }}"
+  when: >-
+    (test_mcfg_group is defined and
+     test_mcfg_member is defined and
+     test_mcfg_cluster is defined)
+    or 'nd4x_demo_mcfg' in ansible_run_tags
   tags:
+    - nd4x_demo
     - nd4x_demo_mcfg
