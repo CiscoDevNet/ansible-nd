@@ -89,6 +89,7 @@ class NDBaseModel(BaseModel, ABC):
         populate_by_name=True,
         arbitrary_types_allowed=True,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # --- Identifier Configuration ---
