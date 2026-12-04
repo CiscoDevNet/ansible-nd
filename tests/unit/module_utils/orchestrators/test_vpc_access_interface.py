@@ -218,6 +218,56 @@ def test_absent_vpc_delete_preview_rejects_unrelated_commands(extra_pending: str
         orchestrator._validate_absent_vpc_delete_preview(preview, "vpc101", first, second)
 
 
+@pytest.mark.parametrize(
+    "fault",
+    (None, "access", "other_fabric_type", "monitor_only", "wrong_fabric", "foreign_vlan", "wrong_lacp_mode", "undetermined_member"),
+)
+def test_external_vpc_delete_preview_proves_routed_retirement(fault: str | None) -> None:
+    """External routed cleanup is limited to proven members of a managed fabric."""
+    orchestrator = _build_orchestrator(ResponseGenerator(iter(())), state="deleted")
+    orchestrator.fabric_context._fabric_details = {
+        "name": "other" if fault == "wrong_fabric" else "fabric_1",
+        "category": "fabric",
+        "management": {
+            "type": "vxlanIbgp" if fault == "other_fabric_type" else "externalConnectivity",
+            "monitoredMode": fault == "monitor_only",
+        },
+    }
+    first, second = "FDO11111AAA", "FDO11111AAB"
+
+    def peer_preview(serial: str) -> dict:
+        running = "interface port-channel101\n  vpc 101\ninterface Ethernet1/43\n  channel-group 101 mode active\n"
+        pending = "no interface port-channel101\ninterface ethernet1/43\n"
+        mode = "passive" if serial == second and fault == "wrong_lacp_mode" else "active"
+        pending += f"  no channel-group 101 force mode {mode}\n"
+        if fault != "access":
+            running += "  switchport mode trunk\n  switchport trunk allowed vlan 1\n"
+            vlan = 2 if serial == second and fault == "foreign_vlan" else 1
+            pending += f"  no switchport trunk allowed vlan {vlan}\n  no switchport mode trunk\n"
+        retired = "ethernet1/44" if serial == second and fault == "undetermined_member" else "ethernet1/43"
+        pending += f"configure terminal\ninterface {retired}\n  no switchport\n  mtu 9216\n  no shutdown\n"
+        return {
+            "interfaceName": "vpc101",
+            "switchId": serial,
+            "status": "success",
+            "combinedConfigs": [
+                {"configType": "running", "config": running, "lines": len(running.splitlines())},
+                {"configType": "pending", "config": pending, "lines": len(pending.splitlines())},
+            ],
+        }
+
+    preview = {"configurationDiffs": [peer_preview(first), peer_preview(second)]}
+    if fault in (None, "access"):
+        footprints = orchestrator._validate_absent_vpc_delete_preview(preview, "vpc101", first, second)
+        assert [(row.switch_id, row.interface_name, row.reset_member_ports) for row in footprints] == [
+            (first, "port-channel101", ("Ethernet1/43",)),
+            (second, "port-channel101", ("Ethernet1/43",)),
+        ]
+    else:
+        with pytest.raises(RuntimeError, match="unproven command|non-member interface"):
+            orchestrator._validate_absent_vpc_delete_preview(preview, "vpc101", first, second)
+
+
 # =============================================================================
 # Test: ClassVar / model_class
 # =============================================================================
