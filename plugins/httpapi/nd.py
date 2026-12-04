@@ -79,10 +79,9 @@ class HttpApi(HttpApiBase):
         self.path = ""
         self.status = -1
         self.info = {}
-        self.version = None
+        self._nd_build_version: Optional[str] = None
+        self._nd_product_version: Optional[str] = None
         self._nd_version_resolved = False
-        self._nd_product_version = None
-        self._nd_build_version = None
 
         # Cached auth endpoint base path, set after first successful login to new endpoint.
         # "" (default) means not yet detected or legacy, "/api/v1/infra" means ND 4.2.1+.
@@ -107,9 +106,7 @@ class HttpApi(HttpApiBase):
     # TODO Add support for more platforms.
     def get_version(self, platform="ndfc"):
         if platform == "ndfc":
-            if self.version is None:
-                self.version = 12
-            return self.version
+            return 12
         elif platform == "nd":
             self._resolve_nd_versions()
             return self._nd_build_version
@@ -140,7 +137,6 @@ class HttpApi(HttpApiBase):
         self._nd_build_version = body.get("buildVersion")
         # Cache successful lookups even when an older/unexpected response omits
         # either field. The persistent HTTPAPI object is shared across tasks.
-        self.version = self._nd_build_version
         self._nd_version_resolved = True
 
     # Required for cisco.dcnm modules

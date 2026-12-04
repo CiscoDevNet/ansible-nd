@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from copy import deepcopy
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -105,6 +106,7 @@ class InterfaceWorkflowCoordinator:
         self._rest_sends = []
         self._execution_options = workflow_options(module.params)
         self._preparation_deferrals = {}
+        self._member_verification_rows = None
 
     def _new_rest_send(self, params: dict[str, Any] | None = None, *, check_mode: bool | None = None) -> RestSend:
         """Build an authenticated collection REST runtime for this module invocation."""
@@ -149,7 +151,7 @@ class InterfaceWorkflowCoordinator:
 
     @staticmethod
     def _uses_vpc(resources: list[dict[str, Any]]) -> bool:
-        return any(isinstance(resource, dict) and resource.get("type") in {"vpc_access", "vpc_trunk_host"} for resource in resources)
+        return any(isinstance(resource, dict) and resource.get("type") in {"vpc_access", "vpc_dot1q_tunnel", "vpc_trunk_host"} for resource in resources)
 
     @staticmethod
     def _coerce_nonnegative_int(value: Any) -> int | None:
@@ -162,24 +164,22 @@ class InterfaceWorkflowCoordinator:
             return None
         return converted if converted >= 0 else None
 
-    def _vpc_pair_map(
+    def _vpc_pair_records(
         self,
         *,
-        resources: list[dict[str, Any]],
         fabric_context: FabricContext,
         rest_send: RestSend,
-    ) -> dict[str, str]:
-        """Return authoritative primary-IP to peer-ID mappings for requested vPC resources."""
-        if not self._uses_vpc(resources):
-            return {}
-
+        view: str | None,
+    ) -> list[Any]:
+        """Page through one `vpcPairs` view (`intendedPairs`, or the discovered default when `view` is None) and return its records."""
         records: list[Any] = []
         offset = 0
         seen_page_signatures: set[tuple[tuple[str | None, str | None], ...]] = set()
         while True:
             endpoint = EpVpcPairsListGet()
             endpoint.fabric_name = fabric_context.fabric_name
-            endpoint.endpoint_params.view = "intendedPairs"
+            if view is not None:
+                endpoint.endpoint_params.view = view
             endpoint.lucene_params.max = VPC_PAIR_PAGE_SIZE
             endpoint.lucene_params.offset = offset
             endpoint.lucene_params.sort = "switchId:asc"
@@ -238,6 +238,48 @@ class InterfaceWorkflowCoordinator:
                 raise InterfaceWorkflowValidationError(f"The Nexus Dashboard vPC-pair response reports more records after empty offset {offset}.")
             offset = next_offset if next_offset is not None else offset + len(page)
 
+        return records
+
+    def _vpc_discovered_pair_keys(
+        self,
+        *,
+        resources: list[dict[str, Any]],
+        fabric_context: FabricContext,
+        rest_send: RestSend,
+    ) -> set[frozenset[str]] | None:
+        """
+        Return the unordered serial pairs the switches report, for the vPC pair-readiness gate (issue #648).
+
+        None, with no request, when no vPC resource is requested or the workflow only stages intent (`config_actions.deploy` false):
+        nothing reaches a switch then, so a pair the switches cannot report yet (pre-provisioned switches) stays preparable.
+        """
+        if not self._uses_vpc(resources):
+            return None
+        if not bool((self.module.params.get("config_actions") or {}).get("deploy", False)):
+            return None
+        keys: set[frozenset[str]] = set()
+        for record in self._vpc_pair_records(fabric_context=fabric_context, rest_send=rest_send, view=None):
+            if not isinstance(record, dict):
+                continue
+            first = record.get("switchId")
+            second = record.get("peerSwitchId")
+            if isinstance(first, str) and first and isinstance(second, str) and second:
+                keys.add(frozenset({first, second}))
+        return keys
+
+    def _vpc_pair_map(
+        self,
+        *,
+        resources: list[dict[str, Any]],
+        fabric_context: FabricContext,
+        rest_send: RestSend,
+    ) -> dict[str, str]:
+        """Return authoritative primary-IP to peer-ID mappings for requested vPC resources."""
+        if not self._uses_vpc(resources):
+            return {}
+
+        records = self._vpc_pair_records(fabric_context=fabric_context, rest_send=rest_send, view="intendedPairs")
+
         declared_peer_by_switch_id: dict[str, str] = {}
         for record in records:
             if not isinstance(record, dict):
@@ -290,6 +332,7 @@ class InterfaceWorkflowCoordinator:
         for resource_index, resource in enumerate(resources):
             if not isinstance(resource, dict) or resource.get("type") not in {
                 "vpc_access",
+                "vpc_dot1q_tunnel",
                 "vpc_trunk_host",
             }:
                 continue
@@ -320,12 +363,19 @@ class InterfaceWorkflowCoordinator:
             fabric_context=fabric_context,
             rest_send=rest_send,
         )
-        planner = self.planner_factory(
+        vpc_discovered_pairs = self._vpc_discovered_pair_keys(
+            resources=resources,
+            fabric_context=fabric_context,
+            rest_send=rest_send,
+        )
+        planner_options = dict(
             snapshot=snapshot,
             rest_send_factory=lambda params: self._new_rest_send(params=params, check_mode=True),
             vpc_pair_by_switch_ip=vpc_pair_by_switch_ip,
+            vpc_discovered_pairs=vpc_discovered_pairs,
             run_capability_preflight=True,
         )
+        planner = self.planner_factory(**planner_options)
         return planner.plan(resources)
 
     @classmethod
@@ -717,6 +767,7 @@ class InterfaceWorkflowCoordinator:
             "svi",
             "loopback",
             "port_channel_access",
+            "port_channel_dot1q_tunnel_host",
             "port_channel_trunk_host",
             "port_channel_routed",
             "subinterface_managed",
@@ -775,7 +826,7 @@ class InterfaceWorkflowCoordinator:
             if (
                 resource.state != "deleted"
                 or resource.adapter.ownership_domain != "vpc"
-                or resource.resource_type not in {"vpc_access", "vpc_trunk_host"}
+                or resource.resource_type not in {"vpc_access", "vpc_dot1q_tunnel", "vpc_trunk_host"}
                 or type(resource.resource_index) is not int
                 or resource.resource_index < 0
             ):
@@ -1198,7 +1249,7 @@ class InterfaceWorkflowCoordinator:
         else:
             changed = (plan.changed or bool(deployment_targets)) if self.module.check_mode else False
 
-        return {
+        result = {
             "changed": changed,
             "planned_changed": plan.changed,
             "mutation_count": plan.mutation_count,
@@ -1210,6 +1261,16 @@ class InterfaceWorkflowCoordinator:
             "request_stats": request_stats,
             "execution": execution_result,
         }
+        if self._member_verification_rows is not None and not self.module.check_mode:
+            result["member_verifications"] = {
+                "version": 1,
+                "source": "native_explicit_member_ownership_v1",
+                "observed": True,
+                "complete": True,
+                "request_sha256": workflow_contract(self.module.params)["request_sha256"],
+                "members": deepcopy(self._member_verification_rows),
+            }
+        return result
 
     def run(self) -> dict[str, Any]:
         return self.attach_contract(self._run())
@@ -1230,9 +1291,15 @@ class InterfaceWorkflowCoordinator:
 
     def _run(self) -> dict[str, Any]:
         """Plan the complete workflow, then execute only after all validation succeeds."""
+        self._member_verification_rows = None
         profile = self._performance_profile
         with profile.phase("planning") if profile is not None else nullcontext():
             plan = self._build_plan()
+        if any(preparation.kind in {"missing_inventory", "explicit_host_conversion"} for preparation in getattr(plan, "member_preparations", ())):
+            if (self.module.params.get("config_actions") or {}).get("deploy", False) is not False:
+                raise InterfaceWorkflowValidationError("Explicit member preparation requires config_actions.deploy=false")
+            if (self.module.params.get("verify") or {}).get("enabled") is not True:
+                raise InterfaceWorkflowValidationError("Explicit member preparation requires verify.enabled=true")
         deploy = bool((self.module.params.get("config_actions") or {}).get("deploy", False))
         verify = bool((self.module.params.get("verify") or {}).get("enabled", False))
         preparation = self._execution_options.get("preparation_only") is True
@@ -1275,6 +1342,7 @@ class InterfaceWorkflowCoordinator:
                 result["performance_profile"] = profile.to_dict()
             return result
         if not plan.changed and not pending_deployment_targets:
+            self._verify_missing_member_success(plan)
             with profile.phase("output") if profile is not None else nullcontext():
                 result = self._format_result(plan)
             if self._execution_options["desired_equality"] and not self._preparation_deferrals:
@@ -1305,6 +1373,8 @@ class InterfaceWorkflowCoordinator:
         except Exception as exc:
             raise self._unexpected_execution_failure(plan, exc) from exc
         try:
+            if not execution.failed:
+                self._verify_missing_member_success(plan)
             with profile.phase("output") if profile is not None else nullcontext():
                 result = self._format_result(plan, execution)
         except Exception as exc:
@@ -1339,6 +1409,18 @@ class InterfaceWorkflowCoordinator:
         if profile is not None:
             result["performance_profile"] = profile.to_dict()
         return result
+
+    def _verify_missing_member_success(self, plan) -> None:
+        """Keep retained-host retries and no-ops bound to actual member intent."""
+        expectations = getattr(plan, "missing_member_verifications", ())
+        if not expectations or (self.module.params.get("config_actions") or {}).get("deploy") is True:
+            return
+        from ansible_collections.cisco.nd.plugins.module_utils.interface_missing_member_preparation import refresh_missing_preparations
+
+        rows = refresh_missing_preparations(expectations, self._snapshot, phase="member")
+        if not isinstance(rows, (tuple, list)) or len(rows) != len(expectations) or any(not isinstance(row, dict) for row in rows):
+            raise RuntimeError("Explicit member verification did not return complete observed ownership")
+        self._member_verification_rows = deepcopy(list(rows))
 
     @staticmethod
     def _unexpected_execution_failure(

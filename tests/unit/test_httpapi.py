@@ -40,19 +40,41 @@ def test_send_request_preserves_persistent_command_timeout(connected):
     ("response", "build_version", "product_version"),
     (
         ({"body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}}, "4.3.1.175", "4.3.1a"),
+        ({"body": {"buildVersion": "4.3.1.175"}}, "4.3.1.175", None),
         ({"body": {}}, None, None),
     ),
 )
-def test_nd_versions_are_cached_from_one_about_request(response, build_version, product_version):
+@pytest.mark.parametrize("legacy_first", [False, True])
+def test_nd_versions_are_cached_independently_of_legacy_version(response, build_version, product_version, legacy_first):
     httpapi = HttpApi(MagicMock())
     httpapi._send_nd_request = MagicMock(return_value=response)
+
+    if legacy_first:
+        assert httpapi.get_version() == 12
+        httpapi._send_nd_request.assert_not_called()
 
     assert httpapi.get_version("nd") == build_version
     assert httpapi.get_build_version("nd") == build_version
     assert httpapi.get_product_version("nd") == product_version
+    assert httpapi.get_version("ndfc") == 12
     assert httpapi.get_version("nd") == build_version
     assert httpapi.get_product_version("nd") == product_version
+    assert httpapi.get_version() == 12
     httpapi._send_nd_request.assert_called_once_with("GET", "/api/v1/infra/about", httpapi.headers)
+
+
+def test_nd_version_lookup_retries_after_connection_error():
+    httpapi = HttpApi(MagicMock())
+    httpapi._send_nd_request = MagicMock(
+        side_effect=[ConnectionError("about request failed"), {"body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}}],
+    )
+
+    with pytest.raises(ConnectionError, match="about request failed"):
+        httpapi.get_product_version("nd")
+
+    assert httpapi.get_version("nd") == "4.3.1.175"
+    assert httpapi.get_product_version("nd") == "4.3.1a"
+    assert httpapi._send_nd_request.call_count == 2
 
 
 def test_sensitive_request_hides_body_and_headers_from_messages():

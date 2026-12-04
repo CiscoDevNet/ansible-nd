@@ -114,6 +114,15 @@ options:
             use_virtual_peer_link:
                 description:
                 - Enable virtual peer link for the vPC pair.
+                - When set to C(true), the module checks fabric peering support for both switches
+                  before comparing with the current state, including in check mode.
+                - If the support check reports that fabric peering is not supported, the module
+                  issues a warning and continues; the task does not fail.
+                - In that case, after a create or update, the module also warns that this option
+                  was ignored when the stored pair does not use a virtual peer link. In check mode,
+                  it warns that this option would be ignored. This additional warning is skipped
+                  when O(verify.enabled=false).
+                - Set this to C(false) to use a physical peer link.
                 type: bool
                 default: false
             vpc_pair_details:
@@ -137,6 +146,15 @@ notes:
     - Check mode is fully supported via both framework and RestSend
     - No separate dry_run parameter is supported; use native Ansible check_mode
     - "Validation error: C(config_actions.save=false) with C(config_actions.deploy=true) is not allowed"
+    - With a nonempty O(config), C(merged) and C(replaced) read pair configuration only for the requested pairs.
+      The complete intended-pair list is still checked for conflicting peer assignments.
+    - C(overridden) reads all intended pairs, including pairs omitted from O(config) that may need removal.
+      An empty O(config) retains the existing full-scope behavior for save and deploy operations.
+    - A required pair read fails if its peer-link mode cannot be determined. For a nonempty C(merged) request,
+      an unavailable detail endpoint also requires explicit custom-detail data, or explicit absence, in the list response
+      so existing custom settings are not silently lost. Errors identify the fabric and affected peers.
+    - O(verify.enabled) controls the post-write refresh. The refresh uses the same pair scope as the initial query.
+      Configuration save and deployment retain their O(config_actions) scope.
 """
 
 EXAMPLES = """
@@ -270,6 +288,8 @@ before:
     description:
     - vPC pair state before changes.
     - May contain controller read-only properties because it is queried from controller state.
+    - With nonempty C(merged) or C(replaced) configuration, includes only requested pairs that already exist.
+      C(overridden) includes the full intended-pair set.
     type: list
     returned: always
     sample: [{"switchId": "FDO123", "peerSwitchId": "FDO456", "useVirtualPeerLink": false}]
@@ -278,11 +298,14 @@ after:
     - vPC pair state after changes.
     - By default this is refreshed from controller after write operations and may include read-only properties.
     - Refresh verification runs when verify.enabled=true (default).
+    - Uses the same pair scope as C(before), including newly created requested pairs when present.
     type: list
     returned: always
     sample: [{"switchId": "FDO123", "peerSwitchId": "FDO456", "useVirtualPeerLink": true}]
 gathered:
-    description: Current vPC pairs (gathered state only)
+    description:
+    - Current vPC pairs (gathered state only).
+    - Includes all intended pairs unless O(config) selects specific pairs.
     type: dict
     returned: when state is gathered
     contains:
@@ -560,6 +583,9 @@ def main() -> None:
     force_applicable = state == "deleted"
     if force and not force_applicable:
         module.warn("Parameter 'force' only applies to state 'deleted'. " f"Ignoring force for state '{state}'.")
+    # Downstream deletion handlers read module.params directly. Normalize the
+    # runtime value so states that ignore force cannot bypass delete safeguards.
+    module.params["force"] = bool(force and force_applicable)
 
     # Normalize config keys for runtime/state-machine model handling.
     normalized_config = [item.to_runtime_config() for item in (module_config.config or [])]
