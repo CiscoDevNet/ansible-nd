@@ -74,8 +74,12 @@ import json
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.connection import Connection
 
-from ansible_collections.cisco.nd.plugins.module_utils.nd_argument_specs import nd_argument_spec
-from ansible_collections.cisco.nd.plugins.module_utils.models.l3out.l3out import L3OutModel
+from ansible_collections.cisco.nd.plugins.module_utils.nd_argument_specs import (
+    nd_argument_spec,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.models.l3out.l3out import (
+    L3OutModel,
+)
 
 SUCCESS_STATUSES = {"success", "created", "ok", "succeeded"}
 FAILURE_STATUSES = {"failed", "failure", "error", "rejected"}
@@ -112,7 +116,10 @@ def _validate_create_response(response, expected_name):
 
     item_name = item.get("name", item.get("l3OutName"))
     if item_name != expected_name:
-        return "L3Out create returned result for %r, expected %r." % (item_name, expected_name)
+        return "L3Out create returned result for %r, expected %r." % (
+            item_name,
+            expected_name,
+        )
 
     item_status_code = item.get("statusCode", 200)
     try:
@@ -123,7 +130,10 @@ def _validate_create_response(response, expected_name):
                 item.get("message", "no controller message"),
             )
     except (TypeError, ValueError):
-        return "L3Out %r returned invalid statusCode %r." % (expected_name, item_status_code)
+        return "L3Out %r returned invalid statusCode %r." % (
+            expected_name,
+            item_status_code,
+        )
 
     item_status = str(item.get("status", "")).strip().lower()
     if item_status in FAILURE_STATUSES:
@@ -133,7 +143,10 @@ def _validate_create_response(response, expected_name):
             item.get("message", "no controller message"),
         )
     if item_status not in SUCCESS_STATUSES:
-        return "L3Out %r returned non-success status %r." % (expected_name, item.get("status"))
+        return "L3Out %r returned non-success status %r." % (
+            expected_name,
+            item.get("status"),
+        )
 
     return None
 

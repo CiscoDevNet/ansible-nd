@@ -130,9 +130,7 @@ def contract_errors(
     for consumer in consumers:
         meta_dir = consumer.role_path / "meta"
         if HELPER_ROLE not in _dependency_names(meta_dir):
-            errors.append(
-                f"{consumer.name}: meta/main.yml or meta/main.yaml must depend on role {HELPER_ROLE!r}"
-            )
+            errors.append(f"{consumer.name}: meta/main.yml or meta/main.yaml must depend on role {HELPER_ROLE!r}")
         outdated_calls = [call for call in consumer.calls if call[2] not in NEW_CALLS]
         if outdated_calls:
             examples = ", ".join(f"{_display_path(path, repo_root)}:{line_number} ({call})" for path, line_number, call in outdated_calls[:3])
