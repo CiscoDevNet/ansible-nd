@@ -69,20 +69,20 @@
       - cm_merged_static_subif_create is changed
       - nm_merged_static_subif_create is changed
 
-# - name: "MERGED Static subif: idempotent create (check mode)"
-#   cisco.nd.nd_manage_l3out: *merge_static_subif
-#   check_mode: true
-#   register: cm_merged_static_subif_create_idem
+- name: "MERGED Static subif: idempotent create (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_subif
+  check_mode: true
+  register: cm_merged_static_subif_create_idem
 
-# - name: "MERGED Static subif: idempotent create (normal mode)"
-#   cisco.nd.nd_manage_l3out: *merge_static_subif
-#   register: nm_merged_static_subif_create_idem
+- name: "MERGED Static subif: idempotent create (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_subif
+  register: nm_merged_static_subif_create_idem
 
-# - name: "MERGED Static subif: verify idempotent create"
-#   ansible.builtin.assert:
-#     that:
-#       - cm_merged_static_subif_create_idem is not changed
-#       - nm_merged_static_subif_create_idem is not changed
+- name: "MERGED Static subif: verify idempotent create"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_static_subif_create_idem is not changed
+      - nm_merged_static_subif_create_idem is not changed
 
 - name: "MERGED Static subif: update (check mode)"
   cisco.nd.nd_manage_l3out: &merge_static_subif_updated
@@ -104,20 +104,20 @@
       - cm_merged_static_subif_update is changed
       - nm_merged_static_subif_update is changed
 
-# - name: "MERGED Static subif: idempotent update (check mode)"
-#   cisco.nd.nd_manage_l3out: *merge_static_subif_updated
-#   check_mode: true
-#   register: cm_merged_static_subif_update_idem
+- name: "MERGED Static subif: idempotent update (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_subif_updated
+  check_mode: true
+  register: cm_merged_static_subif_update_idem
 
-# - name: "MERGED Static subif: idempotent update (normal mode)"
-#   cisco.nd.nd_manage_l3out: *merge_static_subif_updated
-#   register: nm_merged_static_subif_update_idem
+- name: "MERGED Static subif: idempotent update (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_static_subif_updated
+  register: nm_merged_static_subif_update_idem
 
-# - name: "MERGED Static subif: verify idempotent update"
-#   ansible.builtin.assert:
-#     that:
-#       - cm_merged_static_subif_update_idem is not changed
-#       - nm_merged_static_subif_update_idem is not changed
+- name: "MERGED Static subif: verify idempotent update"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_static_subif_update_idem is not changed
+      - nm_merged_static_subif_update_idem is not changed
 
 # --- PHASE 3: POST-CLEANUP - Teardown resources ---
 - name: "POST-CLEANUP: Detach Static subif L3Out (prerequisite for deletion)"
