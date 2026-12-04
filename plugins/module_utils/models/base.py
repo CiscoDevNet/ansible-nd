@@ -7,7 +7,6 @@ from __future__ import absolute_import, division, print_function
 from abc import ABC
 from copy import deepcopy
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Tuple, Union, get_args, get_origin
-import re
 import types
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
@@ -17,14 +16,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
     model_serializer,
     model_validator,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.rest.redaction import is_credential_key
 from ansible_collections.cisco.nd.plugins.module_utils.utils import NO_LOG_PLACEHOLDER, has_removals, issubset
-
-# Credential-named keys inside template mappings. Key types and key-chain names are metadata, not secrets.
-_CREDENTIAL_KEY = re.compile(
-    r"password|passwd|passphrase|secret|psk|token|auth_?key|authentication_?key|key_?string|sec_?key|bgp_?key|private_?key",
-    re.IGNORECASE,
-)
-_CREDENTIAL_METADATA_KEY = re.compile(r"(encryption_?type|key_?type|passwd_?encrypt|keychain_?name|key_?chain_?prefix)$", re.IGNORECASE)
 
 
 def _strip_none_values(data):
@@ -328,7 +321,7 @@ class NDBaseModel(BaseModel, ABC):
 
         These are CLI strings or template mappings, not named passwords. Display
         dumps replace a CLI string with the no-log placeholder and, in a template
-        mapping, only the credential-named entries; ``to_diff_dict()`` and
+        mapping, only the sensitive entries; ``to_diff_dict()`` and
         ``to_payload()`` keep the original so a change is still a change.
         """
         keys = set(cls._direct_sensitive_container_keys(by_alias=by_alias))
@@ -503,60 +496,59 @@ class NDBaseModel(BaseModel, ABC):
             return {secret for child in value for secret in NDBaseModel._secret_strings(child)}  # pylint: disable=protected-access
         return set()
 
-    @staticmethod
-    def _is_credential_key(key: Any) -> bool:
-        """True for a template key naming a credential, not its key type or key-chain metadata."""
-        name = str(key)
-        return bool(_CREDENTIAL_KEY.search(name)) and not _CREDENTIAL_METADATA_KEY.search(name)
+    @classmethod
+    def _is_sensitive_container_key(cls, key: Any) -> bool:
+        """True for a template-mapping key whose value is a secret. Models with known template parameters override this."""
+        return is_credential_key(key)
 
-    @staticmethod
-    def _container_secret_strings(value: Any) -> set[str]:
-        """Secrets in a sensitive container: a CLI string whole, but only the credential-named entries of a template mapping.
+    @classmethod
+    def _container_secret_strings(cls, value: Any) -> set[str]:
+        """Secrets in a sensitive container: a CLI string whole, but only the sensitive entries of a template mapping.
 
         Ansible masks every registered value as a substring of the whole result, so registering ordinary template values
         such as ``"1"`` would mask every number containing that digit.
         """
         if not isinstance(value, dict):
-            return NDBaseModel._secret_strings(value)  # pylint: disable=protected-access
+            return cls._secret_strings(value)
         values: set[str] = set()
         for key, child in value.items():
             if isinstance(child, dict):
-                values.update(NDBaseModel._container_secret_strings(child))  # pylint: disable=protected-access
-            elif NDBaseModel._is_credential_key(key):  # pylint: disable=protected-access
-                values.update(NDBaseModel._secret_strings(child))  # pylint: disable=protected-access
+                values.update(cls._container_secret_strings(child))
+            elif cls._is_sensitive_container_key(key):
+                values.update(cls._secret_strings(child))
         return values
 
-    @staticmethod
-    def _mask_container(value: Any) -> Any:
-        """Display copy of a sensitive container: a CLI string becomes the placeholder; a mapping masks credential entries."""
+    @classmethod
+    def _mask_container(cls, value: Any) -> Any:
+        """Display copy of a sensitive container: a CLI string becomes the placeholder; a mapping masks sensitive entries."""
         if not isinstance(value, dict):
             return NO_LOG_PLACEHOLDER
         masked: dict[Any, Any] = {}
         for key, child in value.items():
             if isinstance(child, dict):
-                masked[key] = NDBaseModel._mask_container(child)  # pylint: disable=protected-access
-            elif NDBaseModel._is_credential_key(key) and child not in (None, ""):  # pylint: disable=protected-access
+                masked[key] = cls._mask_container(child)
+            elif cls._is_sensitive_container_key(key) and child not in (None, ""):
                 masked[key] = NO_LOG_PLACEHOLDER
             else:
                 masked[key] = child
         return masked
 
-    @staticmethod
-    def _public_container(value: Any) -> Any:
+    @classmethod
+    def _public_container(cls, value: Any) -> Any:
         """Gathered copy of a sensitive container, or ``None`` to omit it.
 
-        A CLI string is omitted. A mapping keeps its ordinary entries and drops credential-named ones; when nothing is left
-        the key is omitted rather than emitted as ``{}``, because an explicit empty mapping clears the block on replay.
+        A CLI string is omitted. A mapping keeps its public entries and drops sensitive ones; when nothing is left the key
+        is omitted rather than emitted as ``{}``, because an explicit empty mapping clears the block on replay.
         """
         if not isinstance(value, dict):
             return None
         public: dict[Any, Any] = {}
         for key, child in value.items():
             if isinstance(child, dict):
-                nested = NDBaseModel._public_container(child)  # pylint: disable=protected-access
+                nested = cls._public_container(child)
                 if nested is not None:
                     public[key] = nested
-            elif not NDBaseModel._is_credential_key(key):  # pylint: disable=protected-access
+            elif not cls._is_sensitive_container_key(key):
                 public[key] = child
         if value and not public:
             return None
@@ -710,7 +702,7 @@ class NDBaseModel(BaseModel, ABC):
         Most resources use the normal Ansible config representation. Models
         containing write-only fields may override this method to omit values that
         cannot be read back from the controller and therefore cannot safely be
-        replayed as declarative input. Sensitive CLI strings, and credential-named
+        replayed as declarative input. Sensitive CLI strings, and sensitive
         entries of template mappings, are omitted because replaying the display
         placeholder would send it to ND.
         """
@@ -744,7 +736,7 @@ class NDBaseModel(BaseModel, ABC):
 
     @classmethod
     def omit_sensitive_containers_in_mapping(cls, data: dict[str, Any]) -> None:
-        """Remove this class's sensitive CLI strings, and credential entries of its template mappings, from a dict."""
+        """Remove this class's sensitive CLI strings, and sensitive entries of its template mappings, from a dict."""
         if not isinstance(data, dict):
             return
         for key in cls._direct_sensitive_container_keys(by_alias=False) | cls._direct_sensitive_container_keys(by_alias=True):

@@ -29,6 +29,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.enums import OperationTyp
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.config_models import VrfChildConfigModel, VrfConfigModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.enums import VrfType, VXLAN_VRF_TYPES
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_attachment_models import VrfAttachmentDetailModel, VrfAttachmentModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_data_models import VrfDataModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrfs import NDVrfOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_attachment_manager import (
@@ -89,7 +90,9 @@ class VrfWorkflowCoordinator:
         self.module = module
         self.strategy = strategy
         # Registered before the fabric probe so its debug log is redacted too.
-        get_redactor(module).add_keys(VrfDataModel.redaction_keys() | VrfConfigModel.redaction_keys())
+        get_redactor(module).add_keys(
+            VrfDataModel.redaction_keys() | VrfConfigModel.redaction_keys() | VrfAttachmentModel.redaction_keys() | VrfAttachmentDetailModel.redaction_keys()
+        )
         get_redactor(module).add_secret_value_keys(VrfDataModel.secret_value_keys())
         self._trace_started_at = time.monotonic()
         self._workflow_trace: list[dict[str, Any]] = []

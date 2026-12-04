@@ -26,9 +26,24 @@ from __future__ import annotations
 # fmt: on
 # isort: on
 
+import re
 from typing import Any, Iterable
 
 NO_LOG_PLACEHOLDER = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
+
+# Credential-named keys inside template mappings. Key types and key-chain names are metadata, not secrets.
+_CREDENTIAL_KEY = re.compile(
+    r"password|passwd|passphrase|secret|psk|token|auth_?key|authentication_?key|key_?string|sec_?key|bgp_?key|private_?key",
+    re.IGNORECASE,
+)
+_CREDENTIAL_METADATA_KEY = re.compile(r"(encryption_?type|key_?type|passwd_?encrypt|keychain_?name|key_?chain_?prefix)$", re.IGNORECASE)
+
+
+def is_credential_key(key: Any) -> bool:
+    """True for a key naming a credential, not its key type or key-chain metadata."""
+    name = str(key)
+    return bool(_CREDENTIAL_KEY.search(name)) and not _CREDENTIAL_METADATA_KEY.search(name)
+
 
 _MODULE_ATTRIBUTE = "_nd_secret_redactor"
 

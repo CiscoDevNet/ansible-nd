@@ -45,6 +45,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.valida
     VrfValidators,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.capabilities import VrfWriteCapabilities
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_template_keys import is_sensitive_vrf_template_key
 
 # =============================================================================
 # Nested / shared nested models
@@ -773,7 +774,7 @@ class VrfDataModel(NDBaseModel):
         password and its key type are copied together so the full PUT re-sends ND's own value instead of clearing it.
 
         For userDefined VRFs, an omitted ``vrf_template_config`` keeps ND's whole mapping, and a supplied mapping keeps
-        ND's credential-named entries it leaves out, since gathered output omits them. An explicit ``{}`` clears it.
+        ND's sensitive entries it leaves out, since gathered output omits them. An explicit ``{}`` clears it.
 
         ## Raises
 
@@ -816,7 +817,7 @@ class VrfDataModel(NDBaseModel):
         proposed = self.vrf_template_config
         if proposed is None:
             return dict(current)
-        missing = {key: value for key, value in current.items() if key not in proposed and self._is_credential_key(key)}
+        missing = {key: value for key, value in current.items() if key not in proposed and self._is_sensitive_container_key(key)}
         if not proposed or not missing:
             return None
         return {**proposed, **missing}
@@ -1064,6 +1065,10 @@ class VrfDataModel(NDBaseModel):
             if source_key in source and source[source_key] is not None:
                 target[target_key] = source[source_key]
                 return
+
+    @classmethod
+    def _is_sensitive_container_key(cls, key: Any) -> bool:
+        return is_sensitive_vrf_template_key(key)
 
     @field_validator("vrf_template_config", mode="before")
     @classmethod

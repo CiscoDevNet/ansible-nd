@@ -276,6 +276,43 @@ def test_sender_logs_redacted_payload_and_sends_the_real_one(caplog):
     _assert_clean(caplog.text)
 
 
+def test_attachment_extra_config_is_redacted_in_debug_log_and_recorded_response(caplog):
+    caplog.set_level(logging.DEBUG)
+    cli = "interface loopback10\n description POC-ATTACH-CANARY-359"
+    module = _module("merged", [])
+    VrfWorkflowCoordinator(module, StandaloneVrfStrategy(fabric_name="FAB", fabric_data={"managementType": "vxlanIbgp", "members": []}))
+    payload = {"attachments": [{"vrfName": "BLUE", "switchId": "FDO0001", "extraConfig": cli}]}
+    response = {"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {"attachments": [{"vrfName": "BLUE", "extraConfig": cli}]}}
+    connection = MagicMock()
+    connection.send_request.return_value = deepcopy(response)
+    sender = Sender()
+    sender.ansible_module = module
+    sender.path = "/vrfAttachments"
+    sender.verb = HttpVerbEnum.POST
+    sender.payload = payload
+
+    with patch(CONNECTION, return_value=connection):
+        sender.commit()
+
+    connection.send_request.assert_called_once_with("POST", "/vrfAttachments", json.dumps(payload))
+    results = Results()
+    results.redactor = get_redactor(module)
+    results.response_current = response
+    results.result_current = {"success": True, "changed": True}
+    results.action = "attach"
+    results.operation_type = OperationType.UPDATE
+    results.path_current = "/vrfAttachments"
+    results.verb_current = HttpVerbEnum.POST
+    results.payload_current = payload
+    results.register_api_call()
+    results.build_final_result()
+
+    assert "POC-ATTACH-CANARY-359" not in caplog.text
+    assert "POC-ATTACH-CANARY-359" not in json.dumps(results.final_result, default=str)
+    assert results.final_result["response"][0]["DATA"]["attachments"][0] == {"vrfName": "BLUE", "extraConfig": NO_LOG_PLACEHOLDER}
+    assert response["DATA"]["attachments"][0]["extraConfig"] == cli
+
+
 def test_workflow_trace_payloads_are_redacted():
     module = _module("merged", [])
     coordinator = VrfWorkflowCoordinator(module, StandaloneVrfStrategy(fabric_name="FAB", fabric_data={"managementType": "vxlanIbgp", "members": []}))

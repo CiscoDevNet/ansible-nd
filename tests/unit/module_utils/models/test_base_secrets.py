@@ -153,7 +153,7 @@ class TestBaseSecretHandling:
         ],
     )
     def test_credential_key_names_in_template_mappings(self, key, credential):
-        assert NDBaseModel._is_credential_key(key) is credential  # pylint: disable=protected-access
+        assert NDBaseModel._is_sensitive_container_key(key) is credential  # pylint: disable=protected-access
 
     def test_sensitive_schema_is_cached_per_class(self):
         first = _DemoModel._sensitive_schema()

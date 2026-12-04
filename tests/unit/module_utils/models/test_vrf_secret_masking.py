@@ -21,7 +21,11 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_da
     VrfDataModel,
     VxlanFabricInstance,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_attachment_models import VrfAttachmentDetailModel, VrfAttachmentModel
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_template_keys import is_sensitive_vrf_template_key
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_argument_specs import (
+    drop_unset_vrf_template_keys,
+    mark_vrf_template_config_no_log,
     vrf_parent_argument_spec,
     vrf_standalone_argument_spec,
 )
@@ -146,6 +150,7 @@ def test_vrf_argument_spec_marks_cli_no_log_but_not_the_template_mapping():
     assert vrf_standalone_argument_spec()["attach"]["options"]["freeform_config"]["no_log"] is True
     assert vrf_parent_argument_spec()["attach"]["options"]["freeform_config"]["no_log"] is True
     # Ansible would register every template value, and a short one such as "1" masks unrelated output.
+    # no_log is declared per supplied key instead; see mark_vrf_template_config_no_log().
     assert not vrf_standalone_argument_spec()["vrf_template_config"].get("no_log")
 
 
@@ -210,6 +215,86 @@ def test_registered_template_values_do_not_mask_unrelated_output():
     values = _user_defined(TEMPLATE).collect_model_secret_values() | VrfDataModel.collect_secret_values({"vrf_template_config": TEMPLATE})
     result = {"vrf_id": 50010, "vlan_id": 2310, "vrf_int_mtu": 9216, "vrf_name": "probe359_VRF", "note": TEMPLATE_CANARY}
     assert remove_values(result, values) == {**result, "note": MASK}
+
+
+@pytest.mark.parametrize(
+    ("key", "sensitive"),
+    [
+        ("vrfVlanId", False),
+        ("nveId", False),
+        ("maxBgpPaths", False),
+        ("bgpPasswordKeyType", False),
+        ("instanceValues.loopbackId", False),
+        ("coreData.vrfVlanName", False),
+        ("fabricData.bgpPasswordKeyType", False),
+        ("fabricData.bgpPassword", True),
+        ("VRF_LITE_CONN", True),
+        ("bgpPassword", True),
+        ("customKnob", True),
+        ("VRFVLANID", True),
+    ],
+)
+def test_vrf_template_keys_are_sensitive_unless_known_public(key, sensitive):
+    assert is_sensitive_vrf_template_key(key) is sensitive
+    for model_cls in (VrfConfigModel, VrfParentConfigModel, VrfDataModel):
+        assert model_cls._is_sensitive_container_key(key) is sensitive  # pylint: disable=protected-access
+
+
+def test_unknown_template_keys_are_masked_registered_and_omitted_from_gathered():
+    template = {"vrfVlanId": "2310", "customKnob": "zz-custom-359"}
+    raw = {"vrf_name": "BLUE", "vrf_template_name": "CustomTemplate1", "vrf_template_config": template}
+    assert VrfConfigModel.collect_secret_values(raw) == {"zz-custom-359"}
+    model = VrfConfigModel.from_config(raw, context={"state": "merged"})
+    assert model.to_config()["vrf_template_config"] == {"vrfVlanId": "2310", "customKnob": MASK}
+    assert model.to_payload()["vrfTemplateConfig"] == template
+    assert model.to_gathered_config()["vrf_template_config"] == {"vrfVlanId": "2310"}
+    data = _user_defined(template)
+    assert data.collect_model_secret_values() == {"zz-custom-359"}
+    assert data.to_gathered_config()["vrf_template_config"] == {"vrfVlanId": "2310"}
+    replay = _user_defined(data.to_gathered_config()["vrf_template_config"])
+    assert replay.prepare_for_replacement(data).vrf_template_config == template
+
+
+def test_template_config_spec_declares_supplied_keys_with_no_log_on_sensitive_ones():
+    spec = vrf_standalone_argument_spec()
+    params = {
+        "config": [
+            {"vrf_name": "BLUE", "vrf_template_config": {"nveId": "1", "bgpPassword": TEMPLATE_CANARY}},
+            {"vrf_name": "RED", "vrf_template_config": {"customKnob": "x"}},
+            {"vrf_name": "GREEN"},
+        ]
+    }
+    mark_vrf_template_config_no_log(spec, params)
+    assert spec["vrf_template_config"] == {
+        "type": "dict",
+        "options": {
+            "bgpPassword": {"type": "raw", "no_log": True},
+            "customKnob": {"type": "raw", "no_log": True},
+            "nveId": {"type": "raw", "no_log": False},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "params",
+    [None, {}, {"config": None}, {"config": "BLUE"}, {"config": ["BLUE", {"vrf_template_config": "x"}, {"vrf_template_config": None}]}],
+)
+def test_template_config_spec_is_unchanged_without_supplied_keys(params):
+    spec = vrf_standalone_argument_spec()
+    mark_vrf_template_config_no_log(spec, params)
+    assert spec == vrf_standalone_argument_spec()
+
+
+def test_unset_template_keys_from_other_config_items_are_dropped():
+    params = {"config": [{"vrf_template_config": {"nveId": "1", "customKnob": None}}, {"vrf_template_config": None}, "BLUE"]}
+    drop_unset_vrf_template_keys(params)
+    assert params["config"] == [{"vrf_template_config": {"nveId": "1"}}, {"vrf_template_config": None}, "BLUE"]
+
+
+def test_attachment_extra_config_is_a_sensitive_container():
+    for model_cls in (VrfAttachmentModel, VrfAttachmentDetailModel):
+        assert "extraConfig" in model_cls.redaction_keys()
+        assert "extra_config" not in model_cls.secret_field_keys(by_alias=False)
 
 
 def test_replacement_keeps_nd_template_config_when_omitted():
