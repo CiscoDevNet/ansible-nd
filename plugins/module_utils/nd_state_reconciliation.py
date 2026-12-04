@@ -10,9 +10,13 @@ from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from itertools import pairwise
+from typing import TYPE_CHECKING, Any
 
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
+
+if TYPE_CHECKING:
+    from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import MutationAttempt
 
 
 class MutationOperation(str, Enum):
@@ -135,6 +139,7 @@ class MutationCheckpoint:
     error: str | None = None
     api_call_sequences: tuple[int, ...] = ()
     resource_outcomes: tuple[MutationResourceOutcome, ...] = ()
+    attempts: tuple[MutationAttempt, ...] = ()
 
     def __post_init__(self):
         keys = self.affected_identifiers
@@ -180,10 +185,18 @@ class MutationCheckpoint:
                 continue
             grouped.setdefault(item.identifier, []).append(item)
         normalized = []
+        unresolved_retry = any(
+            attempt.request_number == following.request_number and attempt.handed_off is not False and attempt.modified is not False
+            for attempt, following in pairwise(self.attempts)
+        )
         for key in expected:
             items = grouped.get(key, [])
             if len(items) == 1 and items[0].outcome in (MutationOutcome.SUCCEEDED, MutationOutcome.FAILED, MutationOutcome.UNKNOWN):
-                normalized.append(items[0])
+                item = items[0]
+                if unresolved_retry and item.outcome is MutationOutcome.FAILED:
+                    # A rejection of the final attempt does not settle an earlier attempt for this target.
+                    item = MutationResourceOutcome(key, MutationOutcome.UNKNOWN, statuses=item.statuses, messages=item.messages, evidence=item.evidence)
+                normalized.append(item)
                 continue
             errors.append(f"Missing or duplicate outcome for {key!r}")
             normalized.append(
@@ -222,6 +235,11 @@ class MutationCheckpoint:
             return tuple(item.identifier for item in self.resource_outcomes if item.outcome is MutationOutcome.UNKNOWN or not item.after_known)
         return self.affected_identifiers if self.outcome is MutationOutcome.UNKNOWN else ()
 
+    @property
+    def confirmed_attempt_change(self) -> bool:
+        """An explicit change receipt survives a later unsuccessful attempt."""
+        return any(attempt.modified is True for attempt in self.attempts)
+
 
 @dataclass
 class MutationJournal:
@@ -239,7 +257,7 @@ class MutationJournal:
 
     @property
     def changed(self) -> bool:
-        return any(checkpoint.changed for checkpoint in self.checkpoints)
+        return any(checkpoint.changed or checkpoint.confirmed_attempt_change for checkpoint in self.checkpoints)
 
     @property
     def may_have_changed(self) -> bool:

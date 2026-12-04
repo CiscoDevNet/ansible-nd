@@ -150,6 +150,54 @@ def test_fabric_update_group_reconciles_mixed_attach_outcomes(fabric_context, mo
         assert [(group["update_group_name"], group["update_group_switches"]) for group in output["after"]] == [("group-a", ["192.0.2.1"])]
 
 
+@pytest.mark.parametrize("modified", [None, "true"], ids=["no-change-evidence", "change-acknowledged"])
+def test_fabric_update_group_retry_warning_keeps_final_state_unknown(fabric_context, monkeypatch, modified):
+    groups = {}
+    requests = []
+    sleeps = []
+    monkeypatch.setattr(rest_send, "sleep", sleeps.append)
+
+    def send(verb, path, payload):
+        operation = path.rsplit("/", 1)[-1]
+        requests.append((verb, operation))
+        if (verb, operation) == ("GET", "updateGroups"):
+            return _response(200, "OK", {"updateGroups": list(deepcopy(groups).values())})
+
+        assert (verb, operation) == ("POST", "attachGroup")
+        (entry,) = payload["attachUpdateGroups"]
+        assert entry["updateGroupName"] == "group-a"
+        if not groups:
+            groups["group-a"] = {"updateGroupName": "group-a", "updateGroupSwitches": entry["switchIds"]}
+            response = _response(503, "Service Unavailable", {})
+            if modified is not None:
+                response["modified"] = modified
+            return response
+        return _response(
+            207,
+            "Multi-Status",
+            {"attachUpdateGroups": [{"updateGroupName": "group-a", "status": "warning", "warningMessage": "simulated attach warning"}]},
+        )
+
+    config = [{"update_group_name": "group-a", "update_group_switches": ["192.0.2.1"]}]
+    result = _run_module(monkeypatch, nd_fabric_update_group, config, False, send)
+    output = result.output
+
+    assert requests == [("GET", "updateGroups"), ("POST", "attachGroup"), ("POST", "attachGroup")], output.get("msg")
+    assert sleeps == [5]
+    assert list(groups) == ["group-a"]
+    assert result.failed
+    assert "group-a: warning - simulated attach warning" in output["msg"]
+    assert output["changed"] is (modified == "true")
+    assert output["may_have_changed"] is True
+    assert output["after_status"] == "unknown"
+    assert output["unknown_identifiers"] == ["group-a"]
+    assert "after" not in output
+    assert "diff" not in output
+    (attachment,) = output["action_results"]
+    assert attachment["outcome"] == "unknown"
+    assert attachment["statuses"] == ["warning"]
+
+
 def test_fabric_update_group_reports_attach_when_following_settings_write_fails(fabric_context, monkeypatch):
     groups = {}
     requests = []
@@ -287,6 +335,46 @@ def test_local_user_retry_keeps_earlier_write_outcome_unknown(monkeypatch, termi
     assert user["firstName"] == "After"
     assert result.failed is terminal_rejection
     assert output["changed"] is False
+    assert output["may_have_changed"] is True
+    assert output["after_status"] == "unknown"
+    assert output["unknown_identifiers"] == ["uncertain"]
+    assert "after" not in output
+    assert "diff" not in output
+
+
+@pytest.mark.parametrize("terminal_rejection", [True, False], ids=["terminal-rejection", "lost-retry-response"])
+def test_local_user_retry_preserves_acknowledged_change(monkeypatch, terminal_rejection):
+    sleeps = []
+    monkeypatch.setattr(rest_send, "sleep", sleeps.append)
+    user = {"loginID": "uncertain", "firstName": "Before"}
+    requests = []
+
+    def send(verb, path, payload):
+        requests.append((verb, path.rsplit("/", 1)[-1]))
+        if verb == "GET":
+            return _response(200, "OK", {"localusers": [deepcopy(user)]})
+        assert verb == "PUT"
+        if user["firstName"] == "Before":
+            user.update(payload)
+            return {**_response(503, "Service Unavailable", {}), "modified": "true"}
+        if terminal_rejection:
+            return _response(400, "Bad Request", {"code": "INVALID_REQUEST", "message": "simulated terminal rejection"})
+        raise AnsibleConnectionError("simulated lost retry response")
+
+    config = [{"login_id": "uncertain", "first_name": "After"}]
+    result = _run_module(monkeypatch, nd_local_user, config, False, send)
+    output = result.output
+
+    assert requests == [("GET", "localUsers"), ("PUT", "uncertain"), ("PUT", "uncertain")], output.get("msg")
+    assert sleeps == [5]
+    assert user["firstName"] == "After"
+    assert result.failed
+    if terminal_rejection:
+        assert "(400)" in output["msg"]
+        assert "simulated terminal rejection" in output["msg"]
+    else:
+        assert "simulated lost retry response" in output["msg"]
+    assert output["changed"] is True
     assert output["may_have_changed"] is True
     assert output["after_status"] == "unknown"
     assert output["unknown_identifiers"] == ["uncertain"]
