@@ -22,6 +22,27 @@
       - nm_gathered_seed.after | selectattr('interface_name', 'equalto', 'Ethernet1/41') | list | length == 1
       - nm_gathered_seed.after | selectattr('interface_name', 'equalto', 'Ethernet1/42') | list | length == 1
 
+- name: "SETUP: Read the three seeded interfaces back from ND"
+  cisco.nd.nd_interface_ethernet_trunk_host:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    state: gathered
+    config:
+      - switch_ip: "{{ test_switch_ip }}"
+        interface_names:
+          - Ethernet1/41
+          - Ethernet1/42
+          - Ethernet1/43
+  register: nm_gathered_seed_readback
+
+- name: "SETUP: Verify ND returns all three seeded interfaces"
+  ansible.builtin.assert:
+    that:
+      - nm_gathered_seed_readback is not changed
+      - >-
+        (nm_gathered_seed_readback.gathered | map(attribute='interface_names') | flatten | sort)
+        == ['Ethernet1/41', 'Ethernet1/42', 'Ethernet1/43']
+
 - name: "GATHERED: Read all trunkHost interfaces in the fabric"
   cisco.nd.nd_interface_ethernet_trunk_host:
     output_level: "{{ nd_info.output_level }}"
