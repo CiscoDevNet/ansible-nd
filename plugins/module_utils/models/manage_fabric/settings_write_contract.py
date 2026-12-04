@@ -57,8 +57,8 @@ _SECRET_FIELDS = frozenset(
     {
         "management.fabricDesignSettings.designerPassword",
         *(f"management.{field}" for field in _AUTHENTICATION_KEYS.values()),
-        *(f"management.{field}" for _, field, _, _ in _KEYCHAIN_PAIRS),
-        *(f"management.{entries}[].keyString" for _, _, _, entries in _KEYCHAIN_PAIRS),
+        *(f"management.{direct_key}" for _enabled_flag, direct_key, _keychain_flag, _entries in _KEYCHAIN_PAIRS),
+        *(f"management.{entries}[].keyString" for _enabled_flag, _direct_key, _keychain_flag, entries in _KEYCHAIN_PAIRS),
         *(f"management.{field}" for keys in _MACSEC_KEYS.values() for field in keys),
     }
 )

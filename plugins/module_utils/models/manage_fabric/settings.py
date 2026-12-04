@@ -50,7 +50,7 @@ def _select_owned(settings: dict, fields: dict, *, ansible_names: bool = False) 
 def _replace_owned(current: dict, desired: dict, fields: dict) -> dict:
     """Replace managed values while retaining writable children outside our scope."""
     updated = {key: value for key, value in current.items() if key not in fields}
-    for key, (_, children) in fields.items():
+    for key, (_ansible_name, children) in fields.items():
         if children is None:
             if key in desired:
                 updated[key] = desired[key]

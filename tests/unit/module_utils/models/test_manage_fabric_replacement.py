@@ -445,9 +445,7 @@ def test_manage_fabric_replacement_00100(model_class, fabric_type) -> None:
 
     existing_range = "fd00::beef:0/112"
     existing_mask = 124
-    existing = model_class.from_response(
-        _fabric_response(fabric_type, vrfLiteIpv6SubnetRange=existing_range, vrfLiteIpv6SubnetTargetMask=existing_mask)
-    )
+    existing = model_class.from_response(_fabric_response(fabric_type, vrfLiteIpv6SubnetRange=existing_range, vrfLiteIpv6SubnetTargetMask=existing_mask))
     assert existing.management.vrf_lite_ipv6_subnet_range == existing_range
     assert existing.management.vrf_lite_ipv6_subnet_target_mask == existing_mask
 

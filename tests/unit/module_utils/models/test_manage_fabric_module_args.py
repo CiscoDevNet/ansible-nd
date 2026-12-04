@@ -90,9 +90,7 @@ def test_explicit_values_equal_to_defaults_keep_presence(load_module):
 
 
 def test_merged_omission_preserves_existing_controller_value(load_module):
-    existing = FabricIbgpModel.from_config(
-        {"fabric_name": "fabric1", "management": {"bgp_asn": "65001", "ospf_max_metric_startup_wait": 450}}
-    )
+    existing = FabricIbgpModel.from_config({"fabric_name": "fabric1", "management": {"bgp_asn": "65001", "ospf_max_metric_startup_wait": 450}})
     module = load_module({"config": [{"fabric_name": "fabric1", "management": {"bgp_asn": "65001"}}]})
     proposal = FabricIbgpModel.from_config(module.params["config"][0], context={"state": module.params["state"]})
 

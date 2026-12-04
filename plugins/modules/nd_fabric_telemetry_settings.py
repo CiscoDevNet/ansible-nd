@@ -107,7 +107,8 @@ notes:
 - Supports standalone iBGP VXLAN, AI iBGP VXLAN, eBGP VXLAN, AI eBGP VXLAN, Campus iBGP VXLAN, and External fabrics
   on Nexus Dashboard 4.2.1 and 4.3.1.
 - Nexus Dashboard determines feature readiness. Complete switch onboarding and configuration generation first where the telemetry feature requires them.
-- Scope is limited to the options under O(settings). Fabric identity, top-level telemetry collection settings, energy cost, and external streaming are managed separately.
+- Scope is limited to the options under O(settings). Fabric identity, top-level telemetry collection settings, energy cost,
+  and external streaming are managed separately.
 """
 
 EXAMPLES = r"""

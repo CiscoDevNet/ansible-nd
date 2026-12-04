@@ -65,7 +65,7 @@ class FabricSettingsOrchestrator(NDBaseOrchestrator[FabricSettingsBlock]):
         return current
 
     def _settings_record(self, current: dict) -> dict:
-        _, family = validate_fabric_settings_scope(current, self._product_version)
+        _release, family = validate_fabric_settings_scope(current, self._product_version)
         block = project_current_settings_block(current, self._product_version, self.settings_key)
         return {"name": current["name"], "fabric_type": family, "settings": self.model_class.owned_settings(block)}
 
