@@ -35,15 +35,14 @@ from ansible_collections.cisco.nd.plugins.module_utils.nd_state_reconciliation i
     MutationJournal,
     MutationOperation,
     MutationOutcome,
+    MutationResourceOutcome,
     MutationResult,
     MutationResultError,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base import (
     NDBaseOrchestrator,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types import (
-    ResponseType,
-)
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types import MutationResponseType
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import (
     ResponseHandler,
 )
@@ -414,7 +413,8 @@ class NDStateMachine:
         finally:
             request_transport.max_attempts = previous_max_attempts
 
-        self._apply_confirmed_effects(checkpoint)
+        self.existing = self.confirmed
+        self._record_mutation_effects(operation, self._confirmed_models(checkpoint))
         if checkpoint.outcome is not MutationOutcome.SUCCEEDED:
             raise NDStateMachineError(f"{operation.value} failed: {checkpoint.error or checkpoint.outcome.value}")
 
@@ -430,23 +430,23 @@ class NDStateMachine:
         )
         return self.journal.open(phase=operation.value, effects=effects)
 
-    def _apply_confirmed_effects(self, checkpoint) -> None:
-        """Apply a successful subset even when its enclosing request failed."""
-        deletion_effects: list[MutationEffect] = []
+    @staticmethod
+    def _confirmed_models(checkpoint: MutationCheckpoint) -> list[NDBaseModel]:
+        """Return the models whose complete effects are known."""
+        accepted = []
         for effect in checkpoint.confirmed_effects:
-            if effect.operation is MutationOperation.DELETE:
-                deletion_effects.append(effect)
-            else:
-                item = effect.after
-                if self.confirmed.get(effect.identifier) is None:
-                    self.confirmed.add(item)
-                else:
-                    self.confirmed.replace(item)
-                self.sent.add(item)
-        if deletion_effects:
-            self.confirmed.delete_many([effect.identifier for effect in deletion_effects])
-            self.removed.add_many([effect.before for effect in deletion_effects])
-        self.existing = self.confirmed
+            model = effect.before if effect.operation is MutationOperation.DELETE else effect.after
+            if model is not None:
+                accepted.append(model)
+        return accepted
+
+    def _record_mutation_effects(self, operation: MutationOperation, accepted: Sequence[NDBaseModel]) -> None:
+        if not accepted:
+            return
+        if operation is MutationOperation.DELETE:
+            self._apply_removed(accepted)
+        else:
+            self._apply_accepted(accepted)
 
     def _assign_snapshot_diff(self, after) -> None:
         diff = {"before": self.before.to_ansible_config(), "after": after.to_ansible_config()} if self.before.get_diff_collection(after) else []
@@ -514,78 +514,107 @@ class NDStateMachine:
 
     def _execute_operation(
         self,
-        operation: Callable[..., ResponseType],
+        operation: Callable[..., MutationResponseType],
         *args: Any,
+        mutation: tuple[MutationOperation, Sequence[NDBaseModel]],
         error_msg_prefix: str = "Operation failed",
-        mutation: tuple[MutationOperation, Sequence[NDBaseModel]] | None = None,
+        recover_accepted: Callable[[], Sequence[NDBaseModel]] | None = None,
+        record_accepted: Callable[[Sequence[NDBaseModel]], None] | None = None,
         **kwargs: Any,
-    ) -> bool:
-        """
-        # Summary
-
-        Execute an API operation with standardized error handling. Returns `True` when the operation returned, or was skipped because
-        the module runs in check mode (a dry run reports intended state), and `False` when it raised and `ignore_errors` swallowed the
-        failure. Callers apply an `existing` mutation only on `True`, so a failed request never appears in `after` (issue #597).
-
-        ## Raises
-
-        ### NDStateMachineError
-
-        - If the operation raises and `ignore_errors` is false.
-        """
+    ) -> list[NDBaseModel]:
+        """Choose and record the accepted subset before returning or reporting a failure."""
+        phase, items = mutation
+        failure = None
         if self.check_mode:
-            return True
+            accepted = list(items)
+        else:
+            accepted, failure = self._resolve_operation(lambda: operation(*args, **kwargs), phase, items, recover_accepted)
+        if record_accepted is None:
+            self._record_mutation_effects(phase, accepted)
+        else:
+            record_accepted(accepted)
+        if failure is not None and not self.ignore_errors:
+            raise NDStateMachineError(f"{error_msg_prefix}: {failure}") from failure
+        return accepted
 
+    def _resolve_operation(
+        self,
+        operation: Callable[[], MutationResponseType],
+        phase: MutationOperation,
+        items: Sequence[NDBaseModel],
+        recover_accepted: Callable[[], Sequence[NDBaseModel]] | None,
+    ) -> tuple[list[NDBaseModel], Exception | None]:
         checkpoint = None
-        if mutation is not None and getattr(self.model_orchestrator, "track_mutation_outcomes", False):
-            checkpoint = self._open_mutation_checkpoint(*mutation)
+        if getattr(self.model_orchestrator, "track_mutation_outcomes", False):
+            checkpoint = self._open_mutation_checkpoint(phase, items)
             transport = self.model_orchestrator.rest_send
-            dispatches_before = transport.mutation_dispatch_count
-            responses_before = transport.response_count
 
+        response = None
+        failure = None
         try:
             with transport.capture_mutation_attempts() if checkpoint is not None else nullcontext(()) as attempts:
                 try:
-                    response = operation(*args, **kwargs)
+                    response = operation()
                 finally:
                     if checkpoint is not None:
                         checkpoint.attempts = tuple(attempts)
-        except Exception as e:
-            if checkpoint is not None:
-                if isinstance(e, MutationResultError):
-                    checkpoint.resolve_resources(e.result)
-                    self._apply_confirmed_effects(checkpoint)
-                else:
-                    dispatches = transport.mutation_dispatch_count - dispatches_before
-                    rejected = (
-                        dispatches == 1
-                        and transport.response_count == responses_before + 1
-                        and transport.return_code in self.model_orchestrator.mutation_rejection_statuses
-                        and not checkpoint.confirmed_attempt_change
-                    )
-                    unknown = dispatches > 0 and not rejected
-                    checkpoint.resolve(
-                        MutationOutcome.UNKNOWN if unknown else MutationOutcome.FAILED,
-                        may_have_changed=unknown,
-                        error="Write outcome could not be confirmed" if unknown else "Write failed",
-                    )
-            error_msg = f"{error_msg_prefix}: {e}"
-            if not self.ignore_errors:
-                raise NDStateMachineError(error_msg) from e
-            return False
+        except Exception as error:
+            failure = error
+            if isinstance(error, MutationResultError):
+                response = error.result
 
+        recovered = []
+        if failure is not None and recover_accepted is not None:
+            try:
+                recovered = list(recover_accepted())
+            except Exception:  # pylint: disable=broad-exception-caught
+                log.exception("Could not recover accepted effects for %s", phase.value)
+
+        accepted = list(items) if failure is None else recovered
         if checkpoint is not None:
+            if recovered and not isinstance(response, MutationResult):
+                response = MutationResult(tuple(MutationResourceOutcome(key, MutationOutcome.UNKNOWN) for key in checkpoint.affected_identifiers))
             if isinstance(response, MutationResult):
-                checkpoint.resolve_resources(response)
+                checkpoint.resolve_resources(response, recovered)
+                accepted = self._confirmed_models(checkpoint)
+                if failure is None and checkpoint.error:
+                    failure = RuntimeError(checkpoint.error)
             else:
-                dispatches = transport.mutation_dispatch_count - dispatches_before
-                unchanged_receipt = transport.response_count == responses_before + 1 and transport.result_current.get("changed") is False
-                if unchanged_receipt and dispatches > 1:
-                    # A no-op retry cannot establish whether a preceding attempt applied the change.
-                    checkpoint.resolve(MutationOutcome.UNKNOWN, may_have_changed=True, error="Earlier write outcome could not be confirmed")
-                else:
-                    checkpoint.resolve(MutationOutcome.SUCCEEDED, changed=dispatches > 0 and not unchanged_receipt)
-        return True
+                accepted = self._resolve_untyped_mutation(checkpoint, items, failure)
+
+        return accepted, failure
+
+    def _resolve_untyped_mutation(
+        self,
+        checkpoint: MutationCheckpoint,
+        items: Sequence[NDBaseModel],
+        failure: Exception | None,
+    ) -> list[NDBaseModel]:
+        """Resolve a tracked write whose endpoint uses ordinary REST results."""
+        attempts = [attempt for attempt in checkpoint.attempts if attempt.handed_off is not False]
+        if failure is not None:
+            rejected = (
+                len(attempts) == 1
+                and attempts[0].return_code in self.model_orchestrator.mutation_rejection_statuses
+                and not checkpoint.confirmed_attempt_change
+            )
+            unknown = bool(attempts) and not rejected
+            checkpoint.resolve(
+                MutationOutcome.UNKNOWN if unknown else MutationOutcome.FAILED,
+                may_have_changed=unknown,
+                error="Write outcome could not be confirmed" if unknown else "Write failed",
+            )
+            return []
+
+        if all(attempt.modified is False for attempt in attempts):
+            checkpoint.resolve(MutationOutcome.SUCCEEDED)
+            return []
+        if attempts[-1].modified is False:
+            # A no-op receipt leaves effects from preceding attempts unresolved.
+            checkpoint.resolve(MutationOutcome.UNKNOWN, may_have_changed=True, error="Earlier write outcome could not be confirmed")
+            return []
+        checkpoint.resolve(MutationOutcome.SUCCEEDED, changed=True)
+        return list(items)
 
     def _build_plan(self, state: str | None = None) -> NDStatePlan:
         """Calculate all operations without invoking an orchestrator mutation method."""
@@ -713,7 +742,7 @@ class NDStateMachine:
         # from the baseline so the orchestrator always sees the pre-run controller model, independent of apply order.
         pending_bulk: list[tuple[NDBaseModel, NDBaseModel | None, dict[str, Any], str]] = []
 
-        def apply_accepted_post_write(item: NDBaseModel) -> None:
+        def accepted_post_write(item: NDBaseModel) -> list[NDBaseModel]:
             # The orchestrator reports a PUT the controller accepted before a later step (member preview) failed. Honour it whether the
             # failure propagates or ``ignore_errors`` swallows it (PR #608 review); otherwise the accepted write vanishes from ``after``.
             post_write = getattr(self.model_orchestrator, "_accepted_post_write_model", None)
@@ -722,24 +751,18 @@ class NDStateMachine:
                 and getattr(post_write, "switch_ip", None) == getattr(item, "switch_ip", None)
                 and str(getattr(post_write, "interface_name", "")).casefold() == str(getattr(item, "interface_name", "")).casefold()
             ):
-                self._apply_accepted([post_write])
+                return [post_write]
+            return []
 
         def run_singular_update(item: NDBaseModel, previous: NDBaseModel | None) -> None:
-            try:
-                accepted = self._execute_operation(
-                    self.model_orchestrator.update,
-                    item,
-                    previous_model=previous,
-                    error_msg_prefix=f"Failed to update {item.get_identifier_value()}",
-                    mutation=(MutationOperation.UPDATE, (item,)),
-                )
-            except Exception:
-                apply_accepted_post_write(item)
-                raise
-            if accepted:
-                self._apply_accepted([item])
-            else:
-                apply_accepted_post_write(item)
+            self._execute_operation(
+                self.model_orchestrator.update,
+                item,
+                previous_model=previous,
+                error_msg_prefix=f"Failed to update {item.get_identifier_value()}",
+                mutation=(MutationOperation.UPDATE, (item,)),
+                recover_accepted=lambda: accepted_post_write(item),
+            )
 
         def flush_bulk() -> None:
             if not pending_bulk:
@@ -754,37 +777,35 @@ class NDStateMachine:
             for item, previous, _payload, _mode in batch:
                 orchestrator.prepare_bulk_modify_context(item, previous)
             recorded = orchestrator.rest_send.response_count
-            try:
-                accepted = self._execute_operation(
-                    orchestrator.modify_bulk_prepared,
-                    [payload for _item, _previous, payload, _mode in batch],
-                    payload_orchestrators=[orchestrator for _item, _previous, _payload, _mode in batch],
-                    payload_models=[item for item, _previous, _payload, _mode in batch],
-                    payload_modes=[mode for _item, _previous, _payload, mode in batch],
-                    error_msg_prefix=f"Failed to update {len(batch)} interfaces in bulk",
-                )
-            except Exception:
-                if orchestrator.rest_send.response_count > recorded and orchestrator.rest_send.return_code == 207:
-                    names = {
-                        (payload["switchId"].casefold(), item.interface_name.casefold()): (payload["switchId"], item.interface_name)
-                        for item, _previous, payload, _mode in batch
-                    }
-                    peer_switch_ids = {
-                        (payload["switchId"].casefold(), item.interface_name.casefold()): payload["configData"]["networkOS"]["policy"]["peerSwitchId"]
-                        for item, _previous, payload, _mode in batch
-                        if str(payload.get("interfaceType") or "").casefold() == "vpc"
-                    }
-                    accepted_pairs, _exact = orchestrator._bulk_modify_classify_result_pairs(names, peer_switch_ids=peer_switch_ids)
-                    self._apply_accepted(
-                        [
-                            item
-                            for item, _previous, payload, _mode in batch
-                            if (payload["switchId"].casefold(), item.interface_name.casefold()) in accepted_pairs
-                        ]
-                    )
-                raise
-            if accepted:
-                self._apply_accepted([item for item, _previous, _payload, _mode in batch])
+
+            def accepted_bulk_updates() -> list[NDBaseModel]:
+                if orchestrator.rest_send.response_count <= recorded or orchestrator.rest_send.return_code != 207:
+                    return []
+                names = {
+                    (payload["switchId"].casefold(), item.interface_name.casefold()): (payload["switchId"], item.interface_name)
+                    for item, _previous, payload, _mode in batch
+                }
+                peer_switch_ids = {
+                    (payload["switchId"].casefold(), item.interface_name.casefold()): payload["configData"]["networkOS"]["policy"]["peerSwitchId"]
+                    for item, _previous, payload, _mode in batch
+                    if str(payload.get("interfaceType") or "").casefold() == "vpc"
+                }
+                accepted_pairs, _exact = orchestrator._bulk_modify_classify_result_pairs(names, peer_switch_ids=peer_switch_ids)
+                return [
+                    item for item, _previous, payload, _mode in batch if (payload["switchId"].casefold(), item.interface_name.casefold()) in accepted_pairs
+                ]
+
+            batch_items = [item for item, _previous, _payload, _mode in batch]
+            self._execute_operation(
+                orchestrator.modify_bulk_prepared,
+                [payload for _item, _previous, payload, _mode in batch],
+                payload_orchestrators=[orchestrator for _item, _previous, _payload, _mode in batch],
+                payload_models=batch_items,
+                payload_modes=[mode for _item, _previous, _payload, mode in batch],
+                error_msg_prefix=f"Failed to update {len(batch)} interfaces in bulk",
+                mutation=(MutationOperation.UPDATE, batch_items),
+                recover_accepted=accepted_bulk_updates,
+            )
 
         for item in items_to_update:
             previous = execution_baseline.get(item.get_identifier_value())
@@ -819,13 +840,12 @@ class NDStateMachine:
                 self._create_bulk_deferred(items_to_create)
             else:
                 for item in items_to_create:
-                    if self._execute_operation(
+                    self._execute_operation(
                         self.model_orchestrator.create,
                         item,
                         error_msg_prefix=f"Failed to create {item.get_identifier_value()}",
                         mutation=(MutationOperation.CREATE, (item,)),
-                    ):
-                        self._apply_accepted([item])
+                    )
 
         # Log operation
         self.output.assign(after=self.existing)
@@ -851,30 +871,14 @@ class NDStateMachine:
             self.sent.add_many(list(items))
 
     def _create_bulk_deferred(self, items: list[NDBaseModel]) -> list[NDBaseModel]:
-        """
-        # Summary
-
-        Send one bulk create and apply to `existing` only the items the controller accepted (issue #597). On success that is every
-        item. On a failed request, whether it propagates or `ignore_errors` swallows it, the orchestrator's `accepted_mutations` hook
-        names the accepted subset (interface orchestrators read their deploy queue; the base default is none), which is applied before
-        the error propagates so `after` and `changed` describe controller state. Returns the applied items.
-
-        ## Raises
-
-        ### NDStateMachineError
-
-        - If the bulk create fails and `ignore_errors` is false; re-raised after the accepted subset is applied.
-        """
-        try:
-            succeeded = self._execute_operation(
-                self.model_orchestrator.create_bulk, items, error_msg_prefix="Failed to create in bulk", mutation=(MutationOperation.CREATE, items)
-            )
-        except NDStateMachineError:
-            self._apply_accepted(self._hook_result("accepted_mutations", items) or [])
-            raise
-        accepted = list(items) if succeeded else (self._hook_result("accepted_mutations", items) or [])
-        self._apply_accepted(accepted)
-        return accepted
+        """Run a bulk create and record the accepted subset from the result or recovery hook."""
+        return self._execute_operation(
+            self.model_orchestrator.create_bulk,
+            items,
+            error_msg_prefix="Failed to create in bulk",
+            mutation=(MutationOperation.CREATE, items),
+            recover_accepted=lambda: self._hook_result("accepted_mutations", items) or [],
+        )
 
     def _warn_unsupported(self, collection) -> None:
         """Warn once per object whose type this module preserves read-only."""
@@ -922,45 +926,28 @@ class NDStateMachine:
         self._delete_items(items_to_delete)
 
     def _delete_items(self, items: list[NDBaseModel]) -> None:
-        """
-        # Summary
-
-        Delete `items` in bulk or one at a time, applying to `removed` and `existing` (reported as `after`) only the removals the
-        controller accepted (issue #597, final review). A bulk delete is all-or-nothing from the state machine's view: every item on
-        success, none when `ignore_errors` swallows the failure. Per-item deletes are applied per accepted item: a swallowed failure is
-        not recorded as removed, and when a failure propagates the items deleted before it are applied first, so `after` and `changed`
-        describe controller state.
-
-        ## Raises
-
-        ### NDStateMachineError
-
-        - If a delete request fails and `ignore_errors` is false; re-raised after the removals accepted before it are applied.
-        """
+        """Record accepted deletions, batching singular removals into one collection update."""
         if not items:
             return
 
         if self.supports_bulk_delete:
-            succeeded = self._execute_operation(
+            self._execute_operation(
                 self.model_orchestrator.delete_bulk, items, error_msg_prefix="Failed to delete in bulk", mutation=(MutationOperation.DELETE, items)
             )
-            self._apply_removed(items if succeeded else [])
             return
 
         accepted: list[NDBaseModel] = []
         try:
             for item in items:
-                if self._execute_operation(
+                self._execute_operation(
                     self.model_orchestrator.delete,
                     item,
                     error_msg_prefix=f"Failed to delete {item.get_identifier_value()}",
                     mutation=(MutationOperation.DELETE, (item,)),
-                ):
-                    accepted.append(item)
-        except NDStateMachineError:
-            self._apply_removed(accepted)
-            raise
-        self._apply_removed(accepted)
+                    record_accepted=accepted.extend,
+                )
+        finally:
+            self._record_mutation_effects(MutationOperation.DELETE, accepted)
 
     def _apply_removed(self, accepted: Sequence[NDBaseModel]) -> None:
         """

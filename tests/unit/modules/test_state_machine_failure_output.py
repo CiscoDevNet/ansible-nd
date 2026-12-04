@@ -399,3 +399,29 @@ def test_local_user_respects_unchanged_write_receipt(monkeypatch):
     assert not result.failed
     assert result.output["changed"] is False
     assert result.output["after_status"] == "confirmed"
+    assert [entry["first_name"] for entry in result.output["after"]] == ["Before"]
+    assert result.output["action_results"][0]["effect_confirmed"] is False
+
+
+def test_fabric_update_group_read_before_noop_write_keeps_original_settings(fabric_context, monkeypatch):
+    original = {"updateGroupName": "group-a", "updateGroupSwitches": ["FDO1"], "execution": "parallel"}
+    requests = []
+
+    def send(verb, path, _payload):
+        target = path.rsplit("/", 1)[-1]
+        requests.append((verb, target))
+        if (verb, target) == ("GET", "updateGroups"):
+            return _response(200, "OK", {"updateGroups": [deepcopy(original)]})
+        if (verb, target) == ("GET", "group-a"):
+            return _response(200, "OK", deepcopy(original))
+        assert (verb, target) == ("PUT", "group-a")
+        return {**_response(200, "OK", {}), "modified": "false"}
+
+    config = [{"update_group_name": "group-a", "update_group_switches": ["192.0.2.1"], "execution": "serial"}]
+    result = _run_module(monkeypatch, nd_fabric_update_group, config, False, send)
+
+    assert requests == [("GET", "updateGroups"), ("GET", "group-a"), ("PUT", "group-a")]
+    assert not result.failed
+    assert result.output["changed"] is False
+    assert [entry["execution"] for entry in result.output["after"]] == ["parallel"]
+    assert result.output["action_results"][0]["effect_confirmed"] is False

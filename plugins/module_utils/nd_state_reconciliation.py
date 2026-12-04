@@ -128,7 +128,7 @@ class MutationResultError(RuntimeError):
 
 @dataclass
 class MutationCheckpoint:
-    """One real request, which may contain differently resolved resource effects."""
+    """One logical operation and its correlated resource effects."""
 
     sequence_number: int
     phase: str
@@ -171,12 +171,13 @@ class MutationCheckpoint:
         self.error = error
         self.api_call_sequences = tuple(api_call_sequences)
 
-    def resolve_resources(self, result: MutationResult) -> None:
-        """Validate exact coverage and retain successes even in a failed request."""
+    def resolve_resources(self, result: MutationResult, recovered: Iterable[NDBaseModel] = ()) -> None:
+        """Correlate endpoint results and recovery evidence before applying effects."""
         if self.outcome is not MutationOutcome.NOT_ATTEMPTED:
             raise ValueError(f"Checkpoint {self.sequence_number} is already resolved as {self.outcome.value}")
         expected = self.affected_identifiers
         expected_keys = set(expected)
+        recovered_models = {item.get_identifier_value(): item for item in recovered}
         errors = list(result.protocol_errors)
         grouped: dict[Any, list[MutationResourceOutcome]] = {}
         for item in result.outcomes:
@@ -191,6 +192,9 @@ class MutationCheckpoint:
         )
         for key in expected:
             items = grouped.get(key, [])
+            if key in recovered_models and (not items or (len(items) == 1 and items[0].outcome is MutationOutcome.UNKNOWN)):
+                normalized.append(MutationResourceOutcome(key, MutationOutcome.SUCCEEDED))
+                continue
             if len(items) == 1 and items[0].outcome in (MutationOutcome.SUCCEEDED, MutationOutcome.FAILED, MutationOutcome.UNKNOWN):
                 item = items[0]
                 if unresolved_retry and item.outcome is MutationOutcome.FAILED:
@@ -209,6 +213,17 @@ class MutationCheckpoint:
                 )
             )
         states = {item.outcome for item in normalized}
+        if recovered_models:
+            # Keep the accepted model supplied by the recovery hook for a confirmed, complete effect.
+            confirmed = {item.identifier for item in normalized if item.outcome is MutationOutcome.SUCCEEDED and item.after_known}
+            self.effects = tuple(
+                (
+                    MutationEffect(effect.operation, effect.identifier, effect.before, recovered_models[effect.identifier])
+                    if effect.identifier in confirmed and effect.identifier in recovered_models and effect.operation is not MutationOperation.DELETE
+                    else effect
+                )
+                for effect in self.effects
+            )
         unknown = bool(errors) or MutationOutcome.UNKNOWN in states or any(not item.after_known for item in normalized)
         aggregate = MutationOutcome.UNKNOWN if unknown else (MutationOutcome.FAILED if MutationOutcome.FAILED in states else MutationOutcome.SUCCEEDED)
         self.resource_outcomes = tuple(normalized)
@@ -226,7 +241,7 @@ class MutationCheckpoint:
         if self.resource_outcomes:
             keys = {item.identifier for item in self.resource_outcomes if item.outcome is MutationOutcome.SUCCEEDED and item.after_known}
             return tuple(effect for effect in self.effects if effect.identifier in keys)
-        return self.effects if self.outcome is MutationOutcome.SUCCEEDED else ()
+        return self.effects if self.outcome is MutationOutcome.SUCCEEDED and self.changed else ()
 
     @property
     def unknown_identifiers(self) -> tuple[Any, ...]:
