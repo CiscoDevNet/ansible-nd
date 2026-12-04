@@ -1,0 +1,3 @@
+---
+dependencies:
+  - role: nd_fabric_test_guard

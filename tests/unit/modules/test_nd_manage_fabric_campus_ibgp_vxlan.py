@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -69,6 +70,7 @@ def test_nd_manage_fabric_campus_ibgp_vxlan_00010() -> None:
     assert set(documented) == set(spec)
     assert set(documented["config"]["suboptions"]) == set(spec["config"]["options"])
     assert set(documented["config"]["suboptions"]["management"]["suboptions"]) == set(spec["config"]["options"]["management"]["options"])
+    assert "netflow_settings" not in spec["config"]["options"]["management"]["options"]
     assert set(documented["config_actions"]["suboptions"]) == set(spec["config_actions"]["options"])
     assert documented["state"]["choices"] == spec["state"]["choices"]
 
@@ -87,7 +89,8 @@ def test_nd_manage_fabric_campus_ibgp_vxlan_00020(monkeypatch) -> None:
         manage_state=lambda: None,
     )
 
-    monkeypatch.setattr(campus_module, "AnsibleModule", lambda **kwargs: module)
+    module_constructor = Mock(return_value=module)
+    monkeypatch.setattr(campus_module, "FabricAnsibleModule", module_constructor)
     monkeypatch.setattr(campus_module, "require_pydantic", lambda value: None)
     monkeypatch.setattr(campus_module, "get_raw_module_args", lambda: {"config_actions": requested})
     monkeypatch.setattr(campus_module, "NDStateMachine", lambda **kwargs: state_machine)
@@ -95,6 +98,10 @@ def test_nd_manage_fabric_campus_ibgp_vxlan_00020(monkeypatch) -> None:
     with pytest.raises(_ExitJson):
         campus_module.main()
 
+    module_constructor.assert_called_once()
+    kwargs = module_constructor.call_args.kwargs
+    assert kwargs["argument_spec"]["config"] == FabricCampusIbgpVxlanModel.get_argument_spec(include_defaults=True)["config"]
+    assert kwargs["sparse_config_spec"] == FabricCampusIbgpVxlanModel.get_argument_spec()["config"]
     assert len(recorder.calls) == 1
     call = recorder.calls[0]
     assert call["fabric_names"] == ["campus1"]
@@ -125,7 +132,7 @@ def test_nd_manage_fabric_campus_ibgp_vxlan_00030(monkeypatch, state: str, sent:
         manage_state=lambda: None,
     )
 
-    monkeypatch.setattr(campus_module, "AnsibleModule", lambda **kwargs: module)
+    monkeypatch.setattr(campus_module, "FabricAnsibleModule", lambda **kwargs: module)
     monkeypatch.setattr(campus_module, "require_pydantic", lambda value: None)
     monkeypatch.setattr(campus_module, "get_raw_module_args", lambda: {"config_actions": requested})
     monkeypatch.setattr(campus_module, "NDStateMachine", lambda **kwargs: state_machine)
