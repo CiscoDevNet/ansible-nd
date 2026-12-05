@@ -9,3 +9,12 @@ fabric_name: <FABRIC_NAME>
 switch_serial_1: <SWITCH_SERIAL_1>
 switch_serial_2: <SWITCH_SERIAL_2>
 switch_serial_3: <SWITCH_SERIAL_3>
+
+# Multi-cluster fabric group member harness (required only for MCFG runs)
+# Use a dedicated test member/cluster tuple; the harness removes and recreates
+# this tuple while preserving all other members of the configured group.
+test_mcfg_group: <MCFG_FABRIC_GROUP_NAME>
+test_mcfg_member: <MCFG_MEMBER_FABRIC_NAME>
+test_mcfg_cluster: <MCFG_CLUSTER_NAME>
+# Optional; defaults to mcfg.
+# nd4x_fgm_mcfg_login_domain: mcfg
