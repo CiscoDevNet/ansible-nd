@@ -1,0 +1,415 @@
+---
+- name: Run nd_manage_tor merged harness scenarios
+  block:
+    - name: "MERGED SETUP: Remove reserved ToR associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_harness_cleanup_associations }}"
+        state: deleted
+
+    - name: "MERGED CREATE: Associate a single ToR with a leaf"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: merged
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_single_association_with_resources }}"
+        expected:
+          check_mode:
+            changed: true
+            failed: false
+          apply:
+            changed: true
+            failed: false
+          idempotency:
+            changed: false
+            failed: false
+        check_mode_queries: "{{ nd4x_tor_check_mode_queries }}"
+        nd_queries:
+          - name: Validate single ToR association
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: true
+          - name: Validate single ToR controller resources
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_leaf_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}' &
+                  @.resources.accessOrTorPortChannelId == 501 &
+                  @.resources.aggregationOrLeafPortChannelId == 502
+                  )]
+                exists: true
+      register: merged_single_create
+
+    - name: "MERGED CREATE: Verify single ToR returned state"
+      ansible.builtin.assert:
+        that:
+          - merged_single_create.check_mode_result.changed | bool
+          - merged_single_create.first_run_result.changed | bool
+          - >-
+            (
+              merged_single_create.first_run_result.after
+              | selectattr('access_or_tor_switch_id', 'equalto', test_tor_switch_id)
+              | selectattr('aggregation_or_leaf_switch_id', 'equalto', test_leaf_switch_id)
+              | list | length
+            ) == 1
+          - >-
+            (
+              merged_single_create.first_run_result.after
+              | selectattr('access_or_tor_switch_id', 'equalto', test_tor_switch_id)
+              | selectattr('aggregation_or_leaf_switch_id', 'equalto', test_leaf_switch_id)
+              | first
+            ).access_or_tor_port_channel_id == 501
+          - >-
+            (
+              merged_single_create.first_run_result.after
+              | selectattr('access_or_tor_switch_id', 'equalto', test_tor_switch_id)
+              | selectattr('aggregation_or_leaf_switch_id', 'equalto', test_leaf_switch_id)
+              | first
+            ).aggregation_or_leaf_port_channel_id == 502
+          - not merged_single_create.second_run_result.changed | bool
+
+    - name: "MERGED CREATE VPC: Associate a ToR VPC pair with a leaf VPC pair"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: merged
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_vpc_association_with_resources }}"
+        expected:
+          check_mode:
+            changed: true
+            failed: false
+          apply:
+            changed: true
+            failed: false
+          idempotency:
+            changed: false
+            failed: false
+        check_mode_queries: "{{ nd4x_tor_check_mode_queries }}"
+        nd_queries:
+          - name: Validate ToR VPC association
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+          - name: Validate ToR VPC controller resources
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_vpc_leaf_switch_id
+              }}&aggregationOrLeafPeerSwitchId={{ test_vpc_leaf_peer_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+      register: merged_vpc_create
+
+    - name: "MERGED CREATE VPC: Verify exact controller identity and resources"
+      ansible.builtin.include_tasks:
+        file: nd4x_assert_vpc_controller.yaml
+      vars:
+        nd4x_vpc_query_result: "{{ merged_vpc_create.nd_query_results[1] }}"
+        nd4x_vpc_expected_present: true
+
+    - name: "MERGED CREATE VPC: Verify VPC returned state"
+      ansible.builtin.assert:
+        that:
+          - merged_vpc_create.check_mode_result.changed | bool
+          - merged_vpc_create.first_run_result.changed | bool
+          - >-
+            (
+              merged_vpc_create.first_run_result.after
+              | selectattr('access_or_tor_switch_id', 'in', [test_vpc_tor_switch_id, test_vpc_tor_peer_switch_id])
+              | selectattr('access_or_tor_peer_switch_id', 'in', [test_vpc_tor_switch_id, test_vpc_tor_peer_switch_id])
+              | selectattr('aggregation_or_leaf_switch_id', 'in', [test_vpc_leaf_switch_id, test_vpc_leaf_peer_switch_id])
+              | selectattr('aggregation_or_leaf_peer_switch_id', 'in', [test_vpc_leaf_switch_id, test_vpc_leaf_peer_switch_id])
+              | list | length
+            ) == 1
+          - not merged_vpc_create.second_run_result.changed | bool
+
+    - name: "MERGED UPDATE: Update single ToR port channels"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: merged
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_single_association_updated }}"
+        expected:
+          check_mode:
+            changed: true
+            failed: false
+          apply:
+            changed: true
+            failed: false
+          idempotency:
+            changed: false
+            failed: false
+        check_mode_queries: "{{ nd4x_tor_check_mode_queries }}"
+        nd_queries:
+          - name: Validate updated single ToR association
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: true
+          - name: Validate updated single ToR controller resources
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_leaf_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}' &
+                  @.resources.accessOrTorPortChannelId == 511 &
+                  @.resources.aggregationOrLeafPortChannelId == 512
+                  )]
+                exists: true
+      register: merged_single_update
+
+    - name: "MERGED UPDATE: Verify updated returned resources"
+      ansible.builtin.assert:
+        that:
+          - merged_single_update.check_mode_result.changed | bool
+          - merged_single_update.first_run_result.changed | bool
+          - >-
+            (
+              merged_single_update.first_run_result.after
+              | selectattr('access_or_tor_switch_id', 'equalto', test_tor_switch_id)
+              | selectattr('aggregation_or_leaf_switch_id', 'equalto', test_leaf_switch_id)
+              | first
+            ).access_or_tor_port_channel_id == 511
+          - >-
+            (
+              merged_single_update.first_run_result.after
+              | selectattr('access_or_tor_switch_id', 'equalto', test_tor_switch_id)
+              | selectattr('aggregation_or_leaf_switch_id', 'equalto', test_leaf_switch_id)
+              | first
+            ).aggregation_or_leaf_port_channel_id == 512
+          - not merged_single_update.second_run_result.changed | bool
+
+    - name: "MERGED IDEMPOTENT: Re-apply supplied resource IDs"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: merged
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_single_association_updated }}"
+        expected:
+          check_mode:
+            changed: false
+            failed: false
+          apply:
+            changed: false
+            failed: false
+          idempotency:
+            changed: false
+            failed: false
+        check_mode_queries: "{{ nd4x_tor_check_mode_queries }}"
+        nd_queries:
+          - name: Revalidate supplied resource IDs
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: true
+          - name: Revalidate single ToR controller resources
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_leaf_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}' &
+                  @.resources.accessOrTorPortChannelId == 511 &
+                  @.resources.aggregationOrLeafPortChannelId == 512
+                  )]
+                exists: true
+      register: merged_resource_idempotent
+
+    - name: "MERGED IDEMPOTENT: Verify supplied resource IDs remain idempotent"
+      ansible.builtin.assert:
+        that:
+          - not merged_resource_idempotent.check_mode_result.changed | bool
+          - not merged_resource_idempotent.first_run_result.changed | bool
+          - not merged_resource_idempotent.second_run_result.changed | bool
+
+    - name: "MERGED RESOURCE OMIT: Omit allocated resource IDs"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: merged
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_single_association }}"
+        expected:
+          check_mode:
+            changed: false
+            failed: false
+          apply:
+            changed: false
+            failed: false
+          idempotency:
+            changed: false
+            failed: false
+        check_mode_queries: "{{ nd4x_tor_check_mode_queries }}"
+        nd_queries:
+          - name: Validate omitted resource IDs do not drift
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: true
+          - name: Validate omitted single ToR controller resources remain allocated
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_leaf_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}' &
+                  @.resources.accessOrTorPortChannelId == 511 &
+                  @.resources.aggregationOrLeafPortChannelId == 512
+                  )]
+                exists: true
+      register: merged_resource_omitted
+
+    - name: "MERGED RESOURCE OMIT: Verify omitted resource IDs are not drift"
+      ansible.builtin.assert:
+        that:
+          - not merged_resource_omitted.check_mode_result.changed | bool
+          - not merged_resource_omitted.first_run_result.changed | bool
+          - not merged_resource_omitted.second_run_result.changed | bool
+
+    - name: "MERGED RESOURCE DRIFT: Change a port channel"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: merged
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_single_association_changed }}"
+        expected:
+          check_mode:
+            changed: true
+            failed: false
+          apply:
+            changed: true
+            failed: false
+          idempotency:
+            changed: false
+            failed: false
+        check_mode_queries: "{{ nd4x_tor_check_mode_queries }}"
+        nd_queries:
+          - name: Validate changed resource IDs
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: true
+          - name: Validate changed single ToR controller resources
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_leaf_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}' &
+                  @.resources.accessOrTorPortChannelId == 521 &
+                  @.resources.aggregationOrLeafPortChannelId == 522
+                  )]
+                exists: true
+      register: merged_resource_changed
+
+    - name: "MERGED RESOURCE DRIFT: Verify differing resource IDs are enforced"
+      ansible.builtin.assert:
+        that:
+          - merged_resource_changed.check_mode_result.changed | bool
+          - merged_resource_changed.first_run_result.changed | bool
+          - >-
+            (
+              merged_resource_changed.first_run_result.after
+              | selectattr('access_or_tor_switch_id', 'equalto', test_tor_switch_id)
+              | selectattr('aggregation_or_leaf_switch_id', 'equalto', test_leaf_switch_id)
+              | first
+            ).access_or_tor_port_channel_id == 521
+          - >-
+            (
+              merged_resource_changed.first_run_result.after
+              | selectattr('access_or_tor_switch_id', 'equalto', test_tor_switch_id)
+              | selectattr('aggregation_or_leaf_switch_id', 'equalto', test_leaf_switch_id)
+              | first
+            ).aggregation_or_leaf_port_channel_id == 522
+          - not merged_resource_changed.second_run_result.changed | bool
+
+  always:
+    - name: "MERGED CLEANUP: Remove reserved ToR associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_harness_cleanup_associations }}"
+        state: deleted

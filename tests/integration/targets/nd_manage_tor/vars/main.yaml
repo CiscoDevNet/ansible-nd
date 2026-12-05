@@ -1,0 +1,73 @@
+---
+# Variables for the nd_manage_tor ND 4.x harness scenarios.
+#
+# Override these through inventory.networking [nd:vars] or extra-vars:
+#   test_tor_fabric_name
+#   test_tor_switch_serial
+#   test_leaf_switch_serial
+#   test_vpc_tor_switch_serial
+#   test_vpc_tor_peer_serial
+#   test_vpc_leaf_switch_serial
+#   test_vpc_leaf_peer_serial
+#   test_tor2_switch_serial
+#   nd4x_tor_destructive_tests_enabled=true
+
+# Allow controller operations and future config-action coverage enough time to
+# complete under ansible-test network-integration.
+ansible_command_timeout: 300
+
+tor_single_association:
+  - access_or_tor_switch: "{{ test_tor_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+
+tor_single_association_with_resources:
+  - access_or_tor_switch: "{{ test_tor_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+    access_or_tor_port_channel_id: 501
+    aggregation_or_leaf_port_channel_id: 502
+
+tor_single_association_updated:
+  - access_or_tor_switch: "{{ test_tor_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+    access_or_tor_port_channel_id: 511
+    aggregation_or_leaf_port_channel_id: 512
+
+tor_single_association_changed:
+  - access_or_tor_switch: "{{ test_tor_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+    access_or_tor_port_channel_id: 521
+    aggregation_or_leaf_port_channel_id: 522
+
+tor_vpc_association:
+  - access_or_tor_switch: "{{ test_vpc_tor_switch_id }}"
+    access_or_tor_peer_switch: "{{ test_vpc_tor_peer_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_vpc_leaf_switch_id }}"
+    aggregation_or_leaf_peer_switch: "{{ test_vpc_leaf_peer_switch_id }}"
+
+tor_vpc_association_with_resources:
+  - access_or_tor_switch: "{{ test_vpc_tor_switch_id }}"
+    access_or_tor_peer_switch: "{{ test_vpc_tor_peer_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_vpc_leaf_switch_id }}"
+    aggregation_or_leaf_peer_switch: "{{ test_vpc_leaf_peer_switch_id }}"
+    access_or_tor_port_channel_id: 601
+    aggregation_or_leaf_port_channel_id: 602
+    access_or_tor_peer_port_channel_id: 603
+    aggregation_or_leaf_peer_port_channel_id: 604
+    access_or_tor_vpc_id: 10
+    aggregation_or_leaf_vpc_id: 20
+
+tor_vpc_association_without_resources:
+  - access_or_tor_switch: "{{ test_tor2_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_vpc_leaf_switch_id }}"
+    aggregation_or_leaf_peer_switch: "{{ test_vpc_leaf_peer_switch_id }}"
+
+tor_harness_cleanup_associations:
+  - access_or_tor_switch: "{{ test_tor_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+  - access_or_tor_switch: "{{ test_vpc_tor_switch_id }}"
+    access_or_tor_peer_switch: "{{ test_vpc_tor_peer_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_vpc_leaf_switch_id }}"
+    aggregation_or_leaf_peer_switch: "{{ test_vpc_leaf_peer_switch_id }}"
+  - access_or_tor_switch: "{{ test_tor2_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_vpc_leaf_switch_id }}"
+    aggregation_or_leaf_peer_switch: "{{ test_vpc_leaf_peer_switch_id }}"

@@ -1,0 +1,154 @@
+---
+- name: Run nd_manage_tor overridden harness scenario
+  block:
+    - name: "OVERRIDDEN PREFLIGHT: Define the reserved association scope"
+      ansible.builtin.set_fact:
+        nd4x_tor_overridden_reserved_keys:
+          - "{{ [test_tor_switch_id] | sort | join('|') }}::{{ [test_leaf_switch_id] | sort | join('|') }}"
+          - "{{ [test_vpc_tor_switch_id, test_vpc_tor_peer_switch_id] | sort | join('|') }}::{{ [test_vpc_leaf_switch_id, test_vpc_leaf_peer_switch_id] | sort | join('|') }}"
+        nd4x_tor_overridden_unsafe_associations: []
+
+    - name: "OVERRIDDEN PREFLIGHT: Inspect the fabric without applying override"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config:
+          - "{{ tor_single_association[0] }}"
+          - "{{ tor_vpc_association[0] }}"
+        state: overridden
+      check_mode: true
+      changed_when: false
+      register: overridden_scope_probe
+
+    - name: "OVERRIDDEN PREFLIGHT: Collect associations outside reserved scope"
+      ansible.builtin.set_fact:
+        nd4x_tor_overridden_unsafe_associations: >-
+          {{ (nd4x_tor_overridden_unsafe_associations | default([])) + [item] }}
+      vars:
+        association_scope_key: >-
+          {{
+            [
+              item.access_or_tor_switch_id | default(''),
+              item.access_or_tor_peer_switch_id | default('')
+            ]
+            | reject('equalto', '')
+            | list
+            | sort
+            | join('|')
+          }}::{{
+            [
+              item.aggregation_or_leaf_switch_id | default(''),
+              item.aggregation_or_leaf_peer_switch_id | default('')
+            ]
+            | reject('equalto', '')
+            | list
+            | sort
+            | join('|')
+          }}
+      loop: "{{ overridden_scope_probe.before | default([]) }}"
+      when:
+        - not overridden_scope_probe.failed | default(false) | bool
+        - association_scope_key not in nd4x_tor_overridden_reserved_keys
+
+    - name: "OVERRIDDEN PREFLIGHT: Reject an unsafe destructive testbed"
+      ansible.builtin.assert:
+        that:
+          - not overridden_scope_probe.failed | default(false) | bool
+          - nd4x_tor_overridden_unsafe_associations | default([]) | length == 0
+        fail_msg: >-
+          Unsafe destructive testbed for nd_manage_tor overridden: existing
+          ToR associations were found outside the reserved integration-test
+          scope. No overridden operation was applied. Unexpected associations:
+          {{ nd4x_tor_overridden_unsafe_associations | default([]) }}
+
+    - name: "OVERRIDDEN SETUP: Create single and VPC associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config:
+          - "{{ tor_single_association_with_resources[0] }}"
+          - "{{ tor_vpc_association_with_resources[0] }}"
+        state: merged
+
+    - name: "OVERRIDDEN: Omit resources without treating ND allocations as removals"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: overridden
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config:
+          - "{{ tor_single_association[0] }}"
+          - "{{ tor_vpc_association[0] }}"
+        expected:
+          check_mode:
+            changed: false
+            failed: false
+          apply:
+            changed: false
+            failed: false
+          idempotency:
+            changed: false
+            failed: false
+        check_mode_queries: "{{ nd4x_tor_check_mode_queries }}"
+        nd_queries:
+          - name: Validate retained single ToR association
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: true
+          - name: Validate retained single ToR controller resources
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_leaf_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}' &
+                  @.resources.accessOrTorPortChannelId == 501 &
+                  @.resources.aggregationOrLeafPortChannelId == 502
+                  )]
+                exists: true
+          - name: Validate retained ToR VPC controller resources
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_vpc_leaf_switch_id
+              }}&aggregationOrLeafPeerSwitchId={{ test_vpc_leaf_peer_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+      register: overridden_resource_omitted
+
+    - name: "OVERRIDDEN: Verify exact VPC controller identity and resources"
+      ansible.builtin.include_tasks:
+        file: nd4x_assert_vpc_controller.yaml
+      vars:
+        nd4x_vpc_query_result: "{{ overridden_resource_omitted.nd_query_results[2] }}"
+        nd4x_vpc_expected_present: true
+
+    - name: "OVERRIDDEN: Verify ND-allocated resources do not create reverse diff"
+      ansible.builtin.assert:
+        that:
+          - not overridden_resource_omitted.check_mode_result.changed | bool
+          - not overridden_resource_omitted.first_run_result.changed | bool
+          - not overridden_resource_omitted.second_run_result.changed | bool
+
+  always:
+    - name: "OVERRIDDEN CLEANUP: Remove reserved ToR associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_harness_cleanup_associations }}"
+        state: deleted
