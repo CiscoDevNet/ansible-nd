@@ -7,6 +7,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+from ansible.module_utils.connection import ConnectionError
 
 from ansible_collections.cisco.nd.plugins.httpapi.nd import HttpApi
 
@@ -35,9 +36,16 @@ def test_send_request_preserves_persistent_command_timeout(connected):
     assert not any(call.args and call.args[0] == "persistent_command_timeout" for call in connection.set_option.call_args_list)
 
 
-@pytest.mark.parametrize("response,expected", (({"body": {"buildVersion": "4.3.1.175"}}, "4.3.1.175"), ({"body": {}}, None)))
+@pytest.mark.parametrize(
+    ("response", "build_version", "product_version"),
+    (
+        ({"body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}}, "4.3.1.175", "4.3.1a"),
+        ({"body": {"buildVersion": "4.3.1.175"}}, "4.3.1.175", None),
+        ({"body": {}}, None, None),
+    ),
+)
 @pytest.mark.parametrize("legacy_first", [False, True])
-def test_nd_version_lookup_is_cached_independently_of_legacy_version(response, expected, legacy_first):
+def test_nd_versions_are_cached_independently_of_legacy_version(response, build_version, product_version, legacy_first):
     httpapi = HttpApi(MagicMock())
     httpapi._send_nd_request = MagicMock(return_value=response)
 
@@ -45,8 +53,84 @@ def test_nd_version_lookup_is_cached_independently_of_legacy_version(response, e
         assert httpapi.get_version() == 12
         httpapi._send_nd_request.assert_not_called()
 
-    assert httpapi.get_version("nd") == expected
+    assert httpapi.get_version("nd") == build_version
+    assert httpapi.get_build_version("nd") == build_version
+    assert httpapi.get_product_version("nd") == product_version
     assert httpapi.get_version("ndfc") == 12
-    assert httpapi.get_version("nd") == expected
+    assert httpapi.get_version("nd") == build_version
+    assert httpapi.get_product_version("nd") == product_version
     assert httpapi.get_version() == 12
     httpapi._send_nd_request.assert_called_once_with("GET", "/api/v1/infra/about", httpapi.headers)
+
+
+def test_nd_version_lookup_retries_after_connection_error():
+    httpapi = HttpApi(MagicMock())
+    httpapi._send_nd_request = MagicMock(
+        side_effect=[ConnectionError("about request failed"), {"body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}}],
+    )
+
+    with pytest.raises(ConnectionError, match="about request failed"):
+        httpapi.get_product_version("nd")
+
+    assert httpapi.get_version("nd") == "4.3.1.175"
+    assert httpapi.get_product_version("nd") == "4.3.1a"
+    assert httpapi._send_nd_request.call_count == 2
+
+
+def test_sensitive_request_hides_body_and_headers_from_messages():
+    """Successful GET data reaches the module only, with no raw body or headers in queued messages."""
+    connection = MagicMock()
+    connection._connected = True
+    connection.get_option.side_effect = {"host": "https://nd.example", "session_key": None}.get
+    response = MagicMock()
+    response.getcode.return_value = 200
+    response.headers = {"set-cookie": "example-sensitive-cookie"}
+    connection.send.return_value = (response, '{"key":"example-sensitive-value"}')
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+
+    result = httpapi.send_request("GET", "/api/v1/test", sensitive_payload=True)
+
+    assert result["DATA"] == {"key": "example-sensitive-value"}
+    assert "set-cookie" not in result
+    messages = str(connection.queue_message.call_args_list)
+    assert "GET /api/v1/test" in messages
+    assert "HTTP 200" in messages
+    assert "example-sensitive-" not in messages
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_sensitive_request_hides_malformed_or_failed_responses(status):
+    """Raw response content is suppressed for HTTP errors and malformed success responses."""
+    connection = MagicMock()
+    connection._connected = True
+    connection.get_option.side_effect = {"host": "https://nd.example", "session_key": None}.get
+    response = MagicMock()
+    response.getcode.return_value = status
+    connection.send.return_value = (response, "response echoed example-sensitive-value")
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+
+    result = httpapi.send_request("PUT", "/api/v1/test", "example-sensitive-value", sensitive_payload=True)
+
+    assert result["RETURN_CODE"] == status
+    assert result["DATA"] is None
+    assert "example-sensitive-value" not in str(result)
+    assert "example-sensitive-value" not in str(connection.queue_message.call_args_list)
+
+
+def test_sensitive_httpapi_exception_hides_transport_detail():
+    """Transport errors avoid echoing their message or attaching a traceback that could contain request data."""
+    connection = MagicMock()
+    connection._connected = True
+    connection.get_option.side_effect = {"host": "https://nd.example", "session_key": None}.get
+    connection.send.side_effect = ConnectionError("request echoed example-sensitive-value")
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+
+    with pytest.raises(ConnectionError, match="PUT /api/v1/test") as caught:
+        httpapi.send_request("PUT", "/api/v1/test", "example-sensitive-value", sensitive_payload=True)
+
+    assert "example-sensitive-value" not in str(caught.value)
+    assert "example-sensitive-value" not in str(connection.queue_message.call_args_list)
+    assert caught.value.__suppress_context__

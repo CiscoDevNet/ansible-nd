@@ -314,7 +314,10 @@ class ResponseHandler:
         """
         method_name = "commit"
         msg = f"{self.class_name}.{method_name}: "
-        msg += f"response {self.response}, verb {self.verb}"
+        if getattr(self, "sensitive_response", False):
+            msg += f"verb {self.verb}"
+        else:
+            msg += f"response {self.response}, verb {self.verb}"
         self.log.debug(msg)
         self._handle_response()
 

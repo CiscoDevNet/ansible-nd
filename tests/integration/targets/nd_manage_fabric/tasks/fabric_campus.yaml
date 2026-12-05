@@ -21,20 +21,6 @@
   tags: always
 
 #############################################################################
-# CLEANUP - Ensure clean state before tests
-#############################################################################
-- name: Clean up any existing test fabrics before starting tests
-  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ campus_test_fabric_merged }}"
-      - fabric_name: "{{ campus_test_fabric_replaced }}"
-      - fabric_name: "{{ campus_test_fabric_deleted }}"
-      - fabric_name: "{{ campus_test_fabric_config_actions }}"
-  tags: always
-
-#############################################################################
 # TEST 1: STATE MERGED - Create fabric using merged state
 #############################################################################
 - name: "TEST 1a: Create fabric using state merged (first run)"
@@ -83,7 +69,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -310,7 +295,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -359,7 +343,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -578,26 +561,3 @@
     fail_msg: "system_mtu was mutated by an invalid config_actions run"
     success_msg: "system_mtu remained 1500 - invalid config_actions never mutated ND"
   tags: [test_config_actions]
-
-- name: "TEST 4 CLEANUP: Delete config_actions test fabric"
-  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ campus_test_fabric_config_actions }}"
-  ignore_errors: true
-  tags: [test_config_actions, cleanup, always]
-
-#############################################################################
-# CLEANUP - Ensure clean state after tests
-#############################################################################
-- name: Clean up all test fabrics after tests
-  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ campus_test_fabric_merged }}"
-      - fabric_name: "{{ campus_test_fabric_replaced }}"
-      - fabric_name: "{{ campus_test_fabric_deleted }}"
-      - fabric_name: "{{ campus_test_fabric_config_actions }}"
-  tags: always

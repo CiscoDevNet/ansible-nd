@@ -2,7 +2,6 @@
 
 fg_vxlan_test_merged: "ndit_{{ nd_fabric_test_run_id }}_fg_merged"
 fg_vxlan_test_replaced: "ndit_{{ nd_fabric_test_run_id }}_fg_replaced"
-fg_vxlan_test_deleted: "ndit_{{ nd_fabric_test_run_id }}_fg_deleted"
 fg_vxlan_secret_check: "ndit_{{ nd_fabric_test_run_id }}_fg_secret"
 fg_vxlan_downstream_check: "ndit_{{ nd_fabric_test_run_id }}_fg_downstream"
 fg_vxlan_invalid: "ndit_{{ nd_fabric_test_run_id }}_fg_invalid"
