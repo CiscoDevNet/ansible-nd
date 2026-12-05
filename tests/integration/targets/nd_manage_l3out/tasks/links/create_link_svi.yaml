@@ -1,0 +1,79 @@
+---
+# ND cannot change policy_type on an existing link, so remove any link left on
+# this interface pair (e.g. by a previous test of another type) before creating.
+- name: "CREATE: Delete any existing link on the interface pair"
+  cisco.nd.nd_manage_links:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric1_name }}"
+    link_scope: manage
+    config:
+      - src_fabric_name: "{{ test_fabric1_name }}"
+        dst_fabric_name: "{{ test_fabric2_name }}"
+        src_switch_id: "{{ test_switch1_id }}"
+        dst_switch_id: "{{ test_switch2_id }}"
+        src_interface_name: "{{ test_switch1_interface }}"
+        dst_interface_name: "{{ test_switch2_interface }}"
+    state: deleted
+  register: link_delete_result
+  ignore_errors: true
+
+- name: "CREATE: Handle link in use by L3Out"
+  block:
+    - name: "CREATE: Get L3Out name from error message"
+      ansible.builtin.set_fact:
+        l3out_in_use: "{{ link_delete_result.msg | regex_search('L3Out\\(s\\): \\[([^\\]]+)\\]', '\\1') | first | default('') }}"
+      when: link_delete_result.failed | default(false) and 'currently being used' in link_delete_result.msg | default('')
+
+    - name: "CREATE: Delete L3Out using the link (if in use)"
+      cisco.nd.nd_manage_l3out:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config:
+          - name: "{{ l3out_in_use }}"
+        state: deleted
+      when: l3out_in_use | default('')
+      ignore_errors: true
+
+    - name: "CREATE: Retry link deletion after L3Out cleanup"
+      cisco.nd.nd_manage_links:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric1_name }}"
+        link_scope: manage
+        config:
+          - src_fabric_name: "{{ test_fabric1_name }}"
+            dst_fabric_name: "{{ test_fabric2_name }}"
+            src_switch_id: "{{ test_switch1_id }}"
+            dst_switch_id: "{{ test_switch2_id }}"
+            src_interface_name: "{{ test_switch1_interface }}"
+            dst_interface_name: "{{ test_switch2_interface }}"
+        state: deleted
+      when: l3out_in_use | default('')
+      ignore_errors: true
+  when: link_delete_result.failed | default(false)
+
+- name: "CREATE: Create layer2Dci SVI link"
+  cisco.nd.nd_manage_links:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric1_name }}"
+    link_scope: manage
+    config:
+      - src_fabric_name: "{{ test_fabric1_name }}"
+        dst_fabric_name: "{{ test_fabric2_name }}"
+        src_switch_id: "{{ test_switch1_id }}"
+        dst_switch_id: "{{ test_switch2_id }}"
+        src_interface_name: "{{ test_switch1_interface }}"
+        dst_interface_name: "{{ test_switch2_interface }}"
+        config_data:
+          policy_type: layer2Dci
+    state: merged
+  register: nm_create_svi_link
+  vars:
+    link_vlan_id: "{{ link_vlan_id | default(test_vlan_id_svi) }}"
+
+- name: "ASSERT: Verify SVI link creation"
+  ansible.builtin.assert:
+    that:
+      - nm_create_svi_link is defined
+      - nm_create_svi_link.after is defined
+    fail_msg: "FAILED: SVI link creation task failed"
+    success_msg: "PASSED: SVI link creation task passed"

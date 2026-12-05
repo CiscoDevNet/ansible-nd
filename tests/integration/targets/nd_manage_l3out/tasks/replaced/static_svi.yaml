@@ -1,0 +1,243 @@
+---
+# Static SVI L3Out - Replacement Tests (BGP -> Static)
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+#
+# This file handles replacement scenarios for Static SVI L3Out:
+# - Link creation (SVI type)
+# - Create source configuration (BGP L3Out)
+# - Replace to Static SVI L3Out
+# - Idempotency verification
+# - Cleanup (detach and delete L3Out, delete links)
+
+# --- PHASE 1: PRE-CLEANUP - Ensure clean state ---
+- name: "PRE-CLEANUP: Delete static SVI L3Out (if it exists - as target)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi_replaced.name }}"
+    state: deleted
+  register: pre_cleanup_delete_target_result
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Detach BGP SVI L3Out (if it exists - as source)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ test_l3out_bgp_svi_name }}"
+        attach: false
+        fabric1_name: "{{ test_fabric1_name }}"
+        fabric2_name: "{{ test_fabric2_name }}"
+        vrf1_name: "{{ test_vrf1_name }}"
+        vrf2_name: "{{ test_vrf2_name }}"
+        tenant1_name: "{{ test_tenant1_name }}"
+        tenant2_name: "{{ test_tenant2_name }}"
+        configured_fabrics: both
+        ip_version: both
+        connectivity_details:
+          routing_interface_type: svi
+        routing_details:
+          routing_protocol: bgp
+    state: merged
+  register: pre_cleanup_detach_source_result
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Delete BGP SVI L3Out (if it exists - as source)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ test_l3out_bgp_svi_name }}"
+    state: deleted
+  register: pre_cleanup_delete_source_result
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Delete SVI links for source (BGP L3Out)"
+  ansible.builtin.include_tasks: ../links/delete_links_svi.yaml
+  vars:
+    link_vlan_id: "{{ test_vlan_id_svi }}"
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Delete SVI links for target (Static L3Out)"
+  ansible.builtin.include_tasks: ../links/delete_links_svi.yaml
+  vars:
+    link_vlan_id: "{{ test_vlan_id_svi_alt }}"
+  ignore_errors: true
+
+# --- PHASE 2: CREATE - Setup resources for testing ---
+- name: "SETUP: Create SVI links for source (BGP L3Out)"
+  ansible.builtin.include_tasks: ../links/create_link_svi.yaml
+  vars:
+    link_vlan_id: "{{ test_vlan_id_svi }}"
+
+- name: "SETUP: Create SVI links for target (Static L3Out)"
+  ansible.builtin.include_tasks: ../links/create_link_svi.yaml
+  vars:
+    link_vlan_id: "{{ test_vlan_id_svi_alt }}"
+
+- name: "REPLACED BGP to Static SVI: create source configuration"
+  cisco.nd.nd_manage_l3out: &replace_bgp_svi_to_static_svi
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ test_l3out_bgp_svi_name }}"
+        fabric1_name: "{{ test_fabric1_name }}"
+        fabric2_name: "{{ test_fabric2_name }}"
+        vrf1_name: "{{ test_vrf1_name }}"
+        vrf2_name: "{{ test_vrf2_name }}"
+        tenant1_name: "{{ test_tenant1_name }}"
+        tenant2_name: "{{ test_tenant2_name }}"
+        configured_fabrics: both
+        ip_version: both
+        connectivity_details:
+          routing_interface_type: svi
+          links:
+            - vlan_id: "{{ test_vlan_id_svi }}"
+              mtu: 9216
+              ipv4_mask_length: 24
+              ipv6_prefix_length: 64
+              ipv4_pim: true
+              switch1_details:
+                switch_id: "{{ test_switch1_id }}"
+                interface_name: "{{ test_switch1_interface }}"
+                interface_ipv4_address: 10.200.0.1
+                interface_ipv6_address: "2001:db8:200::1"
+              switch2_details:
+                switch_id: "{{ test_switch2_id }}"
+                interface_name: "{{ test_switch2_interface }}"
+                interface_ipv4_address: 10.200.0.2
+                interface_ipv6_address: "2001:db8:200::2"
+        routing_details:
+          routing_protocol: bgp
+          bgp:
+            bfd: false
+            hold_interval: 180
+            keep_alive_interval: 60
+            fabric1_details:
+              advertise_default_route: true
+            fabric2_details:
+              advertise_default_route: false
+    state: merged
+  register: nm_replaced_bgp_svi_create
+
+- name: "REPLACED BGP to Static SVI: replace with target configuration"
+  cisco.nd.nd_manage_l3out: &replace_static_svi_from_bgp_svi
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi_replaced.name }}"
+        fabric1_name: "{{ l3out_static_svi_replaced.fabric1_name }}"
+        fabric2_name: "{{ l3out_static_svi_replaced.fabric2_name }}"
+        vrf1_name: "{{ l3out_static_svi_replaced.vrf1_name }}"
+        vrf2_name: "{{ l3out_static_svi_replaced.vrf2_name }}"
+        tenant1_name: "{{ l3out_static_svi_replaced.tenant1_name }}"
+        tenant2_name: "{{ l3out_static_svi_replaced.tenant2_name }}"
+        configured_fabrics: "{{ l3out_static_svi_replaced.configured_fabrics }}"
+        ip_version: "{{ l3out_static_svi_replaced.ip_version }}"
+        connectivity_details:
+          routing_interface_type: svi
+          links:
+            - vlan_id: "{{ test_vlan_id_svi_alt }}"
+              mtu: 9216
+              ipv4_mask_length: 24
+              ipv6_prefix_length: 64
+              ipv4_pim: true
+              switch1_details:
+                switch_id: "{{ test_switch1_id }}"
+                interface_name: "{{ test_switch1_interface }}"
+                interface_ipv4_address: 10.201.0.1
+                interface_ipv6_address: "2001:db8:201::1"
+              switch2_details:
+                switch_id: "{{ test_switch2_id }}"
+                interface_name: "{{ test_switch2_interface }}"
+                interface_ipv4_address: 10.201.0.2
+                interface_ipv6_address: "2001:db8:201::2"
+        routing_details: "{{ l3out_static_svi_replaced.routing_details }}"
+    state: replaced
+  register: nm_replaced_bgp_svi_replace
+
+- name: "REPLACED BGP to Static SVI: verify replacement changed"
+  ansible.builtin.assert:
+    that:
+      - nm_replaced_bgp_svi_create is changed
+      - nm_replaced_bgp_svi_replace is changed
+
+- name: "REPLACED BGP to Static SVI: re-apply replacement"
+  cisco.nd.nd_manage_l3out: *replace_static_svi_from_bgp_svi
+  register: nm_replaced_bgp_svi_idem
+
+- name: "REPLACED BGP to Static SVI: verify idempotent replacement"
+  ansible.builtin.assert:
+    that:
+      - nm_replaced_bgp_svi_idem is not changed
+
+# --- PHASE 3: POST-CLEANUP - Teardown resources ---
+- name: "POST-CLEANUP: Delete BGP SVI L3Out (source)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ test_l3out_bgp_svi_name }}"
+    state: deleted
+  register: post_cleanup_delete_source_result
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Verify BGP SVI L3Out delete"
+  ansible.builtin.debug:
+    msg: "BGP L3Out delete result: {{ post_cleanup_delete_source_result }}"
+  when: post_cleanup_delete_source_result.failed | default(false)
+
+- name: "POST-CLEANUP: Detach Static SVI L3Out (prerequisite for deletion)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi_replaced.name }}"
+        attach: false
+        fabric1_name: "{{ l3out_static_svi_replaced.fabric1_name }}"
+        fabric2_name: "{{ l3out_static_svi_replaced.fabric2_name }}"
+        vrf1_name: "{{ l3out_static_svi_replaced.vrf1_name }}"
+        vrf2_name: "{{ l3out_static_svi_replaced.vrf2_name }}"
+        tenant1_name: "{{ l3out_static_svi_replaced.tenant1_name }}"
+        tenant2_name: "{{ l3out_static_svi_replaced.tenant2_name }}"
+        configured_fabrics: "{{ l3out_static_svi_replaced.configured_fabrics }}"
+        ip_version: "{{ l3out_static_svi_replaced.ip_version }}"
+        connectivity_details: "{{ l3out_static_svi_replaced.connectivity_details }}"
+        routing_details: "{{ l3out_static_svi_replaced.routing_details }}"
+    state: merged
+  register: post_cleanup_detach_result
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Verify Static SVI L3Out detach"
+  ansible.builtin.debug:
+    msg: "L3Out detach result: {{ post_cleanup_detach_result }}"
+  when: post_cleanup_detach_result.failed | default(false)
+
+- name: "POST-CLEANUP: Delete Static SVI L3Out"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi_replaced.name }}"
+    state: deleted
+  register: post_cleanup_delete_result
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Verify Static SVI L3Out delete"
+  ansible.builtin.debug:
+    msg: "L3Out delete result: {{ post_cleanup_delete_result }}"
+  when: post_cleanup_delete_result.failed | default(false)
+
+- name: "POST-CLEANUP: Delete SVI links for source (BGP L3Out)"
+  ansible.builtin.include_tasks: ../links/delete_links_svi.yaml
+  vars:
+    link_vlan_id: "{{ test_vlan_id_svi }}"
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Delete SVI links for target (Static L3Out)"
+  ansible.builtin.include_tasks: ../links/delete_links_svi.yaml
+  vars:
+    link_vlan_id: "{{ test_vlan_id_svi_alt }}"
+  ignore_errors: true

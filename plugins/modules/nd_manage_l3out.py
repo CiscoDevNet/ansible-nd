@@ -65,6 +65,7 @@ options:
         - Whether to attach or detach the L3Out after create/update.
         - When C(true), the L3Out will be attached (deployed) to the fabrics.
         - When C(false), the L3Out will be detached from the fabrics.
+        - An updated L3Out is reattached when C(true), even if it was attached before the update.
         - When not specified, no attachment action is performed.
         - Only applicable when O(state) is C(merged) or C(replaced).
         type: bool
@@ -909,6 +910,9 @@ def _handle_attachments(nd_state_machine: NDStateMachine, check_mode: bool) -> d
     Attach/detach is a separate API action endpoint and is excluded from the
     model diff, so this function explicitly tracks and reports changes.
 
+    Updates can reset attachment state, so an updated L3Out requested as
+    attached must be attached again even when it was previously attached.
+
     Returns:
         A dict with 'attachment_changed' (bool) and 'attachment_failures' (list).
     """
@@ -917,7 +921,11 @@ def _handle_attachments(nd_state_machine: NDStateMachine, check_mode: bool) -> d
     attachments = []
     for item in nd_state_machine.proposed:
         if item.attach is not None:
-            attachments.append({"name": item.name, "attach": item.attach})
+            identifier = item.get_identifier_value()
+            before_item = nd_state_machine.before.get(identifier)
+            was_written = nd_state_machine.sent.get(identifier) is not None
+            if before_item is None or before_item.attach != item.attach or (item.attach and was_written):
+                attachments.append({"name": item.name, "attach": item.attach})
 
     if not attachments:
         return result
