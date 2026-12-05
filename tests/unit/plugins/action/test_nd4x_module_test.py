@@ -2,15 +2,23 @@
 
 from __future__ import absolute_import, division, print_function
 
+import importlib.util
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import pytest
 from ansible.errors import AnsibleActionFail
 from ansible.plugins.action import ActionBase
-from ansible_collections.cisco.nd.plugins.action.nd4x_module_test import (
-    ActionModule,
-)
+
+PLUGIN_PATH = Path(__file__).resolve().parents[4] / "tests" / "integration" / "targets" / "nd4x_test_helpers" / "action_plugins" / "nd4x_module_test.py"
+SPEC = importlib.util.spec_from_file_location("nd4x_module_test_role", PLUGIN_PATH)
+nd4x_module_test = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+sys.modules[SPEC.name] = nd4x_module_test
+SPEC.loader.exec_module(nd4x_module_test)
+ActionModule = nd4x_module_test.ActionModule
 
 
 def base_args():
@@ -784,7 +792,7 @@ def test_idempotency_retries_until_expected_result(action_plugin):
         {"changed": False, "failed": False},
     ]
 
-    with patch("ansible_collections.cisco.nd.plugins.action.nd4x_module_test.time.sleep") as sleep:
+    with patch.object(nd4x_module_test.time, "sleep") as sleep:
         result = run_plugin(action_plugin)
 
     assert action_plugin._execute_module.call_count == 5
@@ -803,7 +811,7 @@ def test_idempotency_stops_after_first_success(action_plugin):
         {"changed": False, "failed": False},
     ]
 
-    with patch("ansible_collections.cisco.nd.plugins.action.nd4x_module_test.time.sleep") as sleep:
+    with patch.object(nd4x_module_test.time, "sleep") as sleep:
         result = run_plugin(action_plugin)
 
     assert result["idempotency_attempts"] == 1
@@ -821,7 +829,7 @@ def test_idempotency_failure_after_retries_is_reported(action_plugin):
         {"changed": True, "failed": True, "msg": "still failing"},
     ]
 
-    with patch("ansible_collections.cisco.nd.plugins.action.nd4x_module_test.time.sleep") as sleep:
+    with patch.object(nd4x_module_test.time, "sleep") as sleep:
         with pytest.raises(
             AnsibleActionFail,
             match=r"Expected idempotency failed=False but got failed=True",
@@ -1497,3 +1505,82 @@ def test_config_diff_paths_reports_nested_changes_without_values(action_plugin):
     ]
 
     assert action_plugin._config_diff_paths(before, proposed) == ["/0/l2_data/rt_auto"]
+
+
+@pytest.mark.parametrize("phase_name", ["check_mode", "apply"])
+def test_phase_changed_infers_change_from_before_after(
+    action_plugin,
+    phase_name,
+):
+    action_plugin._harness_state = "merged"
+    module_result = {
+        "changed": False,
+        "failed": False,
+        "before": [{"interface_name": "loopback207"}],
+        "after": [],
+    }
+
+    assert action_plugin._phase_changed(phase_name, module_result) is True
+
+
+def test_inferred_apply_change_is_reported_by_harness(action_plugin):
+    action_plugin._task.args["idempotency"] = False
+    action_plugin._task.args["expected"] = {
+        "check_mode": {"changed": True, "failed": False},
+        "apply": {"changed": True, "failed": False},
+    }
+    predicted_change = {
+        "changed": False,
+        "failed": False,
+        "before": [{"interface_name": "loopback207"}],
+        "after": [],
+    }
+    action_plugin._execute_module.side_effect = [predicted_change, predicted_change]
+
+    result = run_plugin(action_plugin)
+
+    assert result["changed"] is True
+    assert result["check_mode_result"]["changed"] is False
+    assert result["first_run_result"]["changed"] is True
+
+
+def test_proposed_item_counts_only_for_merged_check_mode(action_plugin):
+    action_plugin._harness_state = "merged"
+    module_result = {
+        "changed": False,
+        "failed": False,
+        "before": [],
+        "after": [],
+        "proposed": [{"interface_name": "loopback207"}],
+    }
+
+    assert action_plugin._phase_changed("check_mode", module_result) is True
+    assert action_plugin._phase_changed("apply", module_result) is False
+
+    action_plugin._harness_state = "deleted"
+    assert action_plugin._phase_changed("check_mode", module_result) is False
+
+
+def test_phase_changed_leaves_identical_before_after_unchanged(action_plugin):
+    action_plugin._harness_state = "merged"
+    module_result = {
+        "changed": False,
+        "failed": False,
+        "before": [{"interface_name": "loopback207"}],
+        "after": [{"interface_name": "loopback207"}],
+    }
+
+    assert action_plugin._phase_changed("apply", module_result) is False
+
+
+def test_phase_changed_does_not_reclassify_failed_result(action_plugin):
+    action_plugin._harness_state = "merged"
+    module_result = {
+        "changed": False,
+        "failed": True,
+        "before": [{"interface_name": "loopback207"}],
+        "after": [],
+        "proposed": [{"interface_name": "loopback207"}],
+    }
+
+    assert action_plugin._phase_changed("check_mode", module_result) is False
