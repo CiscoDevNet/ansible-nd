@@ -60,6 +60,7 @@ extends_documentation_fragment:
 - cisco.nd.check_mode
 notes:
 - All payloads to the REST interface must be in YAML (if PyYAML package is installed) or JSON format using this module.
+- Successful non-JSON responses, such as exported HTML reports, are returned as text in RV(current) and RV(jsondata).
 - HTTP 207 Multi-Status responses are accepted and their complete parsed body is returned in RV(jsondata).
 - A successful task with HTTP 207 does not guarantee that every item succeeded or that asynchronous operations have completed.
 - The module does not interpret individual results in HTTP 207 responses. Use endpoint-specific parsing of RV(jsondata) with C(failed_when)
@@ -68,6 +69,19 @@ notes:
 """
 
 EXAMPLES = r"""
+- name: Download an ISSU report as HTML
+  cisco.nd.nd_rest:
+    method: get
+    path: "/api/v1/analyze/programmableReports/reports/{{ report_name }}/export"
+  register: report_html
+
+- name: Save the exported report
+  ansible.builtin.copy:
+    content: "{{ report_html.current }}"
+    dest: "./issu_report.html"
+    mode: '0644'
+  delegate_to: localhost
+
 - name: Create Security Domain using POST method by providing a JSON payload
   cisco.nd.nd_rest:
     host: nd
@@ -192,9 +206,15 @@ EXAMPLES = r"""
 """
 
 RETURN = r"""
+current:
+  description:
+  - The parsed response with metadata removed, or unchanged text for successful non-JSON responses.
+  returned: success
+  type: raw
 jsondata:
   description:
-  - The complete parsed JSON response body, including individual results from HTTP 207 responses.
+  - The complete response body, parsed as JSON when possible or returned as unchanged text otherwise.
+  - Includes individual results from HTTP 207 responses.
   - In check mode, this contains the supplied request content.
   returned: success
   type: raw
@@ -226,6 +246,12 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.nd import NDModule, nd_argument_spec, sanitize
 from ansible_collections.cisco.nd.plugins.module_utils.constants import ND_REST_KEYS_TO_SANITIZE
 from ansible.module_utils._text import to_text
+
+
+def _sanitize_response(response):
+    if isinstance(response, str):
+        return response
+    return sanitize(response, ND_REST_KEYS_TO_SANITIZE)
 
 
 def main():
@@ -285,23 +311,23 @@ def main():
     # To avoid the /api/config/routes GET call suppress_previous was introduced.
     # Additionally, POST and DELETE methods return None for the /api/config/routes.
     if method in ("PUT", "DELETE", "PATCH") and not suppress_previous:
-        nd.existing = nd.previous = sanitize(nd.query_obj(path, ignore_not_found_error=True), ND_REST_KEYS_TO_SANITIZE)
+        nd.existing = nd.previous = _sanitize_response(nd.request(path, method="GET", ignore_not_found_error=True, output_format="auto"))
     nd.result["previous"] = nd.previous
 
     # Perform request
     if module.check_mode:
         nd.result["jsondata"] = content
     else:
-        nd.result["jsondata"] = nd.request(path, method=method, data=content, file=file_path)
+        nd.result["jsondata"] = nd.request(path, method=method, data=content, file=file_path, output_format="auto")
         # Empty response bodies are valid for successful REST operations. Keep
         # current aligned with the response instead of returning the pre-write
         # object fetched above.
-        nd.existing = sanitize(nd.result["jsondata"], ND_REST_KEYS_TO_SANITIZE)
+        nd.existing = _sanitize_response(nd.result["jsondata"])
 
     # Report changes for idempotency depending on methods
     nd.result["status"] = nd.status
     if method != "GET":
-        response_body = sanitize(nd.result["jsondata"], ND_REST_KEYS_TO_SANITIZE)
+        response_body = _sanitize_response(nd.result["jsondata"])
         if response_body is None and not module.check_mode and 200 <= nd.status < 300:
             # A successful write can mutate ND without returning an object.
             nd.result["changed"] = True
