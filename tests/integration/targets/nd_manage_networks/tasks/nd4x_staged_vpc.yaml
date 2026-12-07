@@ -1,0 +1,158 @@
+---
+# Run with --tags nd4x_staged_vpc, a reserved pending Network, and two bound trunk ports on a standalone vPC pair.
+# The explicitly targeted port may already be empty from a previous run. No fixture is deleted or deployed.
+- name: Require an explicit standalone vPC fixture
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - nd4x_network_topology == 'standalone'
+      - nd4x_network_fabric | length > 0
+      - nd_network_harness_vpc_network | default('') | length > 0
+      - nd_network_standalone_switch | length > 0
+      - nd_network_standalone_switch2 | length > 0
+      - nd_network_standalone_switch != nd_network_standalone_switch2
+      - nd_network_standalone_interface | length > 0
+      - nd_network_standalone_interface2 | length > 0
+      - >-
+        (nd_network_standalone_interface | cisco.nd.tests.integration.nd_network_interface_name) !=
+        (nd_network_standalone_interface2 | cisco.nd.tests.integration.nd_network_interface_name)
+- name: Check, apply and repeat the staged clear without deploying
+  vars:
+    nd4x_vpc_path: "{{ nd4x_network_api }}/networkAttachments/query?includeAll=true&max=3&offset=0"
+    nd4x_vpc_query:
+      networkNames: ["{{ nd_network_harness_vpc_network }}"]
+  environment:
+    ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"
+  block:
+    - name: Read only the standalone fabric inventory and reserved switch inventory
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_network_api }}/{{ item }}?max=3&offset=0"
+        method: get
+      loop: [networks, switches]
+      register: nd4x_vpc_inventory
+
+    - name: Require the fixture to be the only Network and the pair to be the only switches
+      ansible.builtin.assert:
+        that:
+          - nd4x_vpc_inventory.results[0].current.networks | map(attribute='networkName') | list == [nd_network_harness_vpc_network]
+          - >-
+            nd4x_vpc_inventory.results[1].current.switches | map(attribute='fabricManagementIp') | sort ==
+            [nd_network_standalone_switch, nd_network_standalone_switch2] | sort
+          - >-
+            nd4x_vpc_inventory.results[1].current.switches | map(attribute='fabricName') | unique | list ==
+            [nd4x_network_fabric]
+          - nd4x_vpc_inventory.results[0].current.meta.counts.remaining | default(0) | int == 0
+          - nd4x_vpc_inventory.results[1].current.meta.counts.remaining | default(0) | int == 0
+          - not (nd4x_vpc_inventory.results[0].current.meta.links.next | default(''))
+          - not (nd4x_vpc_inventory.results[1].current.meta.links.next | default(''))
+
+    - name: Resolve both switch IDs from the fixture inventory
+      ansible.builtin.set_fact:
+        nd4x_vpc_target_id: >-
+          {{ (nd4x_vpc_inventory.results[1].current.switches
+              | selectattr('fabricManagementIp', 'equalto', nd_network_standalone_switch) | first).switchId }}
+        nd4x_vpc_peer_id: >-
+          {{ (nd4x_vpc_inventory.results[1].current.switches
+              | selectattr('fabricManagementIp', 'equalto', nd_network_standalone_switch2) | first).switchId }}
+
+    - name: Read both pending bindings independently
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_vpc_path }}"
+        method: post
+        content: "{{ nd4x_vpc_query }}"
+      register: nd4x_vpc_before
+
+    - name: Require the two reserved pending attachments before touching the fixture
+      ansible.builtin.assert:
+        that:
+          - nd4x_vpc_before.current.attachments | map(attribute='switchId') | sort == [nd4x_vpc_target_id, nd4x_vpc_peer_id] | sort
+          - nd4x_vpc_before.current.attachments | map(attribute='networkName') | unique | list == [nd_network_harness_vpc_network]
+          - nd4x_vpc_before.current.attachments | selectattr('attach', 'equalto', true) | list | length == 2
+          - nd4x_vpc_before.current.attachments | selectattr('status', 'equalto', 'pending') | list | length == 2
+          - nd4x_vpc_before.current.meta.counts.remaining | default(0) | int == 0
+
+    - name: Index the confirmed fixture attachments by switch
+      ansible.builtin.set_fact:
+        nd4x_vpc_target: "{{ nd4x_vpc_before.current.attachments | selectattr('switchId', 'equalto', nd4x_vpc_target_id) | first }}"
+        nd4x_vpc_peer: "{{ nd4x_vpc_before.current.attachments | selectattr('switchId', 'equalto', nd4x_vpc_peer_id) | first }}"
+
+    - name: Verify reciprocal vPC metadata and exact reserved trunk ports
+      ansible.builtin.assert:
+        that:
+          - nd4x_vpc_target.peerSwitchId == nd4x_vpc_peer_id
+          - nd4x_vpc_peer.peerSwitchId == nd4x_vpc_target_id
+          - >-
+            nd4x_vpc_peer.interfaces | map(attribute='mode') | list == ['trunk'] and
+            (nd4x_vpc_peer.interfaces | map(attribute='interfaceRange') | list | cisco.nd.tests.integration.nd_network_interface_name) ==
+            [nd_network_standalone_interface2 | cisco.nd.tests.integration.nd_network_interface_name]
+          - >-
+            nd4x_vpc_target.interfaces == [] or
+            (nd4x_vpc_target.interfaces | map(attribute='mode') | list == ['trunk'] and
+             (nd4x_vpc_target.interfaces | map(attribute='interfaceRange') | list | cisco.nd.tests.integration.nd_network_interface_name) ==
+             [nd_network_standalone_interface | cisco.nd.tests.integration.nd_network_interface_name])
+
+    - name: Restore the first reserved trunk when a previous run cleared it
+      cisco.nd.nd_manage_networks:
+        fabric_name: "{{ nd4x_network_fabric }}"
+        config_actions: {type: resource, deploy: false}
+        state: merged
+        config:
+          - network_name: "{{ nd_network_harness_vpc_network }}"
+            attach:
+              - ip_address: "{{ nd_network_standalone_switch }}"
+                interfaces:
+                  - {mode: trunk, interface_range: "{{ nd_network_standalone_interface }}"}
+      when: nd4x_vpc_target.interfaces == []
+
+    - name: STAGED VPC - clear only the explicitly targeted member and require immediate idempotence
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_networks
+        state: staged
+        common_args: "{{ nd4x_network_common_args }}"
+        config:
+          - network_name: "{{ nd_network_harness_vpc_network }}"
+            attach:
+              - ip_address: "{{ nd_network_standalone_switch }}"
+        check_mode_queries:
+          - name: Snapshot both bindings around check mode
+            path: "{{ nd4x_vpc_path }}"
+            method: post
+            content: "{{ nd4x_vpc_query }}"
+            expected_status: 200
+            unordered_paths: ['/attachments', '/attachments/*/interfaces']
+        expected: "{{ nd4x_network_expected_change }}"
+      register: nd4x_vpc_stage
+
+    - name: Require one direct port clear and no mutations on the unchanged repeat
+      vars:
+        nd4x_vpc_clear: >-
+          {{ {'networkName': nd_network_harness_vpc_network, 'switchId': nd4x_vpc_target_id,
+              'vlanId': nd4x_vpc_target.vlanId, 'attach': true, 'interfaces': []} }}
+      ansible.builtin.assert:
+        that:
+          - nd4x_vpc_stage.check_mode_result.check_mode_attachment_payloads == [nd4x_vpc_clear]
+          - nd4x_vpc_stage.first_run_result.api_verbs | reject('equalto', 'GET') | list == ['POST']
+          - >-
+            nd4x_vpc_stage.first_run_result.api_payload | reject('none') | list == [{'attachments': [nd4x_vpc_clear]}]
+          - nd4x_vpc_stage.first_run_result.api_paths | select('search', '/deploy') | list == []
+          - not nd4x_vpc_stage.second_run_result.changed
+          - nd4x_vpc_stage.second_run_result.api_verbs | reject('equalto', 'GET') | list == []
+
+    - name: Read back both vPC bindings after apply and repeat
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_vpc_path }}"
+        method: post
+        content: "{{ nd4x_vpc_query }}"
+      register: nd4x_vpc_after
+
+    - name: Require the target to be cleared and the peer's original binding to survive
+      vars:
+        nd4x_vpc_target_after: "{{ nd4x_vpc_after.current.attachments | selectattr('switchId', 'equalto', nd4x_vpc_target_id) | first }}"
+        nd4x_vpc_peer_after: "{{ nd4x_vpc_after.current.attachments | selectattr('switchId', 'equalto', nd4x_vpc_peer_id) | first }}"
+      ansible.builtin.assert:
+        that:
+          - nd4x_vpc_after.current.attachments | map(attribute='switchId') | sort == [nd4x_vpc_target_id, nd4x_vpc_peer_id] | sort
+          - nd4x_vpc_target_after.attach and nd4x_vpc_peer_after.attach
+          - nd4x_vpc_target_after.status == 'pending' and nd4x_vpc_peer_after.status == 'pending'
+          - nd4x_vpc_target_after.interfaces == []
+          - nd4x_vpc_peer_after.interfaces == nd4x_vpc_peer.interfaces

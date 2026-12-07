@@ -646,31 +646,32 @@ class NetworkAttachmentManager:
         return value in (None, "", {}, [])
 
     @staticmethod
+    def normalize_attachment_interface_name(value: Any) -> Any:
+        """Normalize an attachment selector for comparison without changing the wire value."""
+        if not isinstance(value, str):
+            return value
+        if re.fullmatch(r"(?:Ethernet|Eth)\d+(?:/\d+)+(?:\.\d+)?", value, re.IGNORECASE):
+            return normalize_ethernet_interface_name(value)
+        match = re.fullmatch(r"(?:port-channel|po)(\d+)", value, re.IGNORECASE)
+        if match:
+            try:
+                return normalize_port_channel_interface_name("port-channel" + match.group(1))
+            except ValueError:
+                pass
+        opaque = NetworkAttachmentManager._opaque_ios_xe_selector(value)
+        return opaque if opaque is not None else value
+
+    @staticmethod
     def _normalized_interfaces(interfaces: Any) -> list[dict[str, Any]]:
         """Normalize attachment interfaces to fields that affect Network attachment intent."""
-
-        def normalized_name(value):
-            if not isinstance(value, str):
-                return value
-            if re.fullmatch(r"(?:Ethernet|Eth)\d+(?:/\d+)+(?:\.\d+)?", value, re.IGNORECASE):
-                return normalize_ethernet_interface_name(value)
-            match = re.fullmatch(r"(?:port-channel|po)(\d+)", value, re.IGNORECASE)
-            if match:
-                try:
-                    return normalize_port_channel_interface_name("port-channel" + match.group(1))
-                except ValueError:
-                    pass
-            opaque = NetworkAttachmentManager._opaque_ios_xe_selector(value)
-            if opaque is not None:
-                return opaque
-            return value
-
         normalized = []
         for interface in interfaces or []:
             mapping = interface.get("mapping") or {}
             normalized_interface = {
                 "mode": public_network_attachment_mode(NetworkAttachmentManager._status_value(interface.get("mode"))).lower(),
-                "interfaceRange": normalized_name(interface.get("interfaceRange") or interface.get("interface_range")),
+                "interfaceRange": NetworkAttachmentManager.normalize_attachment_interface_name(
+                    interface.get("interfaceRange") or interface.get("interface_range")
+                ),
                 "interfaceGroupName": interface.get("interfaceGroupName") or interface.get("interface_group_name"),
                 "nativeVlan": bool(interface.get("nativeVlan") if "nativeVlan" in interface else interface.get("native_vlan", False)),
             }
