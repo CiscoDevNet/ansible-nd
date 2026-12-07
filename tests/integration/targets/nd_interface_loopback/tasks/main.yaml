@@ -50,8 +50,14 @@
     - name: Run nd_interface_loopback overridden state tests
       ansible.builtin.include_tasks: overridden.yaml
 
+    - name: Run nd_interface_loopback gathered state tests
+      ansible.builtin.include_tasks: gathered.yaml
+
     - name: Run nd_interface_loopback deleted state tests
       ansible.builtin.include_tasks: deleted.yaml
+
+    - name: Run nd_interface_loopback mplsLoopback tests
+      ansible.builtin.include_tasks: mpls.yaml
 
     - name: Run IOS-XE loopback tests (requires nd_test_xe_switch_ip)
       ansible.builtin.include_tasks: xe.yaml

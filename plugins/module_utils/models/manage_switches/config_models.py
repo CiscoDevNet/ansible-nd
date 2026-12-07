@@ -18,6 +18,7 @@ from ipaddress import ip_address
 from typing import Any, ClassVar, Literal
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
+    ConfigDict,
     Field,
     ValidationInfo,
     computed_field,
@@ -26,6 +27,12 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
 )
 from ansible_collections.cisco.nd.plugins.module_utils.enums import PlatformType
 
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.argument_spec import (
+    config_actions_spec,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.policies import (
+    SWITCH_CONFIG_ACTIONS,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.nested import (
     NDNestedModel,
@@ -49,7 +56,7 @@ class ConfigDataModel(NDNestedModel):
     """
     Hardware and gateway network data required for POAP and RMA operations.
 
-    Maps to config.poap.config_data and config.rma.config_data in the playbook.
+    Maps to config.preprovision.config_data in the playbook.
     """
 
     identifiers: ClassVar[list[str]] = []
@@ -60,6 +67,11 @@ class ConfigDataModel(NDNestedModel):
         description="List of model of modules in switch to Bootstrap/Pre-provision/RMA",
     )
     gateway: str = Field(description="Gateway IP with mask for the switch (e.g., 192.168.0.1/24)")
+    breakout: str | None = Field(
+        default=None,
+        min_length=1,
+        description="NX-OS interface breakout commands to apply during bootstrap",
+    )
 
     @field_validator("models", mode="before")
     @classmethod
@@ -106,8 +118,9 @@ class POAPConfigModel(NDNestedModel):
     Used when ``poap`` is specified alone (bootstrap-only operation).
     ``serial_number`` and ``hostname`` are mandatory; all other fields are optional.
     Model, version, and config data are sourced from the bootstrap API at runtime.
-    If the bootstrap API reports a different hostname or role, the API value overrides
-    the user-provided value and a warning is logged.
+    ``software_image`` can be provided to select the software image used during POAP import.
+    The authored hostname and role take precedence over device-reported values.
+    The bootstrap API supplies the role only when it is omitted from the config.
     """
 
     identifiers: ClassVar[list[str]] = []
@@ -131,10 +144,11 @@ class POAPConfigModel(NDNestedModel):
         alias="discoveryPassword",
         description="Password for device discovery during POAP",
     )
-    image_policy: str | None = Field(
+    software_image: str | None = Field(
         default=None,
-        alias="imagePolicy",
-        description="Name of the image policy to be applied on switch",
+        alias="softwareImage",
+        min_length=1,
+        description="Software image file to use during POAP import",
     )
 
     @field_validator("hostname", mode="before")
@@ -166,6 +180,7 @@ class PreprovisionConfigModel(NDNestedModel):
     """
 
     identifiers: ClassVar[list[str]] = []
+    model_config = ConfigDict(extra="forbid")
 
     # Mandatory
     serial_number: str = Field(
@@ -191,11 +206,6 @@ class PreprovisionConfigModel(NDNestedModel):
         default=None,
         alias="discoveryPassword",
         description="Password for device discovery during pre-provision",
-    )
-    image_policy: str | None = Field(
-        default=None,
-        alias="imagePolicy",
-        description="Image policy to apply during pre-provision",
     )
 
     @field_validator("hostname", mode="before")
@@ -239,11 +249,6 @@ class RMAConfigModel(NDNestedModel):
     )
 
     # Optional
-    image_policy: str | None = Field(
-        default=None,
-        alias="imagePolicy",
-        description="Name of the image policy to be applied on the replacement switch",
-    )
     discovery_username: str | None = Field(
         default=None,
         alias="discoveryUsername",
@@ -323,7 +328,7 @@ class SwitchConfigModel(NDBaseModel):
     preserve_config: bool | None = Field(
         default=None,
         alias="preserveConfig",
-        description="Set to false for greenfield, true for brownfield deployment. Omit to derive from fabric type.",
+        description="Set to false for greenfield, true for brownfield deployment. Defaults to false unless the fabric requires true.",
     )
     platform_type: PlatformType | None = Field(
         default=None,
@@ -444,6 +449,8 @@ class SwitchConfigModel(NDBaseModel):
         """
         if self.rma and (self.poap or self.preprovision):
             raise ValueError("Cannot specify 'rma' together with 'poap' or 'preprovision' for the same switch")
+        if self.poap and self.preprovision and self.poap.serial_number == self.preprovision.serial_number:
+            raise ValueError("A serial swap requires different physical and pre-provision serial numbers")
         return self
 
     @model_validator(mode="after")
@@ -701,24 +708,20 @@ class SwitchConfigModel(NDBaseModel):
     @classmethod
     def get_argument_spec(cls) -> dict[str, Any]:
         """Return the Ansible argument spec for nd_manage_switches."""
-        return dict(
+        spec = dict(
             fabric=dict(type="str", required=True),
+            bootstrap_wait=dict(
+                type="dict",
+                default={},
+                options=dict(
+                    timeout=dict(type="int", default=300),
+                    interval=dict(type="int", default=5),
+                ),
+            ),
             state=dict(
                 type="str",
                 default="merged",
                 choices=["merged", "replaced", "overridden", "deleted", "gathered"],
-            ),
-            config_actions=dict(
-                type="dict",
-                options=dict(
-                    save=dict(type="bool", default=True),
-                    deploy=dict(type="bool", default=True),
-                    type=dict(
-                        type="str",
-                        default="switch",
-                        choices=["switch", "global"],
-                    ),
-                ),
             ),
             config=dict(
                 type="list",
@@ -788,7 +791,7 @@ class SwitchConfigModel(NDBaseModel):
                             hostname=dict(type="str", required=True),
                             discovery_username=dict(type="str"),
                             discovery_password=dict(type="str", no_log=True),
-                            image_policy=dict(type="str"),
+                            software_image=dict(type="str"),
                         ),
                     ),
                     preprovision=dict(
@@ -800,7 +803,6 @@ class SwitchConfigModel(NDBaseModel):
                             hostname=dict(type="str", required=True),
                             discovery_username=dict(type="str"),
                             discovery_password=dict(type="str", no_log=True),
-                            image_policy=dict(type="str"),
                             config_data=dict(
                                 type="dict",
                                 required=True,
@@ -811,6 +813,7 @@ class SwitchConfigModel(NDBaseModel):
                                         required=True,
                                     ),
                                     gateway=dict(type="str", required=True),
+                                    breakout=dict(type="str"),
                                 ),
                             ),
                         ),
@@ -822,9 +825,10 @@ class SwitchConfigModel(NDBaseModel):
                             new_serial_number=dict(type="str", required=True),
                             discovery_username=dict(type="str"),
                             discovery_password=dict(type="str", no_log=True),
-                            image_policy=dict(type="str"),
                         ),
                     ),
                 ),
             ),
         )
+        spec.update(config_actions_spec(SWITCH_CONFIG_ACTIONS))
+        return spec
