@@ -48,6 +48,11 @@ options:
     - The file path containing the body of the HTTP request.
     type: path
     aliases: [ config_file ]
+  file_key:
+    description:
+    - Multipart form field name for O(file_path). Defaults to C(file).
+    type: str
+    default: file
   suppress_previous:
     description:
     - When enabled the previous state of the object will not be checked if the O(method) used is PUT, PATCH or DELETE.
@@ -103,6 +108,13 @@ EXAMPLES = r"""
     path: /nexus/infra/api/aaa/v4/securitydomains
     method: post
     file_path: "path/to/json/file.json"
+
+- name: Upload metadata under the inputFile field
+  cisco.nd.nd_rest:
+    path: /api/v1/infra/metadata/actions/upload
+    method: post
+    file_path: /tmp/metadata.tar.gz
+    file_key: inputFile
 
 - name: Update Security Domain using PUT method by providing a JSON payload
   cisco.nd.nd_rest:
@@ -240,6 +252,7 @@ def main():
         ),
         content=dict(type="raw", aliases=["payload"]),
         file_path=dict(type="path", aliases=["config_file"]),
+        file_key=dict(type="str", default="file"),
         suppress_previous=dict(type="bool", default=False, aliases=["no_previous", "ignore_previous"]),
     )
 
@@ -250,7 +263,8 @@ def main():
 
     content = module.params.get("content")
     path = module.params.get("path")
-    file_path = module.params.get("config_file")
+    file_path = module.params.get("file_path")
+    file_key = module.params.get("file_key")
     suppress_previous = module.params.get("suppress_previous")
 
     nd = NDModule(module, accept_multistatus=True)
@@ -292,7 +306,7 @@ def main():
     if module.check_mode:
         nd.result["jsondata"] = content
     else:
-        nd.result["jsondata"] = nd.request(path, method=method, data=content, file=file_path)
+        nd.result["jsondata"] = nd.request(path, method=method, data=content, file=file_path, file_key=file_key)
         # Empty response bodies are valid for successful REST operations. Keep
         # current aligned with the response instead of returning the pre-write
         # object fetched above.

@@ -50,3 +50,24 @@ def test_nd_version_lookup_is_cached_independently_of_legacy_version(response, e
     assert httpapi.get_version("nd") == expected
     assert httpapi.get_version() == 12
     httpapi._send_nd_request.assert_called_once_with("GET", "/api/v1/infra/about", httpapi.headers)
+
+
+def test_custom_file_key_sends_exactly_one_named_part(tmp_path):
+    from email.parser import BytesParser
+    from email.policy import default
+
+    upload = tmp_path / "metadata.tar.gz"
+    upload.write_bytes(b"bundle")
+    connection = MagicMock()
+    connection.send.return_value = (None, None)
+    httpapi = HttpApi(connection)
+    httpapi._verify_response = MagicMock(return_value={})
+    httpapi.send_file_request("POST", "/upload", file=str(upload), file_key="inputFile")
+    _, body = connection.send.call_args.args
+    content_type = connection.send.call_args.kwargs["headers"]["Content-Type"]
+    parsed = BytesParser(policy=default).parsebytes(
+        b"Content-Type: " + content_type.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + body
+    )
+    parts = list(parsed.iter_parts())
+    assert [part.get_param("name", header="content-disposition") for part in parts] == ["inputFile"]
+    assert parts[0].get_payload(decode=True) == b"bundle"

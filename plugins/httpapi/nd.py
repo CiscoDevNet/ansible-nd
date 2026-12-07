@@ -408,12 +408,12 @@ class HttpApi(HttpApiBase):
             # create fields for MultipartEncoder
             if remote_path:
                 fields = dict(rdir=remote_path, name=(filename, open(file, "rb"), mimetypes.guess_type(filename)))
-            elif file_key in ["importfile", "files"]:
+            elif file_key == "file":
+                fields = dict(data=("data.json", data_str, "application/json"), file=(filename, open(file, "rb"), mimetypes.guess_type(filename)))
+            else:
                 fields = {file_key: (filename, open(file, "rb"), mimetypes.guess_type(filename))}
                 if file_key == "importfile":
                     fields["spec"] = json.dumps(data)
-            else:
-                fields = dict(data=("data.json", data_str, "application/json"), file=(filename, open(file, "rb"), mimetypes.guess_type(filename)))
 
             if not HAS_MULTIPART_ENCODER:
                 if sys.version_info.major == 2:
