@@ -1,40 +1,40 @@
 ---
-- name: Run nd_manage_acl overridden harness scenarios
+- name: "OVERRIDDEN SAFETY: Require explicit destructive-test opt-in"
+  ansible.builtin.assert:
+    that:
+      - nd4x_acl_destructive_tests_enabled | bool
+    fail_msg: >-
+      The nd_manage_acl overridden harness scenario can remove every ACL
+      in the fabric. Run it only on a dedicated test fabric with
+      nd_acl_destructive_tests_enabled=true.
+
+- name: "OVERRIDDEN SAFETY: Probe the destructive scope in check mode"
+  cisco.nd.nd_manage_acl:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ acl_fabric }}"
+    state: overridden
+    config: []
+  check_mode: true
+  changed_when: false
+  register: nd4x_acl_scope_probe
+
+- name: "OVERRIDDEN SAFETY: Reject ACLs outside the reserved scope"
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          nd4x_acl_scope_probe.before
+          | default([])
+          | rejectattr('name', 'in', nd4x_acl_reserved_names)
+          | list
+          | length
+        ) == 0
+    fail_msg: >-
+      The overridden test found ACLs outside the reserved nd_manage_acl
+      harness scope. Refusing a fabric-wide destructive operation.
+
+- name: Run nd_manage_acl overridden setup and test
   block:
-    - name: "OVERRIDDEN SAFETY: Require explicit destructive-test opt-in"
-      ansible.builtin.assert:
-        that:
-          - nd4x_acl_destructive_tests_enabled | bool
-        fail_msg: >-
-          The nd_manage_acl overridden harness scenario can remove every ACL
-          in the fabric. Run it only on a dedicated test fabric with
-          nd_acl_destructive_tests_enabled=true.
-
-    - name: "OVERRIDDEN SAFETY: Probe the destructive scope in check mode"
-      cisco.nd.nd_manage_acl:
-        output_level: "{{ nd_info.output_level }}"
-        fabric_name: "{{ acl_fabric }}"
-        state: overridden
-        config: []
-      check_mode: true
-      changed_when: false
-      register: nd4x_acl_scope_probe
-
-    - name: "OVERRIDDEN SAFETY: Reject ACLs outside the reserved scope"
-      ansible.builtin.assert:
-        that:
-          - >-
-            (
-              nd4x_acl_scope_probe.before
-              | default([])
-              | rejectattr('name', 'in', nd4x_acl_reserved_names)
-              | list
-              | length
-            ) == 0
-        fail_msg: >-
-          The overridden test found ACLs outside the reserved nd_manage_acl
-          harness scope. Refusing a fabric-wide destructive operation.
-
     - name: "OVERRIDDEN SETUP: Remove reserved ACLs"
       cisco.nd.nd_manage_acl:
         output_level: "{{ nd_info.output_level }}"

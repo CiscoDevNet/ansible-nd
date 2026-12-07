@@ -108,4 +108,8 @@
   tags:
     - nd4x_demo
     - nd4x_demo_overridden
-  when: nd4x_supported | default(false) | bool
+  when:
+    - nd4x_supported | default(false) | bool
+    - >-
+      (nd4x_acl_destructive_tests_enabled | default(false) | bool)
+      or ('nd4x_demo_overridden' in (ansible_run_tags | default([])))

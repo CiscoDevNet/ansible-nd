@@ -51,6 +51,11 @@ the corresponding `type: ipv4` response.
   `lastUpdateTimestamp` field.
 - Every harness mutation enables idempotency and validates both the module's
   returned `after` state and persisted ND REST state.
+- The overridden include is skipped during routine harness runs unless
+  `nd_acl_destructive_tests_enabled=true`; explicitly selecting
+  `nd4x_demo_overridden` still reaches the existing opt-in assertion.
+- The overridden opt-in and read-only scope checks run before fixture setup;
+  cleanup is attached only to the setup and execution block.
 - The overridden workflow is intentionally destructive. It requires
   `nd_acl_destructive_tests_enabled=true` and refuses to run when the
   check-mode scope probe finds an ACL outside the two reserved test names.
