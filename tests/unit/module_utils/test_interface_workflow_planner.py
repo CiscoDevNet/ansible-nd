@@ -294,25 +294,21 @@ def test_adapter_policy_sets_match_standalone_orchestrator_contracts() -> None:
     }
 
 
+@pytest.mark.parametrize("resource_type", ["ethernet_access", "ethernet_trunk_host", "ethernet_routed"])
 @pytest.mark.parametrize(
-    ("resource_type", "expected_mode", "expected_policy_type"),
+    ("mode", "expected_policy"),
     [
-        ("ethernet_access", "trunk", "iosXeTrunkHost"),
-        ("ethernet_trunk_host", "trunk", "iosXeTrunkHost"),
-        ("ethernet_routed", "routed", "iosXeRoutedHost"),
+        ("trunk", {"policyType": "iosXeTrunkHost", "adminState": True, "allowedVlans": "none", "mtu": 1500}),
+        ("routed", {"policyType": "iosXeRoutedHost", "adminState": True, "mtu": 1500}),
     ],
 )
-def test_ethernet_adapters_retain_family_correct_ios_xe_reset_profiles(
-    resource_type: str,
-    expected_mode: str,
-    expected_policy_type: str,
-) -> None:
-    """The aggregate registry points at the standalone class that owns each reset payload."""
-    payload = INTERFACE_FAMILY_ADAPTERS[resource_type].orchestrator_class._xe_reset_payload("GigabitEthernet3", "SERIAL1")
+def test_ethernet_adapters_build_the_ios_xe_reset_for_the_requested_mode(resource_type: str, mode: str, expected_policy: dict) -> None:
+    """Every Ethernet family builds the same IOS-XE reset body for a mode: the switch role, not the module, picks the mode (issue #723)."""
+    payload = INTERFACE_FAMILY_ADAPTERS[resource_type].orchestrator_class._xe_reset_payload("GigabitEthernet3", "SERIAL1", mode)
 
-    assert payload["configData"]["mode"] == expected_mode
-    assert payload["configData"]["networkOS"]["policy"]["policyType"] == expected_policy_type
-    assert payload["configData"]["networkOS"]["policy"]["adminState"] is True
+    assert payload["configData"]["mode"] == mode
+    assert payload["configData"]["networkOS"]["networkOSType"] == "ios-xe"
+    assert payload["configData"]["networkOS"]["policy"] == expected_policy
 
 
 def test_registry_declares_generic_transition_delete_and_structural_safety_metadata() -> None:
@@ -1692,15 +1688,16 @@ def test_deleted_absent_or_default_ethernet_is_idempotent_without_summary(invent
 
 
 @pytest.mark.parametrize(
-    ("policy_type", "mode"),
-    [("iosXeRoutedHost", "routed"), ("iosXeTrunkHost", "trunk")],
+    ("policy_type", "mode", "role"),
+    [("iosXeRoutedHost", "routed", "coreRouter"), ("iosXeTrunkHost", "trunk", "leaf")],
 )
-def test_deleted_ios_xe_default_is_idempotent_without_platform_reset_or_summary(policy_type: str, mode: str) -> None:
-    """A defaults-only IOS-XE physical port is already at its platform reset target."""
+def test_deleted_ios_xe_default_is_idempotent_without_platform_reset_or_summary(policy_type: str, mode: str, role: str) -> None:
+    """A defaults-only IOS-XE physical port at its switch-role default is already at its platform reset target (issue #723)."""
     current = _wire_interface("GigabitEthernet3", "ethernet", policy_type, adminState=True, speed="auto")
     current["configData"]["mode"] = mode
     current["configData"]["networkOS"]["networkOSType"] = "ios-xe"
     planner, recorder = _planner(responses=[{"interfaces": [current]}])
+    planner.fabric_context._switch_records_by_id = {"SERIAL1": {"switchId": "SERIAL1", "switchRole": role}}
     config = {"switch_ip": "192.0.2.1", "interface_names": ["GigabitEthernet3"]}
 
     plan = planner.plan([{"type": "ethernet_access", "state": "deleted", "config": [config]}])

@@ -1107,7 +1107,7 @@
     },
     "test_query_all_deleted_default_00430b": {
         "TEST_NOTES": [
-            "00430: one NX-OS switch, one IOS-XE switch"
+            "00430: one NX-OS leaf (trunk-default role), one IOS-XE core router (routed-default role)"
         ],
         "RETURN_CODE": 200,
         "METHOD": "GET",
@@ -1117,11 +1117,13 @@
             "switches": [
                 {
                     "fabricManagementIp": "192.168.1.1",
-                    "switchId": "FDO11111AAA"
+                    "switchId": "FDO11111AAA",
+                    "switchRole": "leaf"
                 },
                 {
                     "fabricManagementIp": "192.168.1.2",
-                    "switchId": "FDO22222BBB"
+                    "switchId": "FDO22222BBB",
+                    "switchRole": "coreRouter"
                 }
             ]
         }

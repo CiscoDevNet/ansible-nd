@@ -5,6 +5,11 @@
 # interfaces configured. The SETUP task below seeds Ethernet1/41 through Ethernet1/43 from
 # vars/main.yaml so the filters have known trunk host interfaces to match, whatever the
 # preceding state files leave behind. deleted.yaml removes them again.
+#
+# The seed is needed on every switch role: overridden.yaml ends by resetting every test
+# interface to the default for the switch role, which is a routed host on a spine or border
+# switch (issue #723), so without it the exact-name filters below would have no managed
+# trunk hosts to return there.
 
 - name: "SETUP: Seed Ethernet1/41 and Ethernet1/42-43 for gathered tests"
   cisco.nd.nd_interface_ethernet_trunk_host:

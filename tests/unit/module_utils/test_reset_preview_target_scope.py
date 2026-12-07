@@ -283,7 +283,7 @@ def test_default_reset_fast_path_validates_only_its_exact_switch(status):
     current["configData"]["networkOS"]["policy"]["description"] = ""
     orchestrator, sender = _runtime([current])
     sender.fabric_overrides["S1"] = {"status": status}
-    assert orchestrator._is_absent_delete_reset_target(current)
+    assert orchestrator._is_absent_delete_reset_target(current, "trunk")
     if status == "inSync":
         assert orchestrator._retain_reset_auto_negotiation("Ethernet1/1", "S1", current) is False
     else:
