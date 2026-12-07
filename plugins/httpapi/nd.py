@@ -51,27 +51,6 @@ from ansible.plugins.httpapi import HttpApiBase
 AUTH_BASE_PATH_NEW = "/api/v1/infra"
 LOGIN_ENDPOINT = "/login"
 LOGOUT_ENDPOINT = "/logout"
-LOG_REDACTED_VALUE = "<redacted>"
-
-
-def _redact_request_data_for_log(data):
-    """Return request data safe for verbose logging without changing the payload."""
-
-    def redact(value):
-        if isinstance(value, dict):
-            return {key: LOG_REDACTED_VALUE if "password" in str(key).lower() else redact(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [redact(item) for item in value]
-        return value
-
-    if not isinstance(data, str):
-        return redact(data)
-    try:
-        parsed = json.loads(data)
-    except (TypeError, ValueError):
-        return data
-    return json.dumps(redact(parsed))
-
 
 try:
     from requests_toolbelt.multipart.encoder import MultipartEncoder
@@ -358,8 +337,7 @@ class HttpApi(HttpApiBase):
             raise ConnectionError(json.dumps(self._verify_response(None, method, path, None)))
         full_path = self.connection.get_option("host") + path
         try:
-            log_data = _redact_request_data_for_log(data)
-            self.connection.queue_message("info", "send_request() - connection.send({0}, {1}, {2}, {3})".format(path, log_data, method, self.headers))
+            self.connection.queue_message("info", "send_request() - connection.send({0}, {1}, {2}, {3})".format(path, data, method, self.headers))
             response, rdata = self.connection.send(path, data, method=method, headers=self.headers)
         except ConnectionError as connection_err:
             self.connection.queue_message("info", "send_request() - ConnectionError Exception: {0}".format(connection_err))
