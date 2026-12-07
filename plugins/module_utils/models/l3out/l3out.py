@@ -182,6 +182,9 @@ class SwitchDetailsModel(NDNestedModel):
     interface_name: str = Field(alias="interfaceName")
     interface_ipv4_address: Optional[str] = Field(default=None, alias="ipv4Address")
     interface_ipv6_address: Optional[str] = Field(default=None, alias="ipv6Address")
+    routing_tag: Optional[int] = Field(
+        default=None, alias="routingTag", ge=0, le=4294967295
+    )
     interface_description: Optional[str] = Field(default=None, alias="interfaceDescription")
     interface_admin_state: Optional[bool] = Field(default=None, alias="interfaceAdminState")
     netflow: Optional[bool] = Field(default=None, alias="netflow")
@@ -357,6 +360,7 @@ class L3OutModel(NDBaseModel):
             interface_admin_state=dict(type="bool"),
             interface_ipv4_address=dict(type="str"),
             interface_ipv6_address=dict(type="str"),
+            routing_tag=dict(type="int"),
             netflow=dict(type="bool"),
             netflow_monitor=dict(type="str"),
             interface_description=dict(type="str"),
