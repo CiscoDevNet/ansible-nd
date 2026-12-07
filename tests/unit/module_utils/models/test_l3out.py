@@ -60,11 +60,13 @@ SAMPLE_API_RESPONSE = {
                     "switchId": "FDO12345678",
                     "interfaceName": "Ethernet1/1",
                     "ipv4Address": "10.0.0.1",
+                    "routingTag": 12345,
                 },
                 "switch2Details": {
                     "switchId": "FDO87654321",
                     "interfaceName": "Ethernet1/1",
                     "ipv4Address": "10.0.0.2",
+                    "routingTag": 54321,
                 },
             }
         ],
@@ -102,11 +104,13 @@ SAMPLE_ANSIBLE_CONFIG = {
                     "switch_id": "FDO12345678",
                     "interface_name": "Ethernet1/1",
                     "interface_ipv4_address": "10.0.0.1",
+                    "routing_tag": 12345,
                 },
                 "switch2_details": {
                     "switch_id": "FDO87654321",
                     "interface_name": "Ethernet1/1",
                     "interface_ipv4_address": "10.0.0.2",
+                    "routing_tag": 54321,
                 },
             }
         ],
@@ -232,6 +236,7 @@ def test_l3out_00100():
     assert instance.interface_name == "Ethernet1/1"
     assert instance.interface_ipv4_address is None
     assert instance.interface_ipv6_address is None
+    assert instance.routing_tag is None
     assert instance.interface_description is None
     assert instance.interface_admin_state is None
     assert instance.netflow is None
@@ -259,6 +264,7 @@ def test_l3out_00110():
             interface_name="Ethernet1/1",
             interface_ipv4_address="10.0.0.1",
             interface_ipv6_address="2001:db8::1",
+            routing_tag=12345,
             interface_description="uplink",
             interface_admin_state=True,
             netflow=True,
@@ -267,6 +273,7 @@ def test_l3out_00110():
     assert instance.switch_id == "FDO12345678"
     assert instance.interface_ipv4_address == "10.0.0.1"
     assert instance.interface_ipv6_address == "2001:db8::1"
+    assert instance.routing_tag == 12345
     assert instance.interface_description == "uplink"
     assert instance.interface_admin_state is True
     assert instance.netflow is True
@@ -289,6 +296,32 @@ def test_l3out_00120():
     """
     with pytest.raises(ValidationError):
         SwitchDetailsModel(interface_name="Ethernet1/1")
+
+
+@pytest.mark.parametrize("routing_tag", [0, 4294967295])
+def test_l3out_00130(routing_tag):
+    """Verify the complete unsigned 32-bit routing-tag range is accepted."""
+    instance = SwitchDetailsModel(
+        switch_id="FDO12345678",
+        interface_name="Ethernet1/1",
+        routing_tag=routing_tag,
+    )
+    assert instance.routing_tag == routing_tag
+    assert (
+        instance.model_dump(by_alias=True, exclude_none=True)["routingTag"]
+        == routing_tag
+    )
+
+
+@pytest.mark.parametrize("routing_tag", [-1, 4294967296])
+def test_l3out_00140(routing_tag):
+    """Verify routing tags outside the unsigned 32-bit range are rejected."""
+    with pytest.raises(ValidationError):
+        SwitchDetailsModel(
+            switch_id="FDO12345678",
+            interface_name="Ethernet1/1",
+            routing_tag=routing_tag,
+        )
 
 
 # =============================================================================
@@ -920,6 +953,9 @@ def test_l3out_00800():
     assert "fabric1Name" in payload
     assert "connectivityDetails" in payload
     assert "routingDetails" in payload
+    links = payload["connectivityDetails"]["links"]
+    assert links[0]["switch1Details"]["routingTag"] == 12345
+    assert links[0]["switch2Details"]["routingTag"] == 54321
     # attach must be excluded
     assert "attach" not in payload
 
@@ -947,6 +983,9 @@ def test_l3out_00810():
     assert "routing_details" in config
     # Verify nested keys are snake_case
     assert "routing_interface_type" in config["connectivity_details"]
+    links = config["connectivity_details"]["links"]
+    assert links[0]["switch1_details"]["routing_tag"] == 12345
+    assert links[0]["switch2_details"]["routing_tag"] == 54321
 
 
 def test_l3out_00820():
@@ -973,6 +1012,9 @@ def test_l3out_00820():
     assert payload["fabric1Name"] == "DC1-Fabric"
     assert payload["configuredFabrics"] == "both"
     assert payload["connectivityDetails"]["routingInterfaceType"] == "routed"
+    links = payload["connectivityDetails"]["links"]
+    assert links[0]["switch1Details"]["routingTag"] == 12345
+    assert links[0]["switch2Details"]["routingTag"] == 54321
     assert payload["routingDetails"]["routingProtocol"] == "bgp"
     assert payload["routingDetails"]["holdInterval"] == 180
     assert payload["routingDetails"]["fabric1Details"]["ipv4PeeringDetails"]["ipv4RouteMapIn"] == "rm-in"
@@ -1002,6 +1044,9 @@ def test_l3out_00830():
     assert config["fabric1_name"] == "DC1-Fabric"
     assert config["configured_fabrics"] == "both"
     assert config["connectivity_details"]["routing_interface_type"] == "routed"
+    links = config["connectivity_details"]["links"]
+    assert links[0]["switch1_details"]["routing_tag"] == 12345
+    assert links[0]["switch2_details"]["routing_tag"] == 54321
     assert config["routing_details"]["routing_protocol"] == "bgp"
 
 
@@ -1195,6 +1240,11 @@ def test_l3out_01200():
     conn_opts = l3out_opts["connectivity_details"]["options"]
     assert conn_opts["routing_interface_type"]["required"] is True
     assert set(conn_opts["routing_interface_type"]["choices"]) == {"routed", "subInterface", "svi"}
+    link_opts = conn_opts["links"]["options"]
+    for side in ("switch1_details", "switch2_details"):
+        assert link_opts[side]["options"]["routing_tag"] == {
+            "type": "int"
+        }
 
     # Routing details nested spec
     routing_opts = l3out_opts["routing_details"]["options"]

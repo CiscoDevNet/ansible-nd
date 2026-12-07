@@ -204,6 +204,13 @@ options:
                     description:
                     - IPv6 address assigned to the L3Out interface.
                     type: str
+                  routing_tag:
+                    description:
+                    - Routing tag for this L3Out interface IP address.
+                    - Independently configurable on each side of the link.
+                    - Must be between 0 and 4294967295.
+                    - Supported by the Nexus Dashboard 4.3 L3Out API.
+                    type: int
                   netflow:
                     description:
                     - Enable NetFlow on the interface.
@@ -247,6 +254,13 @@ options:
                     description:
                     - IPv6 address assigned to the L3Out interface.
                     type: str
+                  routing_tag:
+                    description:
+                    - Routing tag for this L3Out interface IP address.
+                    - Independently configurable on each side of the link.
+                    - Must be between 0 and 4294967295.
+                    - Supported by the Nexus Dashboard 4.3 L3Out API.
+                    type: int
                   netflow:
                     description:
                     - Enable NetFlow on the interface.
@@ -633,10 +647,12 @@ EXAMPLES = r"""
                 switch_id: FDO12345678
                 interface_name: Ethernet1/1
                 interface_ipv4_address: 10.0.0.1
+                routing_tag: 12345
               switch2_details:
                 switch_id: FDO87654321
                 interface_name: Ethernet1/1
                 interface_ipv4_address: 10.0.0.2
+                routing_tag: 54321
         routing_details:
           routing_protocol: bgp
           bgp:
