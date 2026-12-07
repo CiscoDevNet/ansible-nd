@@ -254,7 +254,12 @@ options:
     - Use O(state=overridden) to enforce the configuration as the single source of truth. Named interfaces are
       modified to exactly match the configuration. For NX-OS, every C(routedHost) interface in the fabric that is not
       present in the configuration is reset to the default for its switch role (fabric-wide remove-omitted semantics); use with
-      extra caution. IOS-XE interfaces are merge-only under this state, so named C(iosXeRoutedHost) interfaces converge
+      extra caution. This includes an unconfigured NX-OS routed host interface on a switch whose role default is a trunk host
+      (leaf, ToR, access and aggregation), which is returned to that trunk default. An unconfigured
+      routed host interface on a spine or border switch is already at its role default and is left unchanged, as is an interface
+      that is the parent of a subinterface. On a switch whose role is unknown to the module or not reported by Nexus Dashboard,
+      an unconfigured routed host interface that the configuration does not name is also left unchanged.
+      IOS-XE interfaces are merge-only under this state, so named C(iosXeRoutedHost) interfaces converge
       but omitted IOS-XE interfaces are left untouched and must be reset explicitly with O(state=deleted). Routed
       port-channel members remain outside remove-omitted scope and are rejected when explicitly named.
     - Use O(state=deleted) to reset the specified interfaces to their default configuration. Physical
@@ -303,7 +308,8 @@ notes:
 - With O(config_actions.deploy=false), a successful member update remains staged on the controller. With
   O(config_actions.deploy=true), the changed member is included in the module's final interface deployment call.
 - O(state=overridden) operates fabric-wide for NX-OS interfaces. An empty O(config) list resets every managed
-  NX-OS routed interface in the fabric to its fabric default configuration.
+  NX-OS routed interface in the fabric to the default for its switch role. On a leaf or ToR switch this also returns every
+  unconfigured routed host interface to a trunk host.
 - IOS-XE interfaces are merge-only under O(state=overridden), they are converged when named in O(config) and
   are never reset when absent from it. To reset an IOS-XE interface, name it explicitly under O(state=deleted).
 """

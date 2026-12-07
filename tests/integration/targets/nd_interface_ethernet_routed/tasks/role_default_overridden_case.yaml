@@ -1,0 +1,159 @@
+---
+# Switch-role default sweep under state: overridden for nd_interface_ethernet_routed (issue #725)
+# Copyright: (c) 2026, Allen Robel (@allenrobel)
+
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+# Included from role_default_case.yaml for an NX-OS case whose switch-role default
+# is a trunk host, the other mode from the one this module manages.
+#
+# Seed the case port as a defaults-only routed host, then run state: overridden
+# WITHOUT naming it. The port sits at the defaults of the wrong mode for its switch
+# role, so overridden must return it to the role default, and a second run must be
+# a no-op.
+#
+# state: overridden is fabric-wide. Every other interface in this module's managed
+# scope is replayed unchanged, including any other wrong-mode default port the
+# discovery run reports, and the scenario stops before the first write if the
+# check-mode run would still remove anything except the seeded port. Every write is staged
+# (config_actions.deploy false).
+#
+# rd_case: {label, fabric_name, switch_ip, interface_name, network_os_type}
+# rd_interface_path, rd_expected_mode, rd_expected_policy_type, rd_expected_role: set by role_default_case.yaml
+
+- name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Seed, sweep and verify"
+  block:
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Seed the port as a defaults-only routed host"
+      cisco.nd.nd_interface_ethernet_routed:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ rd_case.fabric_name }}"
+        config:
+          - "{{ role_default_overridden_seed }}"
+        config_actions:
+          deploy: false
+        state: merged
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Read the seeded port back from ND"
+      cisco.nd.nd_rest:
+        method: get
+        path: "{{ rd_interface_path }}"
+      register: rdo_seeded
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Require the seed to be a routedHost on a {{ rd_expected_role }} switch"
+      ansible.builtin.assert:
+        that:
+          - rdo_seeded.current.configData.networkOS.policy.policyType == 'routedHost'
+          - rdo_seeded.current.configData.networkOS.policy.description | default('') == ''
+          # Defaults-only: none of the fields a configured routed host carries is set.
+          - rdo_seeded.current.configData.networkOS.policy.ip is not defined
+          - rdo_seeded.current.configData.networkOS.policy.prefix is not defined
+          - rdo_seeded.current.configData.networkOS.policy.ipv6 is not defined
+          - rdo_seeded.current.configData.networkOS.policy.routingTag | default('') == ''
+          - rdo_seeded.current.configData.networkOS.policy.vrfInterface | default('') in ['', 'default']
+          - rdo_seeded.current.configData.networkOS.policy.adminState | bool
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Discover the managed scope without mutation"
+      cisco.nd.nd_interface_ethernet_routed:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ rd_case.fabric_name }}"
+        config:
+          - "{{ role_default_overridden_seed }}"
+        state: overridden
+      check_mode: true
+      register: rdo_scope
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Initialize the bystander list"
+      ansible.builtin.set_fact:
+        rdo_bystanders: []
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Replay every other managed interface unchanged"
+      ansible.builtin.set_fact:
+        rdo_bystanders: >-
+          {{
+            rdo_bystanders
+            + [
+                {
+                  'switch_ip': item.switch_ip,
+                  'interface_name': item.interface_name,
+                  'config_data': {
+                    'network_os': item.config_data.network_os
+                  }
+                }
+              ]
+          }}
+      loop: "{{ rdo_scope.before }}"
+      loop_control:
+        label: "{{ item.switch_ip }} {{ item.interface_name }}"
+      when: item.switch_ip != rd_case.switch_ip or item.interface_name != rd_case.interface_name
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Override without naming the seeded port (check mode)"
+      cisco.nd.nd_interface_ethernet_routed: &rdo_override
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ rd_case.fabric_name }}"
+        config: "{{ rdo_bystanders }}"
+        config_actions:
+          deploy: false
+        state: overridden
+      check_mode: true
+      register: cm_rdo
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Stop unless the seeded port is the only interface the override removes"
+      vars:
+        rdo_before_keys: "{{ cm_rdo.before | map(attribute='switch_ip') | zip(cm_rdo.before | map(attribute='interface_name')) | map('join', ' ') | list }}"
+        rdo_after_keys: "{{ cm_rdo.after | map(attribute='switch_ip') | zip(cm_rdo.after | map(attribute='interface_name')) | map('join', ' ') | list }}"
+      ansible.builtin.assert:
+        that:
+          - cm_rdo is changed
+          - rdo_before_keys | difference(rdo_after_keys) == [rd_case.switch_ip ~ ' ' ~ rd_case.interface_name]
+        fail_msg: >-
+          The override would remove {{ rdo_before_keys | difference(rdo_after_keys) }}; expected only the seeded port.
+          The bystander replay did not preserve every other managed interface. Nothing was written.
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Override without naming the seeded port (normal mode)"
+      cisco.nd.nd_interface_ethernet_routed: *rdo_override
+      register: nm_rdo
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Read the port back from ND"
+      cisco.nd.nd_rest:
+        method: get
+        path: "{{ rd_interface_path }}"
+      register: rdo_readback
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Verify the port returned to the {{ rd_expected_mode }} default for a {{ rd_expected_role }} switch"
+      vars:
+        rdo_policy: "{{ rdo_readback.current.configData.networkOS.policy }}"
+      ansible.builtin.assert:
+        that:
+          - nm_rdo is changed
+          - rdo_readback.current.configData.mode == rd_expected_mode
+          - rdo_policy.policyType == rd_expected_policy_type
+          - rdo_policy.adminState | bool
+          - rdo_policy.description | default('') == ''
+          - rdo_policy.ip is not defined
+          - rd_expected_mode == 'routed' or rdo_policy.allowedVlans == 'none'
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Override again (check mode)"
+      cisco.nd.nd_interface_ethernet_routed: *rdo_override
+      check_mode: true
+      register: cm_rdo_idem
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Override again (normal mode)"
+      cisco.nd.nd_interface_ethernet_routed: *rdo_override
+      register: nm_rdo_idem
+
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Verify a port at its role default is not swept again"
+      ansible.builtin.assert:
+        that:
+          - cm_rdo_idem is not changed
+          - nm_rdo_idem is not changed
+  always:
+    - name: "ROLE DEFAULT OVERRIDDEN {{ rd_case.label }}: Leave the port at its role default"
+      cisco.nd.nd_interface_ethernet_routed:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ rd_case.fabric_name }}"
+        config:
+          - switch_ip: "{{ rd_case.switch_ip }}"
+            interface_name: "{{ rd_case.interface_name }}"
+        config_actions:
+          deploy: false
+        state: deleted

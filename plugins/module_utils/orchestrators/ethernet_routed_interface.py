@@ -62,11 +62,14 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
     borderGateway defaults to a defaults-only `routedHost` (and core-router IOS-XE ports to `iosXeRoutedHost`).
     Without the `_is_unconfigured_default` filter, all of those ports would land in `before[]` and
     `state: overridden` would normalize every unused port on the switch. Treat any loosening of this filter
-    as review-blocking, alongside the managed-set filter above. The one carve-out is an interface the task
+    as review-blocking, alongside the managed-set filter above. The filter is role-relative under `overridden`
+    (issue #725): an unnamed defaults-only routed port is hidden only where a routed host is the switch-role
+    default; on a trunk-default role (leaf, tor) it is a wrong-mode port, stays in scope, and is returned to the
+    trunk default (`EthernetBaseOrchestrator._in_default_scope`). The one carve-out is an interface the task
     names explicitly: a defaults-only routed interface whose `(switch_ip, interface_name)` appears in the
     config is retained, so "make this port routed with all defaults" converges on the second run instead of
     re-creating forever, and a defaults-only borderGateway port named in the task is matched rather than
-    re-created (PR #550 review). Unnamed defaults stay excluded, so the `overridden` blast radius is unchanged.
+    re-created (PR #550 review). Unnamed role-default ports stay excluded, so `overridden` never touches a free port that is already at its role default.
 
     A mode flip (trunk -> routed) needs no special handling: a trunk-intent interface is invisible to
     `before[]` (not in the managed set), so the state machine classifies the task as a create, and the
@@ -166,6 +169,10 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
            border roles, NX-OS and IOS-XE): the reset lands exactly on that signature, so the interface is already at its
            reset target and stays out of scope — otherwise every `deleted` run would re-reset it and report a change. On a
            role whose default is a trunk host (leaf, tor) it stays in scope and is reset to that default (issue #723).
+           Under `state: overridden` an unnamed defaults-only interface is hidden only when a routed host is the default for its
+           switch role. On a role whose default is a trunk host, an NX-OS port at the routed defaults is in the wrong mode: it
+           stays in scope, so `overridden` deletes it and the reset returns it to the trunk default (issue #725). A port another
+           `nd_interfaces_workflow` resource group claims is never swept (`share_role_sweep_exclusions`).
 
         ## Raises
 
@@ -178,13 +185,5 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
             return result
         named = self._named_interfaces()
         state = self.rest_send.params.get("state") if self.rest_send and self.rest_send.params else None
-
-        def in_scope(iface: dict) -> bool:
-            if not self._is_unconfigured_default(iface):
-                return True
-            if (iface.get("switchIp"), iface.get("interfaceName")) not in named:
-                return False
-            return not (state == "deleted" and self._interface_reset_mode(iface) == "routed")
-
-        filtered = [iface for iface in result if in_scope(iface)]
+        filtered = [iface for iface in result if not self._is_unconfigured_default(iface) or self._in_default_scope(iface, "routed", named, state)]
         return self._append_named_member_projections(filtered)
