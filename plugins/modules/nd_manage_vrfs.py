@@ -84,7 +84,8 @@ options:
         default: resource
   deletion_mode:
     description:
-      - V(standard) retains the ordinary detach, optional deployment, and VRF deletion workflow.
+      - V(standard) detaches attachments and deploys required switch-scoped cleanup before removing VRFs.
+      - The readiness wait applies only to VRFs targeted by cleanup deployments. VRFs with no cleanup targets are submitted for removal without a deployment.
       - V(finalize) deletes only explicitly named VRF definitions on a standalone Manage fabric without attachment or deployment requests.
       - The caller is responsible for completing detachment and deployment before selecting finalization.
       - Normal definition discovery, input validation, Network dependency checks and deletion error handling still apply.

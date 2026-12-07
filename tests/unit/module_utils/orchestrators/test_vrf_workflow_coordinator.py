@@ -3295,6 +3295,83 @@ def test_vrf_workflow_coordinator_check_mode_deleted_skips_deploy_and_wait():
     assert result["check_mode_deploy_payloads"] == [{"vrfNames": ["ansible-msd-vrf"], "switchIds": ["SERIAL1"]}]
 
 
+@pytest.mark.parametrize("strategy_cls", [_StandaloneStrategy, _ParentStrategy, _McfgParentStrategy])
+@pytest.mark.parametrize("named", [False, True], ids=["delete-all", "named"])
+def test_mixed_vrf_delete_waits_only_for_deployed_cleanup(monkeypatch, strategy_cls, named):
+    strategy = strategy_cls()
+    names = ["BLUE", "GREEN", "RED"]
+    module_args = {
+        "fabric_name": strategy.fabric_name,
+        "state": "deleted",
+        "config": [{"vrf_name": name} for name in names] if named else [],
+    }
+    coordinator = VrfWorkflowCoordinator(module=_Module(dict(module_args)), strategy=strategy)
+    call_order = []
+
+    class FakeVrf:
+        def __init__(self, name):
+            self.vrf_name = name
+
+    class FakeStateMachine:
+        existing = [FakeVrf(name) for name in names]
+
+        def _delete_items(self, items):
+            call_order.append(("remove", [item.vrf_name for item in items]))
+
+    def attachments(_args, _strategy, vrf_names):
+        call_order.append(("attachments", vrf_names))
+        if vrf_names == names:
+            return [
+                {"vrfName": "BLUE", "switchId": "S1", "attach": True},
+                {"vrfName": "GREEN", "switchId": "S1", "attach": False, "status": "notApplicable"},
+                {"vrfName": "RED", "switchId": "S2", "attach": False, "status": "pending"},
+            ]
+        return []
+
+    def post_attachments(_args, _strategy, payloads, targets, operation_type):
+        assert operation_type is OperationType.DELETE
+        call_order.append(("detach", payloads))
+        return {"deploy_targets": targets}
+
+    def deploy(_args, _strategy, payload):
+        call_order.append(("deploy", payload))
+        return {}
+
+    def read_statuses(_args, _strategy, vrf_names):
+        assert vrf_names == ["BLUE", "RED"]
+        call_order.append(("readiness", vrf_names))
+        return [{"vrfName": name, "vrfStatus": "pending" if name == "GREEN" else "notApplicable"} for name in names]
+
+    def delete_named(args, strategy):
+        assert strategy is coordinator.strategy
+        call_order.append(("remove", [entry["vrf_name"] for entry in args["config"]]))
+        return {"changed": True}
+
+    monkeypatch.setattr(coordinator, "_ensure_vrfs_have_no_networks", lambda *_args: None)
+    monkeypatch.setattr(coordinator, "_query_current_vrfs", lambda *_args: [{"vrfName": name} for name in names])
+    monkeypatch.setattr(coordinator, "_query_current_vrfs_by_names", read_statuses)
+    monkeypatch.setattr(coordinator, "_current_attachment_details", attachments)
+    monkeypatch.setattr(coordinator, "_post_vrf_attachments", post_attachments)
+    monkeypatch.setattr(coordinator, "_deploy_vrf_attachments", deploy)
+    monkeypatch.setattr(coordinator, "_run_state_machine", delete_named)
+    monkeypatch.setattr(coordinator, "_new_state_machine", lambda *_args: (FakeStateMachine(), None, None))
+    monkeypatch.setattr(coordinator, "_format_state_machine_output", lambda _sm: {"changed": True})
+    monkeypatch.setattr(coordinator, "_restore_state_machine_params", lambda *_args: None)
+
+    result = coordinator._run_deleted_state_machine_with_detach_deploy(module_args, strategy)
+
+    assert result["changed"] is True
+    assert call_order == [
+        ("attachments", names),
+        ("detach", [{"vrfName": "BLUE", "switchId": "S1", "attach": False}]),
+        ("deploy", {"vrfNames": ["BLUE"], "switchIds": ["S1"]}),
+        ("deploy", {"vrfNames": ["RED"], "switchIds": ["S2"]}),
+        ("attachments", ["BLUE", "RED"]),
+        ("readiness", ["BLUE", "RED"]),
+        ("remove", names),
+    ]
+
+
 def test_vrf_workflow_coordinator_mcfg_parent_uses_manage_deploy_endpoint():
     strategy = MulticlusterParentVrfStrategy(
         fabric_name="MCFG_C",

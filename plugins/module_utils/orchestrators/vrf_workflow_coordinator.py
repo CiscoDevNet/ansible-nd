@@ -918,9 +918,8 @@ class VrfWorkflowCoordinator:
         Detach and deploy current VRF attachments before removing the VRF.
 
         ND rejects VRF removal while attached or pending attachment changes are
-        present.  For ``state=deleted`` the requested ``attach`` block and
-        per-VRF ``deploy`` boolean are intentionally ignored; only
-        ``config_actions.type`` controls the scope of the required cleanup deploy.
+        present. Cleanup targets the affected VRF names and switch IDs,
+        independently of the requested attachment and optional deploy settings.
         """
         return self._vrf_state_machine().run_deleted(module_args, strategy)
 
@@ -1271,7 +1270,6 @@ class VrfWorkflowCoordinator:
         module_args: dict,
         strategy: BaseVrfStrategy,
         existing_names: set[str] | None = None,
-        actions: ConfigActions | None = None,
     ) -> list[dict[str, Any]]:
         """Build a deploy request for configured VRFs already pending in ND."""
         return self.attachments.build_pending_vrf_deploy_payloads(
@@ -1280,7 +1278,7 @@ class VrfWorkflowCoordinator:
             module_args,
             strategy,
             existing_names=existing_names,
-            actions=actions if actions is not None else getattr(self, "config_actions", None),
+            actions=getattr(self, "config_actions", None),
         )
 
     def _build_pending_vrf_deploy_targets(
