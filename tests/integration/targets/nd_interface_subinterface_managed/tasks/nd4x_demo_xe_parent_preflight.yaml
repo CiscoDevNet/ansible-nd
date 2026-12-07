@@ -10,7 +10,7 @@
       - xe_parent | length > 0
     fail_msg: >-
       The IOS-XE harness changes its configured parent port. Set
-      nd_subinterface_managed_xe_tests_enabled=true only when nd_test_xe_parent_interface identifies
+      nd_test_subinterface_managed_xe_tests_enabled=true only when nd_test_xe_parent_interface identifies
       the dedicated test host port on nd_test_xe_switch_ip.
 
 - name: "XE PARENT PREFLIGHT: Read the configured switch interface inventory"
@@ -91,13 +91,10 @@
       mtu: 1500
       speed: auto
     # ND can retain a stale operData.mode after reset; inspect the parent's actual stanza instead.
-    running_config: >-
-      {{ nd4x_xe_parent_diff_configs
-         | map(attribute='runningConfig')
-         | join('\n') }}
+    running_config: "{{ nd4x_xe_parent_diff_configs | map(attribute='runningConfig') | join('\n') }}"
     parent_running_config: >-
       {{ running_config
-         | regex_search('(?ims)^interface[ \\t]+' ~ (xe_parent | regex_escape) ~ '[ \\t]*\\r?\\n.*?(?=^interface[ \\t]+|\\Z)')
+         | regex_search('(?ims)^interface[ \t]+' ~ (xe_parent | regex_escape) ~ '[ \t]*\r?\n.*?(?=^interface[ \t]+|\Z)')
          | default('', true) }}
   ansible.builtin.assert:
     that:
@@ -150,10 +147,7 @@
 
 - name: "XE PARENT PREFLIGHT: Require no reserved subinterface in running configuration"
   vars:
-    running_config: >-
-      {{ nd4x_xe_parent_diff_configs
-         | map(attribute='runningConfig')
-         | join('\n') }}
+    running_config: "{{ nd4x_xe_parent_diff_configs | map(attribute='runningConfig') | join('\n') }}"
   ansible.builtin.assert:
     that:
       - running_config is not search('(?im)^\\s*interface\\s+' ~ (item | regex_escape) ~ '\\s*$')

@@ -14,7 +14,7 @@
 #   nd_test_xe_fabric_name=<Catalyst fabric, defaults to nd_test_fabric_name>
 #   nd_test_xe_switch_ip=<Catalyst leaf switch IP; unset skips xe.yaml>
 #   nd_test_xe_parent_interface=<Catalyst front-panel port used as the routed parent, default GigabitEthernet1/0/2>
-#   nd_subinterface_managed_xe_tests_enabled=true (required to opt in to either ND 4.x harness XE scenario)
+#   nd_test_subinterface_managed_xe_tests_enabled=true (required to opt in to either ND 4.x harness XE scenario)
 #
 # The parent port must be a plain host port (not a port-channel member or a fabric link); xe.yaml converts it to a routed port for
 # the duration of the run and xe_teardown.yaml resets it to the fabric-default trunk host afterwards, also when the run fails.
@@ -139,7 +139,7 @@
           - nd4x_subinterface_managed_destructive_tests_enabled | bool
         fail_msg: >-
           The overridden harness can delete managed subinterfaces across the fabric.
-          Set nd_subinterface_managed_destructive_tests_enabled=true to run it.
+          Set nd_test_subinterface_managed_destructive_tests_enabled=true to run it.
       when:
         - nd4x_supported | default(false) | bool
         - >-

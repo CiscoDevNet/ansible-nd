@@ -110,7 +110,7 @@ cleanup_config:
 # xe.yaml is skipped when nd_test_xe_switch_ip is unset. The parent port is converted to a routed host for the run and reset to the
 # fabric-default trunk host afterwards; sub-ids 100-103 on it are reserved. Lab-verified on CAMPUS1 Catalyst 9000v leaves against
 # ND 4.2.1.10 and 4.3.1.175.
-# The ND 4.x harness XE scenarios additionally require nd_subinterface_managed_xe_tests_enabled=true; setting it confirms that
+# The ND 4.x harness XE scenarios additionally require nd_test_subinterface_managed_xe_tests_enabled=true; setting it confirms that
 # nd_test_xe_parent_interface is the dedicated test host port (default GigabitEthernet1/0/2). The port must begin as plain,
 # unbundled, and not a fabric-link endpoint, and in the exact IOS-XE fabric-default trunk-host state.
 # Harness sub-IDs 200-204 on that parent are reserved and must
@@ -120,7 +120,7 @@ test_xe_fabric_name: "{{ nd_test_xe_fabric_name | default(test_fabric_name) }}"
 test_xe_switch_ip: "{{ nd_test_xe_switch_ip | default('') }}"
 xe_parent: "{{ nd_test_xe_parent_interface | default('GigabitEthernet1/0/2') }}"
 nd4x_subinterface_managed_xe_tests_enabled: >-
-  {{ nd_subinterface_managed_xe_tests_enabled | default(false) | bool }}
+  {{ nd_test_subinterface_managed_xe_tests_enabled | default(false) | bool }}
 nd4x_xe_reserved_subinterface_ids:
   - 200
   - 201
@@ -227,7 +227,7 @@ xe_cleanup_config:
 # infer that an existing resource is stale harness data or delete it before starting.
 nd4x_subinterface_managed_destructive_tests_enabled: >-
   {{
-    nd_subinterface_managed_destructive_tests_enabled
+    nd_test_subinterface_managed_destructive_tests_enabled
     | default(false)
     | bool
   }}

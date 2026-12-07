@@ -10,7 +10,7 @@
     fail_msg: >-
       The IOS-XE overridden scenario can delete managed subinterfaces across the entire fabric.
       Run it only on a dedicated test fabric with no other managed subinterfaces and set
-      nd_subinterface_managed_destructive_tests_enabled=true.
+      nd_test_subinterface_managed_destructive_tests_enabled=true.
 
 - name: "XE OVERRIDDEN HARNESS PREFLIGHT: Prove the whole XE fabric is within the reserved scope"
   ansible.builtin.include_tasks: nd4x_demo_override_scope_preflight.yaml

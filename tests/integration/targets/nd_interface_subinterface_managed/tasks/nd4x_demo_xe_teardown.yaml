@@ -187,14 +187,7 @@
         method: get
       register: nd4x_xe_teardown_diff
       vars:
-        running: >-
-          {{
-            nd4x_xe_teardown_diff.current.diffConfigs
-            | default(nd4x_xe_teardown_diff.jsondata.diffConfigs | default([]))
-            | map(attribute='runningConfig')
-            | select('defined')
-            | join('\n')
-          }}
+        running: "{{ nd4x_xe_teardown_diff.current.diffConfigs | default(nd4x_xe_teardown_diff.jsondata.diffConfigs | default([])) | map(attribute='runningConfig') | select('defined') | join('\n') }}"
       until: >-
         running is not search('(?im)^\\s*interface\\s+' ~ ((xe_parent ~ '.200') | regex_escape) ~ '\\s*$')
         and running is not search('(?im)^\\s*interface\\s+' ~ ((xe_parent ~ '.201') | regex_escape) ~ '\\s*$')

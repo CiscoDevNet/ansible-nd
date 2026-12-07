@@ -120,10 +120,7 @@
 
 - name: "NX-OS RESERVED PREFLIGHT: Require every reserved interface name to be absent from running configuration"
   vars:
-    running_config: >-
-      {{ nd4x_nxos_reserved_diff_configs
-         | map(attribute='runningConfig')
-         | join('\n') }}
+    running_config: "{{ nd4x_nxos_reserved_diff_configs | map(attribute='runningConfig') | join('\n') }}"
   ansible.builtin.assert:
     that:
       - running_config is not search('(?im)^\\s*interface\\s+' ~ (item | regex_escape) ~ '\\s*$')

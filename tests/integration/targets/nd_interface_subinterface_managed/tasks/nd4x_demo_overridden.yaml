@@ -6,7 +6,7 @@
     fail_msg: >-
       The overridden scenario can delete managed subinterfaces outside its requested configuration.
       Run it only on a dedicated test fabric and set
-      nd_subinterface_managed_destructive_tests_enabled=true.
+      nd_test_subinterface_managed_destructive_tests_enabled=true.
 
 - name: "OVERRIDDEN HARNESS PREFLIGHT: Protect reserved NX-OS subinterface names"
   ansible.builtin.include_tasks: nd4x_demo_nxos_reserved_preflight.yaml

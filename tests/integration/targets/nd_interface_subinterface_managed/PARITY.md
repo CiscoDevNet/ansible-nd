@@ -42,13 +42,13 @@ the corresponding legacy behavior.
   IOS-XE `.200`–`.204`; legacy IDs remain NX-OS `.2`–`.5` and IOS-XE
   `.100`–`.103`.
 - IOS-XE harness scenarios require both `nd_test_xe_switch_ip` and
-  `nd_subinterface_managed_xe_tests_enabled=true`. Setting the opt-in confirms
+  `nd_test_subinterface_managed_xe_tests_enabled=true`. Setting the opt-in confirms
   that the selected parent is the dedicated test host port. The parent must
   begin in the documented IOS-XE fabric-default trunk-host state. The
   preflight rejects incomplete inventories, fabric links, port-channel
   membership, occupied reserved IDs, or a non-default starting policy.
 - Both harness `overridden` cases require
-  `nd_subinterface_managed_destructive_tests_enabled=true` and a complete
+  `nd_test_subinterface_managed_destructive_tests_enabled=true` and a complete
   fabric-wide inventory proving that every managed subinterface is inside the
   reserved scope. The postflight verifies the fabric-wide result. This is an
   intentional additional safety gate for the module's fabric-wide behavior.
@@ -173,7 +173,7 @@ preflight. Run overridden separately only on a dedicated test fabric after
 enabling the destructive-test opt-in.
 
 IOS-XE harness scenarios additionally require
-`nd_subinterface_managed_xe_tests_enabled=true` and the configured test switch
+`nd_test_subinterface_managed_xe_tests_enabled=true` and the configured test switch
 and dedicated parent port, with IDs `.200`–`.204` free. Overridden scenarios
 also require the destructive-test opt-in and a clean full-fabric scope. The
 NX-OS harness state scenarios require their reserved names to be free before
