@@ -314,10 +314,7 @@ class SwitchConfigModel(NDBaseModel):
     use_credential_for_write: bool | None = Field(
         default=None,
         alias="useCredentialForWrite",
-        description=(
-            "Use the supplied discovery credential for LAN access and configuration deployment. "
-            "Supported for normal switch adds on ND 4.2+ and for POAP/pre-provision on ND 4.3.1+."
-        ),
+        description="Use the supplied discovery credential for LAN access and configuration deployment.",
     )
     # Optional fields with defaults
     auth_proto: SnmpV3AuthProtocol = Field(

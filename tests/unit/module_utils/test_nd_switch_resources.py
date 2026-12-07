@@ -378,29 +378,6 @@ def test_request_with_retry_policy_applies_and_restores_settings_on_success_and_
     assert (failing.rest_send.timeout, failing.rest_send.send_interval) == (300, 5)
 
 
-def test_write_credential_selection_is_gated_for_special_operations_by_controller_release():
-    """POAP/pre-provision useCredentialForWrite is 4.3.1+, while normal add is cross-release."""
-    resource = _resource()
-    poap_cfg = _cfg(
-        poap={"serial_number": "POAP1", "hostname": "leaf-poap"},
-        use_credential_for_write=True,
-    )
-    resource.nd.rest_send.controller_version = "4.2.1.10"
-    with pytest.raises(FailJsonError, match="supported for POAP/pre-provision only on ND 4.3.1 or later"):
-        resource._validate_write_credential_capability([poap_cfg])
-
-    resource.nd.rest_send.controller_version = "4.3.1.175"
-    resource._validate_write_credential_capability([poap_cfg])
-
-    resource.nd.rest_send.controller_version = None
-    with pytest.raises(FailJsonError, match="controller version 'unknown'"):
-        resource._validate_write_credential_capability([poap_cfg])
-
-    normal_cfg = _cfg(use_credential_for_write=True)
-    resource.nd.rest_send.controller_version = "4.2.1.10"
-    resource._validate_write_credential_capability([normal_cfg])
-
-
 def test_switch_service_context_api_call_registers_successful_result():
     """api_call sends through the retry wrapper and records result metadata."""
     results = Results()

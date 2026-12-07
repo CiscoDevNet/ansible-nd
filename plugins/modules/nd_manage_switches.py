@@ -102,9 +102,6 @@ options:
             use_credential_for_write:
                 description:
                 - Use the supplied discovery credential for LAN access and configuration deployment.
-                - Supported for normal switch adds on ND 4.2 and later.
-                - Supported for POAP and pre-provision on ND 4.3.1 and later.
-                - Omit this option on ND 4.2 for POAP or pre-provision.
                 type: bool
             role:
                 description:
@@ -276,7 +273,6 @@ extends_documentation_fragment:
 - cisco.nd.modules
 - cisco.nd.check_mode
 notes:
-- This module requires ND 4.2 or higher.
 - POAP operations require POAP and DHCP to be enabled in fabric settings.
 - RMA operations require the old switch to be in a replaceable state.
 - Idempotence for B(Bootstrap) - A bootstrap entry is considered idempotent when

@@ -116,7 +116,6 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manag
 _DISCOVERY_MAX_HOPS: int = 0
 _REQUEST_RETRY_COUNT: int = 1
 _REQUEST_RETRY_DELAY: int = 1
-_SPECIAL_WRITE_CREDENTIAL_MIN_VERSION = (4, 3, 1)
 _REQUEST_ERRORS = (NDModuleError, TypeError, ValueError)
 _MODEL_ERRORS = (ValidationError, TypeError, ValueError)
 _OUTPUT_CONVERSION_ERRORS = (AttributeError, TypeError, ValueError)
@@ -2904,43 +2903,6 @@ class NDSwitchResourceModule:
             self.nd.module.fail_json(msg=msg)
 
     @staticmethod
-    def _parse_controller_version(version: Any) -> tuple[int, int, int] | None:
-        """Return the release tuple from an ND build version."""
-        if not version:
-            return None
-        parts = str(version).split(".")
-        try:
-            if len(parts) < 3:
-                return None
-            return int(parts[0]), int(parts[1]), int(parts[2])
-        except (IndexError, TypeError, ValueError):
-            return None
-
-    def _validate_write_credential_capability(self, configs: list["SwitchConfigModel"]) -> None:
-        """Reject unsupported POAP/pre-provision write-credential requests before writes."""
-        special_configs = [
-            cfg
-            for cfg in configs
-            if cfg.operation_type in ("poap", "preprovision", "swap") and cfg.use_credential_for_write is not None
-        ]
-        if not special_configs:
-            return
-
-        version = self._parse_controller_version(self.nd.rest_send.controller_version)
-        if version is not None and version >= _SPECIAL_WRITE_CREDENTIAL_MIN_VERSION:
-            return
-
-        operations = ", ".join(f"{cfg.operation_type} ({cfg.seed_ip})" for cfg in special_configs)
-        detected = self.nd.rest_send.controller_version or "unknown"
-        self.nd.module.fail_json(
-            msg=(
-                "use_credential_for_write is supported for POAP/pre-provision only on ND 4.3.1 or later; "
-                f"controller version '{detected}' cannot accept it for: {operations}. "
-                "Omit the option on ND 4.2."
-            )
-        )
-
-    @staticmethod
     def _capability_validation_configs(plan: "SwitchPlan") -> list["SwitchConfigModel"]:
         """
         # Summary
@@ -3212,7 +3174,6 @@ class NDSwitchResourceModule:
 
         # --- Validate & classify ------------------------------------------------
         proposed_config = SwitchDiffEngine.validate_configs(self.config, self.state, self.nd, self.log)
-        self._validate_write_credential_capability(proposed_config)
 
         # Enforce state constraints
         rma_configs = [c for c in proposed_config if c.operation_type == "rma"]
