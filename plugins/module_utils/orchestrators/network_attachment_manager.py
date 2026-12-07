@@ -82,7 +82,6 @@ class NetworkAttachmentManager:
     attachment_query_page_size = 10000
     managed_instance_fields = {"dpuSecure", "dpuAffinity", "sviEnabled", "switchRouteTargetImport", "switchRouteTargetExport", "isActive"}
     instance_reset_defaults = {"dpuSecure": False, "sviEnabled": True}
-    reset_instance_values_intent_key = "_resetInstanceValues"
 
     def __init__(self, coordinator: Any):
         self.coordinator = coordinator
@@ -524,7 +523,12 @@ class NetworkAttachmentManager:
                         raise ValueError(f"Cannot safely update Network '{key[0]}' on inferred vPC peer '{key[1]}': its saved interfaces are unknown.")
                     have = instance_values(current_payload.get("instanceValues"), NetworkAttachmentInstanceValuesModel)
                     want = desired_payload.get("instanceValues") or {}
-                    if any(
+                    retains_options = any(
+                        not NetworkAttachmentManager._empty_equivalent(value)
+                        and (field not in NetworkAttachmentManager.instance_reset_defaults or value != NetworkAttachmentManager.instance_reset_defaults[field])
+                        for field, value in want.items()
+                    )
+                    if not retains_options and any(
                         not NetworkAttachmentManager._empty_equivalent(value) and NetworkAttachmentManager._empty_equivalent(want.get(key))
                         for key, value in have.items()
                     ):
@@ -538,17 +542,7 @@ class NetworkAttachmentManager:
                                 f"Network '{key[0]}' attachment on '{key[1]}' cannot safely reset options with unrecognized saved fields: "
                                 + ", ".join(sorted(unknown))
                             )
-                        if any(
-                            not NetworkAttachmentManager._empty_equivalent(value)
-                            and (
-                                field not in NetworkAttachmentManager.instance_reset_defaults
-                                or value != NetworkAttachmentManager.instance_reset_defaults[field]
-                            )
-                            for field, value in want.items()
-                        ):
-                            desired_payload[NetworkAttachmentManager.reset_instance_values_intent_key] = True
-                        else:
-                            desired_payload["instanceValues"] = {}
+                        desired_payload["instanceValues"] = {}
                 payloads.append(desired_payload)
         return payloads
 
@@ -798,33 +792,21 @@ class NetworkAttachmentManager:
             deploy_target_count=len(deploy_targets),
         )
         if getattr(getattr(self.coordinator, "module", None), "check_mode", False):
-            resets: list[dict[str, Any]] = []
-            payloads = self._payloads_for_controller(payloads, None, instance_value_resets=resets, convert_interfaces=False)
             self._trace("network_attachment_post_check_mode", payload_count=len(payloads), deploy_target_count=len(deploy_targets))
-            trace = {
+            return {
                 "changed": True,
                 "failed": False,
                 "deploy_targets": deploy_targets,
                 "payloads": payloads,
                 "check_mode_attachment_payloads": payloads,
             }
-            if resets:
-                trace["check_mode_instance_value_reset_payloads"] = resets
-            return trace
         orchestrator, results = self.coordinator._new_network_orchestrator(module_args, strategy)
         controller_version = getattr(getattr(orchestrator, "rest_send", None), "controller_version", None)
         payloads = self._prepare_attachment_payloads(strategy, payloads)
-        resets = []
-        payloads = self._payloads_for_controller(payloads, controller_version, instance_value_resets=resets)
+        payloads = self._payloads_for_controller(payloads, controller_version)
         request = NetworkAttachDetachPayloadModel(attachments=[NetworkAttachmentModel(**payload) for payload in payloads])
         self.validate_attachment_interfaces(orchestrator, strategy, payloads)
         endpoint = orchestrator._make_endpoint(self._attachments_post_endpoint_cls(strategy))
-        if resets:
-            # ND merges nonempty option maps, so removing a value needs an empty-map reset first.
-            reset_request = NetworkAttachDetachPayloadModel(attachments=[NetworkAttachmentModel(**payload) for payload in resets])
-            self._trace("network_attachment_instance_values_reset", payload_count=len(resets))
-            reset_response = orchestrator._request(path=endpoint.path, verb=endpoint.verb, data=reset_request.to_payload(), operation_type=operation_type)
-            self._raise_on_failed_results(reset_response, "Network attachment option reset failed")
         response = orchestrator._request(
             path=endpoint.path,
             verb=endpoint.verb,
@@ -911,19 +893,13 @@ class NetworkAttachmentManager:
     def _payloads_for_controller(
         payloads: list[dict[str, Any]],
         controller_version: str | None,
-        *,
-        instance_value_resets: list[dict[str, Any]] | None = None,
-        convert_interfaces: bool = True,
     ) -> list[dict[str, Any]]:
-        """Copy final payloads, normalize interface modes and collect any required option-reset batch."""
+        """Copy final payloads and normalize interface modes for the controller."""
         converted = []
         for payload in payloads:
             item = dict(payload)
-            reset = item.pop(NetworkAttachmentManager.reset_instance_values_intent_key, False)
-            if convert_interfaces and "interfaces" in item:
+            if "interfaces" in item:
                 item["interfaces"] = NetworkAttachmentManager._interfaces_for_controller(item.get("interfaces"), controller_version)
-            if reset and instance_value_resets is not None:
-                instance_value_resets.append({**item, "instanceValues": {}})
             converted.append(item)
         return converted
 

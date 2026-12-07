@@ -243,7 +243,6 @@ options:
               - Switch-specific attachment options.
               - In V(merged), omitted options retain saved writable values; an empty dictionary resets the options.
               - In V(replaced) and V(overridden), omitted options reset to defaults or are cleared, including route-target lists.
-              - Clearing saved options can require two batched writes to reset and restore the effective options before optional deployment.
             type: dict
             suboptions:
               dpu_secure:
@@ -257,11 +256,11 @@ options:
                 description: Set the SVI administrative state when an SVI exists.
                 type: bool
               switch_route_target_import:
-                description: Switch-level route-target import values for VXLAN Networks.
+                description: Switch-level import route targets for VXLAN Network attachments on switches with the Border or Border Gateway role.
                 type: list
                 elements: str
               switch_route_target_export:
-                description: Switch-level route-target export values for VXLAN Networks.
+                description: Switch-level export route targets for VXLAN Network attachments on switches with the Border or Border Gateway role.
                 type: list
                 elements: str
               is_active:

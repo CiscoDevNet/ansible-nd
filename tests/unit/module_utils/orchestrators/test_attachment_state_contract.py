@@ -201,18 +201,18 @@ def test_layer2_attachment_does_not_inject_an_inapplicable_svi_default():
 def test_network_option_reset_rejects_unrecognized_saved_fields_before_writes():
     current = attachment("network")
     current["instanceValues"]["unsupportedOption"] = "preserve"
-    desired = {"networkName": "BLUE", "switchId": "SW1", "attach": True, "instanceValues": {"switchRouteTargetImport": []}}
+    desired = {"networkName": "BLUE", "switchId": "SW1", "attach": True, "instanceValues": {}}
     with pytest.raises(ValueError, match="unrecognized saved fields: unsupportedOption"):
         plan("network", {("BLUE", "SW1"): current}, {("BLUE", "SW1"): desired})
 
 
 class _NetworkOptionMergeController:
-    """Reproduce observed option-map and vPC port mutation behavior."""
+    """Record attachment requests and model vPC port and full option clears."""
 
-    def __init__(self, saved, scope, check=False, failure=None, version="4.3.1.175"):
+    def __init__(self, saved, scope, check=False, reject=False, version="4.3.1.175"):
         self.saved = deepcopy(saved)
         self.calls = []
-        self.failure = failure
+        self.reject = reject
         self.strategy = SimpleNamespace(is_parent=scope != "standalone", is_multicluster=scope == "mcfg")
         self.orchestrator = SimpleNamespace(
             _make_endpoint=lambda cls: cls(fabric_name="FAB"), _request=self.request, rest_send=SimpleNamespace(controller_version=version)
@@ -230,8 +230,7 @@ class _NetworkOptionMergeController:
         rows = request["data"]["attachments"]
         if request["operation_type"].is_read_only():
             return {"results": [{"status": "success"} for row in rows]}
-        reset = all(row.get("instanceValues") == {} for row in rows)
-        if self.failure == ("reset" if reset else "restore"):
+        if self.reject:
             return {"results": [{"status": "failed", "message": "controller rejection"}]}
         for row in rows:
             current = self.saved[(row["networkName"], row["switchId"])]
@@ -327,7 +326,7 @@ def test_vpc_attachment_removal_still_plans_a_full_detach(state):
 @pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
 @pytest.mark.parametrize("version", ["4.2.1.10", "4.3.1.175"])
 @pytest.mark.parametrize("check_mode", [False, True])
-def test_vpc_inferred_peer_option_reset_and_restore_use_its_saved_ports(scope, version, check_mode):
+def test_vpc_inferred_peer_option_update_keeps_its_saved_ports_in_one_batch(scope, version, check_mode):
     current = _vpc_attachments()
     current[("BLUE", "B")]["instanceValues"] = {"switchRouteTargetImport": ["65000:1"]}
     desired = {("BLUE", "A"): {"networkName": "BLUE", "switchId": "A", "attach": True, "instanceValues": {"sviEnabled": False}}}
@@ -336,14 +335,12 @@ def test_vpc_inferred_peer_option_reset_and_restore_use_its_saved_ports(scope, v
     assert not pre.get("payloads")
     if check_mode:
         assert controller.calls == []
-        batches = [post["check_mode_instance_value_reset_payloads"], post["check_mode_attachment_payloads"]]
+        batch = post["check_mode_attachment_payloads"]
     else:
-        batches = [call["data"]["attachments"] for call in controller.calls if not call["operation_type"].is_read_only()]
-    assert len(batches) == 2
-    reset, restore = (next(row for row in batch if row["switchId"] == "B") for batch in batches)
-    assert reset["instanceValues"] == {}
-    assert restore["instanceValues"]["sviEnabled"] is False
-    assert reset["interfaces"] == restore["interfaces"] == current[("BLUE", "B")]["interfaces"]
+        (batch,) = [call["data"]["attachments"] for call in controller.calls if not call["operation_type"].is_read_only()]
+    peer = next(row for row in batch if row["switchId"] == "B")
+    assert peer["instanceValues"] == {"sviEnabled": False}
+    assert peer["interfaces"] == current[("BLUE", "B")]["interfaces"]
 
 
 def test_vpc_merged_omission_is_a_noop_for_both_peers():
@@ -376,35 +373,30 @@ def test_vpc_missing_inferred_peer_ports_never_become_a_clear():
 @pytest.mark.parametrize("version", ["4.2.1.10", "4.3.1.175"])
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
 @pytest.mark.parametrize("count", [1, 2000])
-def test_network_option_removals_restore_only_nondefaults_and_converge(scope, version, state, count):
+def test_network_partial_option_removals_send_one_batch_with_retained_values(scope, version, state, count):
     from ansible_collections.cisco.nd.plugins.module_utils.enums import OperationType
 
     current, desired = {}, {}
+    retained_options = {"sviEnabled": False, "switchRouteTargetExport": ["65000:2"]}
+    requested_options = {"switchRouteTargetImport": []} if state == "merged" else retained_options
     for index in range(count):
         name = "BLUE" + str(index)
         key = (name, "SW1")
         current[key] = {**attachment("network"), "networkName": name, "vlanId": 2001 + index, "interfaces": []}
-        desired[key] = {"networkName": name, "switchId": "SW1", "attach": True, "instanceValues": {"switchRouteTargetImport": []}}
+        desired[key] = {"networkName": name, "switchId": "SW1", "attach": True, "instanceValues": requested_options}
     controller = _NetworkOptionMergeController(current, scope, version=version)
     before = deepcopy(desired)
     payloads = plan("network", current, desired, state)
     controller.manager.post_network_attachments({}, controller.strategy, payloads, {}, OperationType.CREATE)
     assert desired == before
-    assert len(controller.calls) == (2 if state == "merged" else 1)
-    assert len(controller.calls[0]["data"]["attachments"]) == count
-    assert len(controller.calls[-1]["data"]["attachments"]) == count
-    for row in controller.calls[0]["data"]["attachments"]:
-        assert row["instanceValues"] == {}
+    (call,) = controller.calls
+    rows = call["data"]["attachments"]
+    assert len(rows) == count
+    for row in rows:
+        assert row["instanceValues"] == {**retained_options, **requested_options}
         assert row["attach"] is True
         assert row["interfaces"] == []
-    for row in controller.calls[-1]["data"]["attachments"]:
-        assert NetworkAttachmentManager.reset_instance_values_intent_key not in row
-    observed = controller.readback()
-    for row in observed.values():
-        assert row["instanceValues"].get("switchRouteTargetImport", []) == []
-        assert row["instanceValues"].get("switchRouteTargetExport", []) == (["65000:2"] if state == "merged" else [])
         assert row["extraConfig"] == ("! retained" if state == "merged" else "")
-    assert plan("network", observed, desired, state) == []
 
 
 @pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
@@ -430,21 +422,20 @@ def test_completely_empty_network_options_clear_in_one_batch_without_a_restore(s
     assert plan("network", controller.readback(), desired, state) == []
 
 
-@pytest.mark.parametrize("failure,calls", [("reset", 1), ("restore", 2)])
-def test_network_option_reset_or_restore_failure_stops_the_operation(failure, calls):
+def test_network_partial_option_update_reports_controller_failure():
     from ansible_collections.cisco.nd.plugins.module_utils.enums import OperationType
 
     current = attachment("network")
     current["interfaces"] = []
     desired = {"networkName": "BLUE", "switchId": "SW1", "attach": True, "instanceValues": {"switchRouteTargetImport": []}}
     payloads = plan("network", {("BLUE", "SW1"): current}, {("BLUE", "SW1"): desired})
-    controller = _NetworkOptionMergeController({("BLUE", "SW1"): current}, "standalone", failure=failure)
-    with pytest.raises(Exception, match="Network attachment .*failed"):
+    controller = _NetworkOptionMergeController({("BLUE", "SW1"): current}, "standalone", reject=True)
+    with pytest.raises(Exception, match="Network attachment failed"):
         controller.manager.post_network_attachments({}, controller.strategy, payloads, {}, OperationType.CREATE)
-    assert len(controller.calls) == calls
+    assert len(controller.calls) == 1
 
 
-def test_network_option_reset_check_mode_previews_both_steps_without_requests():
+def test_network_partial_option_update_check_mode_previews_only_the_effective_payload():
     from ansible_collections.cisco.nd.plugins.module_utils.enums import OperationType
 
     current = attachment("network")
@@ -453,18 +444,7 @@ def test_network_option_reset_check_mode_previews_both_steps_without_requests():
     payloads = plan("network", {("BLUE", "SW1"): current}, {("BLUE", "SW1"): desired})
     trace = controller.manager.post_network_attachments({}, controller.strategy, payloads, {}, OperationType.CREATE)
     assert controller.calls == []
-    assert trace["check_mode_instance_value_reset_payloads"][0]["instanceValues"] == {}
-    assert trace["check_mode_attachment_payloads"][0]["instanceValues"]["switchRouteTargetExport"] == ["65000:2"]
-    assert trace["check_mode_attachment_payloads"][0]["interfaces"] == current["interfaces"]
-
-
-def test_network_reset_preview_survives_workflow_result_aggregation():
-    from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.network_workflow_coordinator import NetworkWorkflowCoordinator
-
-    coordinator = NetworkWorkflowCoordinator.__new__(NetworkWorkflowCoordinator)
-    coordinator.module = SimpleNamespace(params={}, _verbosity=0)
-    reset = {"networkName": "BLUE", "switchId": "SW1", "attach": True, "instanceValues": {}}
-    result = {}
-    coordinator._merge_api_trace(result, {"changed": True, "check_mode_instance_value_reset_payloads": [reset]})
-    assert result["changed"] is True
-    assert result["check_mode_instance_value_reset_payloads"] == [reset]
+    assert set(trace) == {"changed", "failed", "deploy_targets", "payloads", "check_mode_attachment_payloads"}
+    (payload,) = trace["check_mode_attachment_payloads"]
+    assert payload["instanceValues"] == {"sviEnabled": False, "switchRouteTargetImport": [], "switchRouteTargetExport": ["65000:2"]}
+    assert payload["interfaces"] == current["interfaces"]

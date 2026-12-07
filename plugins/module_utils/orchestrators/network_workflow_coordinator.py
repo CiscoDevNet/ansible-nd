@@ -970,7 +970,7 @@ class NetworkWorkflowCoordinator:
             result["changed"] = True
         if trace.get("failed") or final.get("failed"):
             result["failed"] = True
-        for key in ("check_mode_attachment_payloads", "check_mode_instance_value_reset_payloads", "check_mode_deploy_payloads"):
+        for key in ("check_mode_attachment_payloads", "check_mode_deploy_payloads"):
             payloads = trace.get(key)
             if payloads:
                 result.setdefault(key, [])
