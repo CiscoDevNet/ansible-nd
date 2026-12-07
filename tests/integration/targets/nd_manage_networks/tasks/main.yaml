@@ -2,7 +2,7 @@
 - name: Select the tag-driven ND 4.x harness without running the legacy suite
   ansible.builtin.set_fact:
     nd4x_network_harness_only: >-
-      {{ ansible_run_tags | default(['all']) | intersect(["nd4x","nd4x_preflight","nd4x_merged","nd4x_replaced","nd4x_gathered","nd4x_deleted","nd4x_overridden","nd4x_staged","nd4x_attachments","nd4x_properties","nd4x_negative","nd4x_pvlan"]) | length > 0 }}
+      {{ ansible_run_tags | default(['all']) | intersect(["nd4x","nd4x_preflight","nd4x_merged","nd4x_replaced","nd4x_gathered","nd4x_deleted","nd4x_overridden","nd4x_staged","nd4x_staged_vpc","nd4x_attachments","nd4x_properties","nd4x_negative","nd4x_pvlan"]) | length > 0 }}
     nd4x_network_run_cases: "{{ ansible_run_tags | default(['all']) | difference(['nd4x_preflight']) | select('match', '^nd4x($|_)') | list | length > 0 }}"
     nd4x_network_run_id: "{{ nd_network_harness_run_id | default(lookup('ansible.builtin.password', '/dev/null', length=8, chars=['ascii_lowercase', 'digits'])) }}"
   tags: [always]
@@ -69,13 +69,24 @@
     apply:
       tags: [nd4x, nd4x_preflight, nd4x_merged, nd4x_replaced, nd4x_gathered, nd4x_deleted, nd4x_overridden, nd4x_staged, nd4x_attachments, nd4x_properties, nd4x_negative, nd4x_pvlan]
   tags: [never, nd4x, nd4x_preflight, nd4x_merged, nd4x_replaced, nd4x_gathered, nd4x_deleted, nd4x_overridden, nd4x_staged, nd4x_attachments, nd4x_properties, nd4x_negative, nd4x_pvlan]
-  when: nd4x_network_harness_only | bool
+  when:
+    - nd4x_network_harness_only | bool
+    - "'nd4x_staged_vpc' not in ansible_run_tags"
+
+- name: Run the isolated staged vPC port-clear regression
+  ansible.builtin.include_tasks:
+    file: nd4x_staged_vpc.yaml
+    apply:
+      tags: [nd4x_staged_vpc]
+  tags: [never, nd4x_staged_vpc]
+  when: "'nd4x_staged_vpc' in ansible_run_tags"
 
 - name: Run and clean up the ND 4.x network harness
   when:
     - nd4x_network_harness_only | bool
     - nd4x_network_supported | default(false) | bool
     - nd4x_network_run_cases | bool
+    - "'nd4x_staged_vpc' not in ansible_run_tags"
   tags: [never]
   environment:
     ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"

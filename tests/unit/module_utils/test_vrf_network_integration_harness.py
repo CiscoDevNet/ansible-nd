@@ -393,6 +393,27 @@ def test_tag_selection_keeps_state_includes_isolated_and_cleanup_selected(resour
     assert cleanup["apply"]["tags"] == ["always"]
 
 
+def test_staged_vpc_tag_selects_only_the_fixture_case_without_harness_cleanup():
+    target, variables, templar = fixture_context("network", "standalone", "4.3.1")
+    del templar
+    tasks = yaml.safe_load((target / "tasks/main.yaml").read_text())
+    tags = ["nd4x_staged_vpc"]
+    variables["ansible_run_tags"] = tags
+    facts = tasks[0]["ansible.builtin.set_fact"]
+    variables.update(Templar(loader=DataLoader(), variables=variables).template(facts))
+    variables["nd4x_network_supported"] = True
+    variables["nd4x_network_ownership_claimed"] = True
+    assert to_bool(variables["nd4x_network_harness_only"])
+    outer = next(task for task in tasks if "always" in task)
+    assert not assert_conditions(outer["when"], variables)
+    loader = DataLoader()
+    block = Block.load(data={"block": tasks}, loader=loader, variable_manager=VariableManager(loader=loader))
+    case = next(task for task in walk_tasks(block) if task.args.get("file", task.args.get("_raw_params")) == "nd4x_staged_vpc.yaml")
+    assert case.evaluate_tags(tags, [], {})
+    assert not case.evaluate_tags(["nd4x"], [], {})
+    assert not case.evaluate_tags(["nd4x_staged"], [], {})
+
+
 def assert_conditions(conditions, variables):
     """Evaluate the target's real safety expressions with Ansible's evaluator."""
     loader = DataLoader()
