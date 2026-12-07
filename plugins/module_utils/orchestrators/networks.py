@@ -1235,7 +1235,8 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
             payload = self._parent_definition_payload(payload)
         l3_data = payload.get("l3Data")
         if isinstance(l3_data, dict) and model_instance.network_mode != NetworkMode.LAYER2.value:
-            # ND requires key omission to clear a gateway.
+            # Gateway fields are optional in a replacement PUT and require an address
+            # with a prefix when present. Omit the key to encode an explicit clear.
             for field in ("gatewayIpv4Address", "gatewayIpv6Address"):
                 if l3_data.get(field) == "":
                     l3_data.pop(field)
