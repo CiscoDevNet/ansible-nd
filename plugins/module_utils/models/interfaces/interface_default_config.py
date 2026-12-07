@@ -267,6 +267,7 @@ class InterfaceDefaultConfig(NDNestedModel):
         switch_interfaces: list[tuple[str, str]],
         omit_description: bool = False,
         retain_auto_negotiation: bool = False,
+        port_type_edge_trunk: bool = True,
     ) -> dict:
         """
         # Summary
@@ -278,12 +279,16 @@ class InterfaceDefaultConfig(NDNestedModel):
         needs it, since it leaves an omitted field untouched. `EthernetBaseOrchestrator._normalize_interfaces` sends the template
         body first and switches to `omit_description=True` for the rest of the run when the controller answers with that rejection.
 
+        `port_type_edge_trunk` is the `portTypeEdgeTrunk` value of the trunk default for the switch role the request targets
+        (`trunk_edge_port_default`): one request carries one policy, so the caller groups aggregation switches apart (issue #728).
+
         ## Raises
 
         None
         """
         instance = cls()
         payload = instance.to_payload()
+        payload["configData"]["networkOS"]["policy"]["portTypeEdgeTrunk"] = port_type_edge_trunk
         if retain_auto_negotiation:
             payload["configData"]["networkOS"]["policy"]["extraConfig"] = RETAIN_AUTO_NEGOTIATION_CONFIG
         if omit_description:
@@ -324,7 +329,7 @@ class InterfaceDefaultConfig(NDNestedModel):
         }
 
     @classmethod
-    def to_reset_payload(cls, interface_name: str, switch_id: str, retain_auto_negotiation: bool = False) -> dict:
+    def to_reset_payload(cls, interface_name: str, switch_id: str, retain_auto_negotiation: bool = False, port_type_edge_trunk: bool = True) -> dict:
         """
         # Summary
 
@@ -336,6 +341,9 @@ class InterfaceDefaultConfig(NDNestedModel):
         `policyType: "trunkHost"` and the template-required `allowedVlans: "none"` is sufficient to land the interface in the
         same logical state as the normalize template — minus the persisted Class C fields, which clear to null. Lab-verified on
         ND 4.2.1 and 4.3.1.
+
+        With `port_type_edge_trunk` false (the trunk default of an aggregation switch, issue #728) the body names
+        `portTypeEdgeTrunk: false`; otherwise the key is omitted and ND fills the template default.
 
         ## Raises
 
@@ -357,6 +365,10 @@ class InterfaceDefaultConfig(NDNestedModel):
             "interfaceType": "ethernet",
             "switchId": switch_id,
         }
+        if not port_type_edge_trunk:
+            # The PUT fills an omitted field with the template default (`true`), which is not the default of an aggregation switch
+            # (issue #728; lab-verified 2026-12-02 on ND 4.2.1 and 4.3.1). Every other role keeps the body without the key.
+            payload["configData"]["networkOS"]["policy"]["portTypeEdgeTrunk"] = False
         if retain_auto_negotiation:
             payload["configData"]["networkOS"]["policy"].update(
                 {
