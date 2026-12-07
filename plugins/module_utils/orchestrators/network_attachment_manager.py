@@ -459,8 +459,12 @@ class NetworkAttachmentManager:
         """Add vPC peer attachments from attachment-query rows."""
 
         def preserve_peer_interfaces(peer_payload: dict[str, Any], peer_detail: dict[str, Any]) -> None:
-            if "interfaces" in peer_payload:
-                peer_payload["interfaces"] = deepcopy(peer_detail.get("interfaces") or [])
+            saved_interfaces = peer_detail.get("interfaces")
+            if peer_detail.get("attach") is True:
+                # Carry the peer's own port intent across both phases, even when the source omits interfaces.
+                peer_payload["interfaces"] = deepcopy(saved_interfaces) if isinstance(saved_interfaces, list) else None
+            elif "interfaces" in peer_payload:
+                peer_payload["interfaces"] = deepcopy(saved_interfaces or [])
 
         return expand_desired_attachments_with_vpc_peers(
             desired,
@@ -515,6 +519,9 @@ class NetworkAttachmentManager:
             )
             if current_payload is None or NetworkAttachmentManager._attachment_changed(current_payload, desired_payload):
                 if current_payload is not None:
+                    # None is set by inference when the controller did not report the peer's bindings.
+                    if "interfaces" in desired_payload and desired_payload["interfaces"] is None:
+                        raise ValueError(f"Cannot safely update Network '{key[0]}' on inferred vPC peer '{key[1]}': its saved interfaces are unknown.")
                     have = instance_values(current_payload.get("instanceValues"), NetworkAttachmentInstanceValuesModel)
                     want = desired_payload.get("instanceValues") or {}
                     if any(
@@ -567,8 +574,12 @@ class NetworkAttachmentManager:
                 # Inferred peers do not authorize clearing omitted ports.
                 if explicit_interface_keys is not None and key not in explicit_interface_keys:
                     continue
+                saved = current[key]
                 requested = desired[key] if "interfaces" in desired[key] else {**desired[key], "interfaces": []}
-                if NetworkAttachmentManager._has_removed_ports(current[key], requested):
+                # ND detaches both vPC peers. Clear ports on a retained member in place instead.
+                if requested["interfaces"] == [] and saved.get("peerSwitchId"):
+                    continue
+                if NetworkAttachmentManager._has_removed_ports(saved, requested):
                     detach_keys.add(key)
         payloads = []
         for name, switch_id in sorted(detach_keys):

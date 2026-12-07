@@ -207,7 +207,7 @@ def test_network_option_reset_rejects_unrecognized_saved_fields_before_writes():
 
 
 class _NetworkOptionMergeController:
-    """Reproduce the observed nonempty-map merge and empty-map reset contract."""
+    """Reproduce observed option-map and vPC port mutation behavior."""
 
     def __init__(self, saved, scope, check=False, failure=None, version="4.3.1.175"):
         self.saved = deepcopy(saved)
@@ -221,18 +221,24 @@ class _NetworkOptionMergeController:
             SimpleNamespace(
                 module=SimpleNamespace(check_mode=check),
                 _new_network_orchestrator=lambda *_args: (self.orchestrator, None),
-                _finalize_api_trace=lambda *_args: {"changed": True},
+                _finalize_api_trace=lambda _results, targets: {"changed": True, "deploy_targets": targets},
             )
         )
 
     def request(self, **request):
         self.calls.append(deepcopy(request))
         rows = request["data"]["attachments"]
+        if request["operation_type"].is_read_only():
+            return {"results": [{"status": "success"} for row in rows]}
         reset = all(row.get("instanceValues") == {} for row in rows)
         if self.failure == ("reset" if reset else "restore"):
             return {"results": [{"status": "failed", "message": "controller rejection"}]}
         for row in rows:
             current = self.saved[(row["networkName"], row["switchId"])]
+            if row["attach"] is False and current.get("peerSwitchId"):
+                peer = self.saved[(row["networkName"], current["peerSwitchId"])]
+                current.update(attach=False, interfaces=[])
+                peer.update(attach=False, interfaces=[])
             values = row.get("instanceValues")
             if values == {}:
                 current["instanceValues"] = {}
@@ -247,6 +253,123 @@ class _NetworkOptionMergeController:
             if row.get("instanceValues", {}).get("sviEnabled") is True:
                 row["instanceValues"].pop("sviEnabled")
         return observed
+
+
+def _vpc_attachments():
+    return {
+        ("BLUE", switch): {
+            "networkName": "BLUE",
+            "switchId": switch,
+            "peerSwitchId": peer,
+            "vlanId": 2450,
+            "attach": True,
+            "interfaces": [{"mode": "trunk", "interfaceRange": port, "nativeVlan": native}],
+        }
+        for switch, peer, port, native in [("A", "B", "Ethernet1/1", False), ("B", "A", "Ethernet1/9", True)]
+    }
+
+
+def _apply_vpc_phases(controller, state, desired, observed):
+    manager = controller.manager
+    args = {"state": state, "config": [{"network_name": "BLUE", "deploy": False}]}
+    details = list(observed.values())
+    pre = manager.apply_phase(args, controller.strategy, "pre", desired, ["BLUE"], observed, details)
+    current = manager.attachment_map_after_detach(observed, pre.get("payloads", []))
+    post = manager.apply_phase(args, controller.strategy, "post", pre.get("desired", desired), ["BLUE"], current, details)
+    return pre, post
+
+
+@pytest.mark.parametrize("state", ["replaced", "overridden", "staged"])
+@pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("intent", ["omitted", "empty", "peer_explicit"])
+def test_vpc_authoritative_port_clear_updates_only_explicit_attachments_without_detaching(state, scope, check_mode, intent):
+    current = _vpc_attachments()
+    source = {"networkName": "BLUE", "switchId": "A", "attach": True}
+    if intent == "empty":
+        source["interfaces"] = []
+    desired = {("BLUE", "A"): source}
+    expected_targets = ["A"]
+    if intent == "peer_explicit":
+        desired[("BLUE", "B")] = {**source, "switchId": "B"}
+        expected_targets.append("B")
+
+    controller = _NetworkOptionMergeController(current, scope, check=check_mode)
+    pre, post = _apply_vpc_phases(controller, state, desired, current)
+    assert not pre.get("payloads")
+    assert not pre.get("deploy_targets")
+    assert [row["switchId"] for row in post["payloads"]] == expected_targets
+    assert all(row["attach"] is True and row["interfaces"] == [] and row["vlanId"] == 2450 for row in post["payloads"])
+    assert post["deploy_targets"] == {}
+    if check_mode:
+        assert controller.calls == []
+        assert controller.readback() == current
+    else:
+        (call,) = controller.calls
+        assert [row["switchId"] for row in call["data"]["attachments"]] == expected_targets
+        assert all(row["attach"] is True and row["interfaces"] == [] for row in call["data"]["attachments"])
+        observed = controller.readback()
+        assert all(row["attach"] is True for row in observed.values())
+        assert observed[("BLUE", "A")]["interfaces"] == []
+        assert observed[("BLUE", "B")]["interfaces"] == ([] if intent == "peer_explicit" else current[("BLUE", "B")]["interfaces"])
+        controller.calls.clear()
+        pre, post = _apply_vpc_phases(controller, state, desired, observed)
+        assert not pre.get("payloads") and not post.get("payloads") and not controller.calls
+
+
+@pytest.mark.parametrize("state", ["replaced", "overridden", "staged", "deleted"])
+def test_vpc_attachment_removal_still_plans_a_full_detach(state):
+    current = _vpc_attachments()
+    payloads = NetworkAttachmentManager.planned_detach_payloads(state, [{"network_name": "BLUE"}], current, {})
+    assert payloads == [{"networkName": "BLUE", "switchId": switch, "vlanId": 2450, "attach": False} for switch in ("A", "B")]
+
+
+@pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
+@pytest.mark.parametrize("version", ["4.2.1.10", "4.3.1.175"])
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_vpc_inferred_peer_option_reset_and_restore_use_its_saved_ports(scope, version, check_mode):
+    current = _vpc_attachments()
+    current[("BLUE", "B")]["instanceValues"] = {"switchRouteTargetImport": ["65000:1"]}
+    desired = {("BLUE", "A"): {"networkName": "BLUE", "switchId": "A", "attach": True, "instanceValues": {"sviEnabled": False}}}
+    controller = _NetworkOptionMergeController(current, scope, check=check_mode, version=version)
+    pre, post = _apply_vpc_phases(controller, "staged", desired, current)
+    assert not pre.get("payloads")
+    if check_mode:
+        assert controller.calls == []
+        batches = [post["check_mode_instance_value_reset_payloads"], post["check_mode_attachment_payloads"]]
+    else:
+        batches = [call["data"]["attachments"] for call in controller.calls if not call["operation_type"].is_read_only()]
+    assert len(batches) == 2
+    reset, restore = (next(row for row in batch if row["switchId"] == "B") for batch in batches)
+    assert reset["instanceValues"] == {}
+    assert restore["instanceValues"]["sviEnabled"] is False
+    assert reset["interfaces"] == restore["interfaces"] == current[("BLUE", "B")]["interfaces"]
+
+
+def test_vpc_merged_omission_is_a_noop_for_both_peers():
+    current = _vpc_attachments()
+    desired = {("BLUE", "A"): {"networkName": "BLUE", "switchId": "A", "attach": True}}
+    controller = _NetworkOptionMergeController(current, "standalone")
+    pre, post = _apply_vpc_phases(controller, "merged", desired, current)
+    assert not pre.get("payloads") and not post.get("payloads") and not controller.calls
+
+
+def test_vpc_missing_inferred_peer_ports_never_become_a_clear():
+    current = _vpc_attachments()
+    current[("BLUE", "A")]["interfaces"] = []
+    current[("BLUE", "B")].pop("interfaces")
+    source = {"networkName": "BLUE", "switchId": "A", "attach": True}
+    desired = {("BLUE", "A"): source}
+    controller = _NetworkOptionMergeController(current, "mcfg")
+
+    for state in ("merged", "staged"):
+        pre, post = _apply_vpc_phases(controller, state, desired, current)
+        assert not pre.get("payloads") and not post.get("payloads") and not controller.calls
+
+    source["instanceValues"] = {"sviEnabled": False}
+    with pytest.raises(ValueError, match="inferred vPC peer 'B': its saved interfaces are unknown"):
+        _apply_vpc_phases(controller, "staged", desired, current)
+    assert not controller.calls
 
 
 @pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
