@@ -3,39 +3,42 @@
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
 """
-Ethernet trunk host (trunkHost) interface Pydantic models for Nexus Dashboard.
+Ethernet trunk-mode host interface Pydantic models for Nexus Dashboard (NX-OS `trunkHost`, IOS-XE `iosXeTrunkHost`; issue #535).
 
 This module defines nested Pydantic models that mirror the ND Manage Interfaces API payload
-structure for ethernet trunkHost interfaces. The playbook config uses the same nesting so that
+structure for ethernet trunk-mode host interfaces. The playbook config uses the same nesting so that
 `to_payload()` and `from_response()` work via standard Pydantic serialization with no custom
 wrapping or flattening.
 
 ## Model Hierarchy
 
 - `EthernetTrunkHostInterfaceModel` (top-level, `NDBaseModel`)
-    - `interface_name` (identifier)
-    - `interface_type` (default: "ethernet")
+    - `switch_ip` (composite identifier)
+    - `interface_name` (composite identifier)
+    - `interface_type` (hardcoded: "ethernet")
     - `config_data` -> `EthernetTrunkHostConfigDataModel`
-        - `mode` (default: "trunk")
-        - `network_os` -> `EthernetTrunkHostNetworkOSModel`
-            - `network_os_type` (default: "nx-os")
-            - `policy` -> `EthernetTrunkHostPolicyModel`
-                - `admin_state`, `allowed_vlans`, `native_vlan`, `vlan_mapping`,
-                  `vlan_mapping_entries`, `bpdu_guard`, `speed`, `policy_type`, etc.
-                - `vlan_mapping_entries` -> list[`EthernetTrunkHostVlanMappingEntryModel`]
+        - `mode` (hardcoded: "trunk")
+        - `network_os` -> `EthernetTrunkHostNetworkOSModel | XeEthernetTrunkHostNetworkOSModel` (discriminated union on
+          `network_os_type`; injected as `nx-os` when omitted so pre-#535 playbooks are unchanged)
+            - `EthernetTrunkHostNetworkOSModel` (`network_os_type: "nx-os"`)
+                - `policy` -> `EthernetTrunkHostPolicyModel` (`policy_type: "trunkHost"`, injected when omitted)
+                    - `vlan_mapping_entries` -> list[`VlanMappingEntryModel`]
+            - `XeEthernetTrunkHostNetworkOSModel` (`network_os_type: "ios-xe"`)
+                - `policy` -> `XeEthernetTrunkHostPolicyModel` (`policy_type: "iosXeTrunkHost"`, injected when omitted)
+
+`policy_type` is optional on input: each network OS has exactly one managed trunk-host policy type today, so it is derived from
+`network_os_type` (`ethernet_common.default_policy_type`). An explicit value is still accepted and validated.
 """
 
 from __future__ import annotations
 
-import re
-from typing import Annotated, Any, ClassVar, Literal, Optional  # Optional needed for Annotated runtime expr (see types.py)
+from contextvars import ContextVar
+from copy import deepcopy
+from typing import Any, ClassVar, Literal
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
-    BeforeValidator,
     Field,
-    SerializationInfo,
     field_validator,
-    model_serializer,
     model_validator,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
@@ -49,162 +52,30 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.enums i
     SpeedEnum,
     StormControlActionEnum,
     TrunkHostPolicyTypeEnum,
+    XeEthernetSpeedEnum,
+    XeTrunkHostPolicyTypeEnum,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import (
+    default_network_os_type,
+    default_policy_type,
+    normalize_ethernet_interface_name,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.policy_base import InterfacePolicyStrictBase
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.storm_control import StormControlMutexMixin
-from ansible_collections.cisco.nd.plugins.module_utils.models.nested import NDNestedModel
-from ansible_collections.cisco.nd.plugins.module_utils.models.types import AsciiDescription
+from ansible_collections.cisco.nd.plugins.module_utils.models.nested import NDNestedModel, VlanMappingEntryModel
+from ansible_collections.cisco.nd.plugins.module_utils.models.types import AllowedVlans, AsciiDescription, VlanId
 
-# Shape regex: "none", "all", or comma-separated VLAN ids/ranges. Range bounds are validated separately.
-_ALLOWED_VLANS_SHAPE = re.compile(r"^(none|all|(\d+(-\d+)?)(,\d+(-\d+)?)*)$")
-# Single VLAN id or range token (e.g. "100" or "100-200"). Range bounds are validated separately.
-_VLAN_ID_OR_RANGE_SHAPE = re.compile(r"^\d+(-\d+)?$")
-# Module-level so it stays a real re.Pattern; Pydantic v2 wraps any leading-underscore
-# class attribute in ModelPrivateAttr regardless of ClassVar annotation.
-_INTERFACE_NAME_PREFIX_RE = re.compile(r"^([A-Za-z]+)(.*)$")
+# True only while EthernetTrunkHostPolicyModel.merge() applies a prevalidated
+# vlan_mapping/vlan_mapping_entries pair. Assignment validation runs after
+# every setattr in NDBaseModel.merge(), so without this guard a valid
+# false -> true transition is rejected before the entries are assigned.
+_VLAN_MAPPING_VALIDATION_SUSPENDED: ContextVar[bool] = ContextVar("ethernet_trunk_vlan_mapping_validation_suspended", default=False)
 
-# This module exclusively manages ethernet interfaces (interface_type is frozen to "ethernet"),
-# so the canonical wire prefix is always "Ethernet". Any case-insensitive NX-OS abbreviation of
-# this name (e.g. "e", "eth", "ether") expands to the full form so user input matches the wire key.
-_CANONICAL_INTERFACE_TYPE = "Ethernet"
-
-
-def _validate_vlan_id_or_range(token: str, field_name: str) -> None:
-    """
-    # Summary
-
-    Validate a single VLAN id or range token (e.g. `"100"` or `"100-200"`) and confirm every id is in 1..4094 and any range has start <= end.
-
-    Shared helper used by `_validate_allowed_vlans` (per comma-split token) and `_validate_customer_vlan_id_list` (per list element).
-    `field_name` is interpolated into error messages so callers see which field surfaced the failure.
-
-    ## Raises
-
-    ### ValueError
-
-    - If `token` does not match `\\d+(-\\d+)?`.
-    - If any VLAN id is outside 1..4094.
-    - If a range has start greater than end.
-    """
-    if not _VLAN_ID_OR_RANGE_SHAPE.match(token):
-        raise ValueError(f"{field_name} entry {token!r} must be a VLAN id or range (e.g. '100' or '100-200')")
-    if "-" in token:
-        start_str, end_str = token.split("-", 1)
-        start, end = int(start_str), int(end_str)
-        if not 1 <= start <= 4094 or not 1 <= end <= 4094:
-            raise ValueError(f"{field_name} range {token!r} is out of bounds; VLAN ids must be in 1..4094")
-        if start > end:
-            raise ValueError(f"{field_name} range {token!r} has start greater than end")
-    else:
-        vid = int(token)
-        if not 1 <= vid <= 4094:
-            raise ValueError(f"{field_name} id {vid} is out of bounds; VLAN ids must be in 1..4094")
-
-
-def _validate_allowed_vlans(value):
-    """
-    # Summary
-
-    Validate `allowed_vlans` matches `"none"`, `"all"`, or a comma-separated list of VLAN ids/ranges where every id is in 1..4094 and every range start <= end.
-    ND returns single-id values as JSON ints (e.g. `250`) but accepts both forms on input; this validator coerces int -> str so round-trips and idempotency
-    comparisons are stable.
-
-    Used as the `BeforeValidator` payload for the `AllowedVlans` Annotated type.
-
-    ## Raises
-
-    ### ValueError
-
-    - If `value` is a non-empty string that does not match the expected shape.
-    - If any VLAN id is outside 1..4094.
-    - If any range has start greater than end.
-    """
-    if value is None or value == "":
-        return value
-    if isinstance(value, int) and not isinstance(value, bool):
-        value = str(value)
-    if not isinstance(value, str):
-        return value
-    if value in ("none", "all"):
-        return value
-    if not _ALLOWED_VLANS_SHAPE.match(value):
-        raise ValueError(f"allowed_vlans must be 'none', 'all', or a comma-separated list of VLAN ids/ranges (e.g. '1-200,500-2000,3000'); got {value!r}")
-    for token in value.split(","):
-        _validate_vlan_id_or_range(token, "allowed_vlans")
-    return value
-
-
-def _validate_customer_vlan_id_list(value):
-    """
-    # Summary
-
-    Validate `customer_vlan_id` is a list of non-empty VLAN id or range strings where every id is in 1..4094 and every range start <= end.
-    Used in `vlanMappingEntries` to identify which customer VLAN ids map to a provider VLAN id.
-    ND returns single-id values as JSON ints (e.g. `250`); this validator coerces int -> str per entry, mirroring `_validate_allowed_vlans`,
-    so GET responses round-trip and idempotency comparisons stay stable.
-
-    Used as the `BeforeValidator` payload for the `CustomerVlanIdList` Annotated type.
-
-    ## Raises
-
-    ### ValueError
-
-    - If any list entry is not a non-empty string (after int coercion).
-    - If any entry is not a VLAN id or range, has an id outside 1..4094, or has a reversed range.
-    """
-    if value is None:
-        return value
-    if not isinstance(value, list):
-        return value
-    coerced = []
-    for entry in value:
-        if isinstance(entry, int) and not isinstance(entry, bool):
-            entry = str(entry)
-        if not isinstance(entry, str) or not entry:
-            raise ValueError(f"customer_vlan_id entries must be non-empty strings (VLAN id or range); got {entry!r}")
-        _validate_vlan_id_or_range(entry, "customer_vlan_id")
-        coerced.append(entry)
-    return coerced
-
-
-# TODO: After all per-policy interface modules (ethernet_trunk_host, svi, port_channel_trunk_host, ...) merge to develop, consolidate
-# AllowedVlans, CustomerVlanIdList, and the _validate_vlan_id_or_range helper into models/types.py so the sibling modules can share
-# a single source of truth. Also introduce a shared `VlanId` type (1..4094) in the same PR and replace per-field `Field(ge=1, le=4094)`
-# constraints (native_vlan, customer_inner_vlan_id, provider_vlan_id, access_vlan, ...) — the constraint is already enforced today,
-# this is cosmetic/consistency cleanup. Each branch currently carries its own copy of the validators because adding VLAN-specific code
-# to the loopback base branch (where types.py lives) is out of that branch's scope. Tracked in CiscoDevNet/ansible-nd#347.
-# In the same consolidation, fold the interface-name normalizer into a shared helper: `normalize_interface_name`,
-# `_CANONICAL_INTERFACE_TYPE`, and `_INTERFACE_NAME_PREFIX_RE` are byte-identical here and in ethernet_access_interface.py, while
-# loopback_interface.py needs a different rule (it lowercases the whole name to match ND's GET form). So the shared helper must be
-# parameterized (canonical prefix + an expand-vs-lowercase policy), e.g. a `normalize_interface_name(value, canonical="Ethernet", ...)`
-# in models/types.py that each model calls from its own `@field_validator("interface_name")`.
-# See AsciiDescription comment in models/types.py for why Optional[...] is used at runtime instead of `... | None`.
-AllowedVlans = Annotated[Optional[str], BeforeValidator(_validate_allowed_vlans)]
-"""Trunk allowed-VLANs spec (`str | None`): 'none', 'all', or comma-separated VLAN ids/ranges in 1..4094."""
-
-CustomerVlanIdList = Annotated[Optional[list[str]], BeforeValidator(_validate_customer_vlan_id_list)]
-"""Customer VLAN id list (`list[str] | None`): each entry is a VLAN id or range in 1..4094 (e.g. `['100', '200-300']`)."""
-
-
-class EthernetTrunkHostVlanMappingEntryModel(NDNestedModel):
-    """
-    # Summary
-
-    A single VLAN mapping entry for selective dot1q-tunnel on an ethernet trunkHost interface. Maps to an element of the
-    `configData.networkOS.policy.vlanMappingEntries` list in the ND API.
-
-    ## Raises
-
-    None
-    """
-
-    customer_inner_vlan_id: int | None = Field(default=None, alias="customerInnerVlanId", ge=1, le=4094, description="Customer inner VLAN")
-    customer_vlan_id: CustomerVlanIdList = Field(
-        default=None,
-        alias="customerVlanId",
-        description="Customer VLAN ids / ranges for selective dot1q-tunnel; each entry is a VLAN id or range string in 1..4094 (e.g. ['100', '200-300'])",
-    )
-    dot1q_tunnel: bool | None = Field(default=None, alias="dot1qTunnel", description="Selective dot1q-tunnel")
-    provider_vlan_id: int | None = Field(default=None, alias="providerVlanId", ge=1, le=4094, description="Provider VLAN")
+# Public argspec `speed` choices: the union of the NX-OS and IOS-XE speed enums, in NX order with the XE-only extras appended.
+# The Ansible argspec cannot express the per-policy_type subset (that stays with the Pydantic branch models), but listing the
+# union lets ansible-doc / schema consumers discover every accepted spelling (PR #550 review).
+_NX_SPEED_CHOICES: list[str] = [e.value for e in SpeedEnum]
+_SPEED_ARGSPEC_CHOICES: list[str] = _NX_SPEED_CHOICES + [e.value for e in XeEthernetSpeedEnum if e.value not in _NX_SPEED_CHOICES]
 
 
 class EthernetTrunkHostPolicyModel(StormControlMutexMixin):
@@ -275,16 +146,37 @@ class EthernetTrunkHostPolicyModel(StormControlMutexMixin):
     link_type: LinkTypeEnum | None = Field(default=None, alias="linkType", description="Spanning-tree link type")
     monitor: bool | None = Field(default=None, alias="monitor", description="Enable switchport monitor for SPAN/ERSPAN")
     mtu: MtuEnum | None = Field(default=None, alias="mtu", description="Interface MTU")
-    native_vlan: int | None = Field(default=None, alias="nativeVlan", ge=1, le=4094, description="Native VLAN for the trunk interface")
+    native_vlan: VlanId | None = Field(default=None, alias="nativeVlan", description="Native VLAN for the trunk interface")
     negotiate_auto: bool | None = Field(default=None, alias="negotiateAuto", description="Enable link auto-negotiation")
     netflow: bool | None = Field(default=None, alias="netflow", description="Enable Netflow on the interface")
     netflow_monitor: str | None = Field(default=None, alias="netflowMonitor", description="Layer 2 Netflow monitor name")
     netflow_sampler: str | None = Field(default=None, alias="netflowSampler", description="Netflow sampler name")
     orphan_port: bool | None = Field(default=None, alias="orphanPort", description="Enable vPC orphan port")
     pfc: bool | None = Field(default=None, alias="pfc", description="Enable priority flow control")
-    policy_type: TrunkHostPolicyTypeEnum = Field(
-        default=TrunkHostPolicyTypeEnum.TRUNK_HOST, alias="policyType", frozen=True, description="Interface policy type (hardcoded for this module)"
+    # TODO(4.3.1) ethernet-create-required-fields-431
+    # ND 4.3.1 rejects a trunkHost create body that omits `allowedVlans` ("Validation failed for following fields: [allowedVlans]")
+    # where 4.2.1 defaulted it to "none" (neither spec marks it required). Always emit the template default on the wire;
+    # 4.2.1 stores "none" either way, so idempotency is unchanged on both releases. Payload-only: see `NDBaseModel.payload_defaults`.
+    payload_defaults: ClassVar[dict[str, Any]] = {"allowedVlans": "none"}
+
+    policy_type: Literal["trunkHost"] = Field(
+        alias="policyType", description="Trunk-host policy template discriminator; injected as `trunkHost` when omitted (see `default_policy_type`)"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_policy_type(cls, data: Any) -> Any:
+        """
+        # Summary
+
+        Supply `policyType: trunkHost` when the input omits the discriminator (`ethernet_common.default_policy_type`).
+
+        ## Raises
+
+        None
+        """
+        return default_policy_type(data, TrunkHostPolicyTypeEnum.TRUNK_HOST.value)
+
     port_type_edge_trunk: bool | None = Field(default=None, alias="portTypeEdgeTrunk", description="Enable spanning-tree edge port behavior")
     qos: bool | None = Field(default=None, alias="qos", description="Enable QoS configuration for this interface")
     qos_policy: str | None = Field(default=None, alias="qosPolicy", description="Custom QoS policy name")
@@ -337,44 +229,9 @@ class EthernetTrunkHostPolicyModel(StormControlMutexMixin):
         description="Unicast storm control level in packets per second",
     )
     vlan_mapping: bool | None = Field(default=None, alias="vlanMapping", description="Enable VLAN mapping on the interface")
-    vlan_mapping_entries: list[EthernetTrunkHostVlanMappingEntryModel] | None = Field(
+    vlan_mapping_entries: list[VlanMappingEntryModel] | None = Field(
         default=None, alias="vlanMappingEntries", description="List of VLAN mapping entries; required when `vlan_mapping` is true"
     )
-
-    @model_serializer(mode="wrap")
-    def _strip_policy_type_in_config(self, handler, info: SerializationInfo):
-        """
-        # Summary
-
-        Omit `policy_type` from `to_config()` output while leaving payload and diff modes untouched.
-
-        The field is hardcoded by the model (frozen at `TrunkHostPolicyTypeEnum.TRUNK_HOST`), is excluded
-        from the Ansible argspec, and is therefore not something the user supplies or needs surfaced back.
-        The wire form `"trunkHost"` would otherwise appear under the `policy_type` key in
-        `before`/`after`/`gathered` output and confuse playbooks that compare against the Ansible
-        snake_case convention. Payload and diff serialization still emit the wire value so the POST/PUT
-        body and the round-trip diff comparison line up with what ND returns.
-
-        Implemented as a wrap-mode model serializer because `exclude_none=True` on `to_config()` evaluates
-        the field value before serialization runs — returning None from a field_serializer is too late to
-        drop the key.
-
-        ## Raises
-
-        ### AssertionError
-
-        - If the wrapped handler returns a non-`dict`. A model-level serializer always serializes to a `dict`,
-          so this is an invariant check that fails loudly rather than silently leaving `policy_type` in the
-          config output.
-        """
-        result = handler(self)
-        if not isinstance(result, dict):
-            raise AssertionError(f"Expected dict from model serialization, got {type(result).__name__}")
-        mode = (info.context or {}).get("mode", "payload")
-        if mode == "config":
-            result.pop("policy_type", None)
-            result.pop("policyType", None)
-        return result
 
     @model_validator(mode="after")
     def _validate_vlan_mapping_entries_present(self) -> EthernetTrunkHostPolicyModel:
@@ -392,23 +249,163 @@ class EthernetTrunkHostPolicyModel(StormControlMutexMixin):
 
         - If `vlan_mapping` is true and `vlan_mapping_entries` is missing or empty.
         """
+        if _VLAN_MAPPING_VALIDATION_SUSPENDED.get():
+            return self
         if self.vlan_mapping is True and not self.vlan_mapping_entries:
             raise ValueError("vlan_mapping_entries must be provided when vlan_mapping is true.")
         return self
 
+    def merge(self, other: NDBaseModel) -> NDBaseModel:
+        """
+        Merge VLAN-mapping intent without exposing an invalid intermediate assignment.
 
-class EthernetTrunkHostNetworkOSModel(NDNestedModel):
+        `NDBaseModel.merge` assigns explicitly configured fields in model order. Since `vlan_mapping` precedes
+        `vlan_mapping_entries`, assignment validation would otherwise reject a valid proposal containing both while the entries
+        still have their existing value. Validate the final pair before mutation, then suspend only this invariant while the shared
+        merge applies both fields.
+
+        ## Raises
+
+        ### ValueError
+
+        - If the final merged policy enables VLAN mapping without entries.
+        """
+        if not isinstance(other, type(self)):
+            return super().merge(other)
+
+        proposed_vlan_mapping = getattr(other, "vlan_mapping", None)
+        proposed_vlan_mapping_entries = getattr(other, "vlan_mapping_entries", None)
+        final_vlan_mapping = proposed_vlan_mapping if "vlan_mapping" in other.model_fields_set and proposed_vlan_mapping is not None else self.vlan_mapping
+        final_vlan_mapping_entries = (
+            proposed_vlan_mapping_entries
+            if "vlan_mapping_entries" in other.model_fields_set and proposed_vlan_mapping_entries is not None
+            else self.vlan_mapping_entries
+        )
+        if final_vlan_mapping is True and not final_vlan_mapping_entries:
+            raise ValueError("vlan_mapping_entries must be provided when vlan_mapping is true.")
+
+        token = _VLAN_MAPPING_VALIDATION_SUSPENDED.set(True)
+        try:
+            return super().merge(other)
+        finally:
+            _VLAN_MAPPING_VALIDATION_SUSPENDED.reset(token)
+
+
+class XeEthernetTrunkHostPolicyModel(InterfacePolicyStrictBase):
     """
     # Summary
 
-    Network OS container for an ethernet trunkHost interface. Maps to `configData.networkOS` in the ND API.
+    Policy fields for the IOS-XE `iosXeTrunkHost` template (`ios_xe_int_trunk_host`). Maps to `configData.networkOS.policy` where
+    `policyType == "iosXeTrunkHost"`. A strict subset of the NX-OS branch: no `native_vlan` / `vlan_mapping`, `description` max
+    length is 200, `mtu` is an integer 1500-9216 (NX-OS takes the `default` / `jumbo` enum), and `speed` uses the XE enum. The
+    4.3.1-only `deviceTrackingPolicy` / `flowMonitors` fields are deliberately not modeled while both 4.2.1 and 4.3.1 are supported.
+
+    ## Raises
+
+    ### ValueError
+
+    - If `allowed_vlans` is not `none`, `all`, or a comma-separated list of VLAN ids / ranges (shared `AllowedVlans` parser)
+    """
+
+    # TODO(4.2.1) get-echoes-schema-defaults-for-unset-fields
+    # ND `ios_xe_int_trunk_host` template defaults (schema-sourced via nd-openapi `iosXeIntTrunkHostTemplate`, identical on
+    # 4.2.1 and 4.3.1), in the model's dumped form. The orchestrator derives its unconfigured-default query filter from this table.
+    reverse_diff_defaults: ClassVar[dict[str, Any]] = {
+        **InterfacePolicyStrictBase.reverse_diff_defaults,
+        "allowedVlans": "none",
+        "bpduGuard": "default",
+        "mtu": 1500,
+        "speed": "auto",
+    }
+
+    # TODO(4.3.1) ethernet-create-required-fields-431
+    # ND 4.3.1 rejects an iosXeTrunkHost create body that omits `mtu` and the per-interface reset PUT that omits `mtu` or
+    # `allowedVlans` ("Validation failed for following fields: [allowedVlans, mtu]", lab-verified 2026-09-14 on the CAMPUS1
+    # Catalyst 9000v) where 4.2.1 defaulted both (neither spec marks them required). Always emit the template defaults on
+    # the wire; 4.2.1 stores the same values either way, so idempotency is unchanged on both releases. Payload-only: see
+    # `NDBaseModel.payload_defaults`. `EthernetBaseOrchestrator.XE_RESET_POLICY_DEFAULTS` reuses this table for the reset body.
+    payload_defaults: ClassVar[dict[str, Any]] = {"allowedVlans": "none", "mtu": 1500}
+
+    policy_type: Literal["iosXeTrunkHost"] = Field(
+        alias="policyType",
+        description="IOS-XE trunk-host policy template discriminator; injected as `iosXeTrunkHost` when omitted (see `default_policy_type`)",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_policy_type(cls, data: Any) -> Any:
+        """
+        # Summary
+
+        Supply `policyType: iosXeTrunkHost` when the input omits the discriminator (`ethernet_common.default_policy_type`).
+
+        ## Raises
+
+        None
+        """
+        return default_policy_type(data, XeTrunkHostPolicyTypeEnum.IOS_XE_TRUNK_HOST.value)
+
+    allowed_vlans: AllowedVlans = Field(
+        default=None,
+        alias="allowedVlans",
+        description="Allowed VLANs: 'none', 'all', or a comma-separated list of VLAN ids/ranges (e.g. '1-200,500-2000,3000')",
+    )
+    bpdu_guard: BpduGuardEnum | None = Field(default=None, alias="bpduGuard", description="Enable spanning-tree BPDU guard")
+    description: AsciiDescription = Field(default=None, alias="description", min_length=1, max_length=200, description="Interface description")
+    extra_config: str | None = Field(default=None, alias="extraConfig", description="Additional CLI for the interface")
+    mtu: int | None = Field(default=None, alias="mtu", ge=1500, le=9216, description="Interface MTU (1500-9216)")
+    speed: XeEthernetSpeedEnum | None = Field(default=None, alias="speed", description="Interface speed")
+
+    @field_validator("mtu", mode="before")
+    @classmethod
+    def coerce_mtu(cls, value):
+        """
+        # Summary
+
+        Coerce a numeric-string `mtu` to `int`. The shared argspec `mtu` option is `str`-typed so the NX-OS branch can take its
+        `default` / `jumbo` enum, which means an IOS-XE value arrives from Ansible as e.g. `"9000"`. Non-numeric strings are left
+        for the `int` field to reject with a clear error.
+
+        ## Raises
+
+        None
+        """
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+        return value
+
+
+class XeEthernetTrunkHostNetworkOSModel(NDNestedModel):
+    """
+    # Summary
+
+    IOS-XE branch of the network-OS container for a trunk-mode ethernet interface. Selected from the outer union when
+    `networkOSType == "ios-xe"`.
 
     ## Raises
 
     None
     """
 
-    network_os_type: Literal["nx-os"] = Field(default="nx-os", alias="networkOSType", frozen=True)
+    # Not frozen: NDBaseModel.merge() assigns every explicitly-set field. The Literal constrains the value.
+    network_os_type: Literal["ios-xe"] = Field(default="ios-xe", alias="networkOSType", description="Network OS (platform) type discriminator")
+    policy: XeEthernetTrunkHostPolicyModel | None = Field(default=None, alias="policy")
+
+
+class EthernetTrunkHostNetworkOSModel(NDNestedModel):
+    """
+    # Summary
+
+    NX-OS branch of the network-OS container for a trunk-mode ethernet interface. Selected from the outer union when
+    `networkOSType == "nx-os"` (the injected default when the input omits it).
+
+    ## Raises
+
+    None
+    """
+
+    # Not frozen: NDBaseModel.merge() assigns every explicitly-set field. The Literal constrains the value.
+    network_os_type: Literal["nx-os"] = Field(default="nx-os", alias="networkOSType", description="Network OS (platform) type discriminator")
     policy: EthernetTrunkHostPolicyModel | None = Field(default=None, alias="policy")
 
 
@@ -416,7 +413,7 @@ class EthernetTrunkHostConfigDataModel(NDNestedModel):
     """
     # Summary
 
-    Config data container for an ethernet trunkHost interface. Maps to `configData` in the ND API.
+    Config data container for a trunk-mode ethernet interface. Maps to `configData` in the ND API.
 
     ## Raises
 
@@ -424,14 +421,45 @@ class EthernetTrunkHostConfigDataModel(NDNestedModel):
     """
 
     mode: Literal["trunk"] = Field(default="trunk", alias="mode", frozen=True)
-    network_os: EthernetTrunkHostNetworkOSModel = Field(default_factory=EthernetTrunkHostNetworkOSModel, alias="networkOS")
+    network_os: EthernetTrunkHostNetworkOSModel | XeEthernetTrunkHostNetworkOSModel = Field(
+        default_factory=EthernetTrunkHostNetworkOSModel, alias="networkOS", discriminator="network_os_type"
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_network_os_type(cls, data: Any) -> Any:
+        """
+        # Summary
+
+        Supply `networkOSType: nx-os` on the `network_os` input when it omits the discriminator (key absent, or `None` as the
+        argspec passes an omitted option), so playbooks written before the IOS-XE branch existed keep selecting the NX-OS branch
+        (`ethernet_common.default_network_os_type`).
+
+        ## Raises
+
+        None
+        """
+        if not isinstance(data, dict):
+            return data
+        for key in ("network_os", "networkOS"):
+            if isinstance(data.get(key), dict):
+                return {**data, key: default_network_os_type(data[key])}
+        return data
+
+
+class EthernetTrunkHostGatheredPolicyFilterModel(NDNestedModel):
+    """Validate policy fields supported by partial gathered filters."""
+
+    admin_state: bool | None = Field(default=None, alias="adminState")
+    allowed_vlans: AllowedVlans = Field(default=None, alias="allowedVlans")
+    native_vlan: int | None = Field(default=None, alias="nativeVlan", ge=1, le=4094)
 
 
 class EthernetTrunkHostInterfaceModel(NDBaseModel):
     """
     # Summary
 
-    Ethernet trunkHost interface configuration for Nexus Dashboard.
+    Trunk-mode ethernet host interface configuration for Nexus Dashboard (NX-OS `trunkHost` or IOS-XE `iosXeTrunkHost`).
 
     Uses a composite identifier (`switch_ip`, `interface_name`). The nested model structure mirrors the ND Manage
     Interfaces API payload, so `to_payload()` and `from_response()` work via standard Pydantic serialization.
@@ -446,6 +474,17 @@ class EthernetTrunkHostInterfaceModel(NDBaseModel):
     identifiers: ClassVar[list[str] | None] = ["switch_ip", "interface_name"]
     identifier_strategy: ClassVar[Literal["single", "composite", "hierarchical", "singleton"] | None] = "composite"
 
+    # --- Gathered Filtering Configuration ---
+
+    supports_gathered_filtering: ClassVar[bool] = True
+    gathered_filter_properties: ClassVar[tuple[str, ...]] = (
+        "switch_ip",
+        "interface_name",
+        "config_data.network_os.policy.admin_state",
+        "config_data.network_os.policy.allowed_vlans",
+        "config_data.network_os.policy.native_vlan",
+    )
+
     # --- Serialization Configuration ---
 
     payload_exclude_fields: ClassVar[set[str]] = {"switch_ip"}
@@ -457,42 +496,107 @@ class EthernetTrunkHostInterfaceModel(NDBaseModel):
     interface_type: Literal["ethernet"] = Field(default="ethernet", alias="interfaceType", frozen=True)
     config_data: EthernetTrunkHostConfigDataModel | None = Field(default=None, alias="configData")
 
+    @property
+    def policy_type(self) -> str | None:
+        """
+        # Summary
+
+        The `policy_type` discriminator from `config_data.network_os.policy`, or `None` when `config_data` or `policy` is
+        unset (e.g. a `state: deleted` identifier-only item).
+
+        ## Raises
+
+        None
+        """
+        if self.config_data is None or self.config_data.network_os.policy is None:
+            return None
+        return self.config_data.network_os.policy.policy_type
+
     @field_validator("interface_name", mode="before")
     @classmethod
     def normalize_interface_name(cls, value):
         """
         # Summary
 
-        Normalize the leading alphabetic prefix of an interface name to ND's canonical `Ethernet` form so that
-        any user-supplied casing or NX-OS abbreviation round-trips against the wire form. Examples:
+        Normalize the leading alphabetic prefix of an interface name to its wire-canonical form so that user-supplied casing or
+        abbreviations round-trip against the wire (`ethernet_common.normalize_ethernet_interface_name`). Examples:
 
-        - `ethernet1/1` -> `Ethernet1/1`
-        - `ETHERNET1/1` -> `Ethernet1/1`
-        - `etHernet1/1` -> `Ethernet1/1`
-        - `eth1/1` -> `Ethernet1/1` (abbreviation expanded)
-        - `e1/1` -> `Ethernet1/1` (abbreviation expanded)
-        - `Ethernet1/1` -> `Ethernet1/1` (idempotent)
+        - `ethernet1/1`, `ETHERNET1/1`, `eth1/1`, `e1/1` -> `Ethernet1/1`
+        - `gigabitethernet1/0/1`, `gi1/0/1` -> `GigabitEthernet1/0/1`
+        - `Ethernet1/1.10` -> `Ethernet1/1.10` (idempotent; digits and separators preserved verbatim)
 
-        Because the wire key is matched exactly, an abbreviated prefix that is not expanded would never match
-        ND's `Ethernet...` form, silently breaking idempotency. Any case-insensitive prefix of `Ethernet`
-        (`e`, `et`, `eth`, ...) is therefore expanded to the full canonical name. An unrecognized prefix falls
-        back to Title case so it still round-trips. Only the leading alphabetic run is rewritten; digits and
-        separators (`/`, `.`, `-`) are preserved verbatim, so subinterface and breakout forms
-        (`Ethernet1/1.10`, `Ethernet1/1/1`) pass through unchanged.
+        An ambiguous or unrecognized prefix (e.g. `t1/1`, `TenGigabitEthernet1/1/1`) passes through verbatim - never
+        re-cased - so correctly-typed names of interface families outside the canonical list are not corrupted.
 
         ## Raises
 
         None
         """
-        if not isinstance(value, str) or not value:
-            return value
-        match = _INTERFACE_NAME_PREFIX_RE.match(value)
-        if not match:
-            return value
-        prefix, rest = match.groups()
-        if _CANONICAL_INTERFACE_TYPE.lower().startswith(prefix.lower()):
-            return _CANONICAL_INTERFACE_TYPE + rest
-        return prefix[0].upper() + prefix[1:].lower() + rest
+        return normalize_ethernet_interface_name(value)
+
+    @classmethod
+    def normalize_gathered_filter(cls, filter_item: dict) -> dict:
+        """
+        # Summary
+
+        Validate and normalize a partial gathered-state filter.
+
+        Gathered filters are not complete EthernetTrunkHostInterfaceModel instances,
+        so their values do not automatically pass through the complete resource
+        model. Apply the relevant partial-policy validation and preserve the
+        interface-name normalization used by complete resources.
+
+        ## Raises
+
+        ### ValidationError
+
+        - If a supported nested policy criterion fails its normal field
+          validation.
+        """
+        normalized = deepcopy(filter_item)
+
+        switch_ip = normalized.get("switch_ip")
+        if isinstance(switch_ip, str):
+            normalized["switch_ip"] = switch_ip.strip()
+
+        if "interface_name" in normalized:
+            interface_name = normalized["interface_name"]
+            if isinstance(interface_name, str):
+                interface_name = interface_name.strip()
+            normalized["interface_name"] = normalize_ethernet_interface_name(interface_name)
+
+        config_data = normalized.get("config_data")
+        if not isinstance(config_data, dict):
+            return normalized
+
+        network_os = config_data.get("network_os")
+        if not isinstance(network_os, dict):
+            return normalized
+
+        policy = network_os.get("policy")
+        if not isinstance(policy, dict):
+            return normalized
+
+        validated_policy = EthernetTrunkHostGatheredPolicyFilterModel.model_validate(
+            policy,
+            by_name=True,
+            context={"mode": "config", "state": "gathered"},
+        )
+        network_os["policy"] = validated_policy.model_dump(
+            by_alias=False,
+            exclude_none=True,
+            context={"mode": "config"},
+        )
+
+        return normalized
+
+    def to_gathered_config(self, **kwargs: Any) -> dict[str, Any]:
+        """Return gathered output in the module's grouped input shape."""
+        config = super().to_gathered_config(**kwargs)
+        interface_name = config.pop("interface_name", None)
+        if interface_name is not None:
+            config["interface_names"] = [interface_name]
+        return config
 
     # --- Argument Spec ---
 
@@ -512,19 +616,24 @@ class EthernetTrunkHostInterfaceModel(NDBaseModel):
             config=dict(
                 type="list",
                 elements="dict",
-                required=True,
+                required=False,
                 options=dict(
-                    switch_ip=dict(type="str", required=True),
-                    interface_names=dict(type="list", elements="str", required=True),
+                    switch_ip=dict(type="str", required=False),
+                    interface_names=dict(type="list", elements="str", required=False),
                     config_data=dict(
                         type="dict",
                         options=dict(
                             network_os=dict(
                                 type="dict",
                                 options=dict(
+                                    network_os_type=dict(type="str", choices=["nx-os", "ios-xe"]),
                                     policy=dict(
                                         type="dict",
                                         options=dict(
+                                            policy_type=dict(
+                                                type="str",
+                                                choices=[TrunkHostPolicyTypeEnum.TRUNK_HOST.value, XeTrunkHostPolicyTypeEnum.IOS_XE_TRUNK_HOST.value],
+                                            ),
                                             admin_state=dict(type="bool"),
                                             allowed_vlans=dict(type="str"),
                                             bandwidth=dict(type="int"),
@@ -541,7 +650,7 @@ class EthernetTrunkHostInterfaceModel(NDBaseModel):
                                             inherit_bandwidth=dict(type="int"),
                                             link_type=dict(type="str", choices=[e.value for e in LinkTypeEnum]),
                                             monitor=dict(type="bool"),
-                                            mtu=dict(type="str", choices=[e.value for e in MtuEnum]),
+                                            mtu=dict(type="str"),
                                             native_vlan=dict(type="int"),
                                             negotiate_auto=dict(type="bool"),
                                             netflow=dict(type="bool"),
@@ -553,7 +662,7 @@ class EthernetTrunkHostInterfaceModel(NDBaseModel):
                                             qos=dict(type="bool"),
                                             qos_policy=dict(type="str"),
                                             queuing_policy=dict(type="str"),
-                                            speed=dict(type="str", choices=[e.value for e in SpeedEnum]),
+                                            speed=dict(type="str", choices=_SPEED_ARGSPEC_CHOICES),
                                             storm_control=dict(type="bool"),
                                             storm_control_action=dict(type="str", choices=[e.value for e in StormControlActionEnum]),
                                             storm_control_broadcast_level=dict(type="float"),
@@ -584,6 +693,6 @@ class EthernetTrunkHostInterfaceModel(NDBaseModel):
             state=dict(
                 type="str",
                 default="merged",
-                choices=["merged", "replaced", "overridden", "deleted"],
+                choices=["merged", "replaced", "overridden", "deleted", "gathered"],
             ),
         )

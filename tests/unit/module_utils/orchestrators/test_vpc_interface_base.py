@@ -40,7 +40,9 @@ import inspect
 from typing import ClassVar, Literal, Type
 
 import pytest
-from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import Field
+from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
+    Field,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_interfaces import (
     EpManageInterfacesDelete,
     EpManageInterfacesGet,
@@ -50,15 +52,44 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manag
 )
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
-from ansible_collections.cisco.nd.plugins.module_utils.models.nested import NDNestedModel
-from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vpc_interface_base import VpcInterfaceBaseOrchestrator
-from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.vpc_access_interface import (
+    AccessVpcHostInterfaceModel,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.vpc_trunk_host_interface import (
+    TrunkVpcHostInterfaceModel,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.models.nested import (
+    NDNestedModel,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import (
+    NDBaseInterfaceOrchestrator,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vpc_access_interface import (
+    AccessVpcHostInterfaceOrchestrator,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vpc_interface_base import (
+    VpcInterfaceBaseOrchestrator,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vpc_trunk_host_interface import (
+    TrunkVpcHostInterfaceOrchestrator,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import (
+    ResponseHandler,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
-from ansible_collections.cisco.nd.tests.unit.module_utils.common_utils import does_not_raise
-from ansible_collections.cisco.nd.tests.unit.module_utils.fixtures.load_fixture import load_fixture
-from ansible_collections.cisco.nd.tests.unit.module_utils.mock_ansible_module import MockAnsibleModule
-from ansible_collections.cisco.nd.tests.unit.module_utils.response_generator import ResponseGenerator
+from ansible_collections.cisco.nd.tests.unit.module_utils.common_utils import (
+    does_not_raise,
+)
+from ansible_collections.cisco.nd.tests.unit.module_utils.fixtures.load_fixture import (
+    load_fixture,
+)
+from ansible_collections.cisco.nd.tests.unit.module_utils.mock_ansible_module import (
+    MockAnsibleModule,
+)
+from ansible_collections.cisco.nd.tests.unit.module_utils.response_generator import (
+    ResponseGenerator,
+)
 from ansible_collections.cisco.nd.tests.unit.module_utils.sender_file import Sender
 
 # =============================================================================
@@ -71,6 +102,10 @@ class _StubVpcPolicyModel(NDNestedModel):
 
     policy_type: Literal["accessVpcHost"] = Field(default="accessVpcHost", alias="policyType", frozen=True)
     access_vlan: int | None = Field(default=None, alias="accessVlan")
+    peer1_member_ports: list[str] = Field(default_factory=list, alias="peer1MemberPorts")
+    peer1_port_channel_id: int | None = Field(default=None, alias="peer1PortChannelId")
+    peer2_member_ports: list[str] = Field(default_factory=list, alias="peer2MemberPorts")
+    peer2_port_channel_id: int | None = Field(default=None, alias="peer2PortChannelId")
     peer_switch_id: str | None = Field(default=None, alias="peerSwitchId")
 
 
@@ -118,6 +153,18 @@ class _StubVpcOrchestrator(VpcInterfaceBaseOrchestrator):
 def responses_vpc_base(key: str):
     """Load fixture data for the test_vpc_interface_base.json file."""
     return load_fixture("test_vpc_interface_base")[key]
+
+
+def _vpc_pair_response(switch_id: str, peer_switch_id: str) -> dict:
+    """Build one authoritative vPC-pair response for reciprocal-safety tests."""
+
+    return {
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": f"/api/v1/manage/fabrics/fabric_1/switches/{switch_id}/vpcPair",
+        "MESSAGE": "OK",
+        "DATA": {"switchId": switch_id, "peerSwitchId": peer_switch_id},
+    }
 
 
 def _build_rest_send(
@@ -174,14 +221,143 @@ def _build_model(
     switch_ip: str = "192.168.1.1",
     interface_name: str = "vpc501",
     include_config: bool = True,
+    peer1_member_ports: list[str] | None = None,
+    peer2_member_ports: list[str] | None = None,
 ) -> _StubVpcInterfaceModel:
     """Build a minimal `_StubVpcInterfaceModel` instance for CRUD tests."""
     kwargs: dict = {"switch_ip": switch_ip, "interface_name": interface_name}
     if include_config:
         kwargs["config_data"] = _StubVpcConfigDataModel(
-            network_os=_StubVpcNetworkOSModel(policy=_StubVpcPolicyModel(access_vlan=100)),
+            network_os=_StubVpcNetworkOSModel(
+                policy=_StubVpcPolicyModel(
+                    access_vlan=100,
+                    peer1_member_ports=peer1_member_ports or [],
+                    peer1_port_channel_id=501,
+                    peer2_member_ports=peer2_member_ports or [],
+                    peer2_port_channel_id=501,
+                )
+            ),
         )
     return _StubVpcInterfaceModel(**kwargs)
+
+
+_MEMBERSHIP_PRIMARY = "FDO11111AAA"
+_MEMBERSHIP_PEER = "FDO22222BBB"
+
+
+def _vpc_parent_record(
+    switch_id: str,
+    peer_switch_id: str,
+    *,
+    parent_name: str = "vpc501",
+    mode: str = "access",
+    policy_type: str = "accessVpcHost",
+) -> dict:
+    """Return a pair-wide one-sided vPC parent echo for membership preflight tests."""
+
+    return {
+        "switchId": switch_id,
+        "interfaceName": parent_name,
+        "interfaceType": "vpc",
+        "configData": {
+            "mode": mode,
+            "networkOS": {
+                "networkOSType": "nx-os",
+                "policy": {
+                    "policyType": policy_type,
+                    "peerSwitchId": peer_switch_id,
+                    "peer1PortChannelId": 501,
+                    "peer1MemberPorts": ["Ethernet1/42"],
+                    "peer2PortChannelId": 501,
+                    "peer2MemberPorts": [],
+                },
+            },
+        },
+    }
+
+
+def _vpc_member_record(*, mode: str = "access", policy_type: str = "accessVpcPoMember") -> dict:
+    """Return the physical member that proves the parent slot belongs to peer 1."""
+
+    return {
+        "switchId": _MEMBERSHIP_PRIMARY,
+        "interfaceName": "Ethernet1/42",
+        "interfaceType": "ethernet",
+        "configData": {
+            "mode": mode,
+            "networkOS": {
+                "networkOSType": "nx-os",
+                "policy": {
+                    "policyType": policy_type,
+                    "portChannelId": "501",
+                    "primaryInterface": "vpc501",
+                },
+            },
+        },
+        "operData": {"portChannelId": 501},
+    }
+
+
+def _membership_inventories(
+    *,
+    mode: str = "access",
+    parent_policy_type: str = "accessVpcHost",
+    member_policy_type: str = "accessVpcPoMember",
+) -> dict[str, dict[str, dict]]:
+    """Return reciprocal parent copies with one physical member on the primary."""
+
+    primary_parent = _vpc_parent_record(
+        _MEMBERSHIP_PRIMARY,
+        _MEMBERSHIP_PEER,
+        mode=mode,
+        policy_type=parent_policy_type,
+    )
+    peer_parent = _vpc_parent_record(
+        _MEMBERSHIP_PEER,
+        _MEMBERSHIP_PRIMARY,
+        mode=mode,
+        policy_type=parent_policy_type,
+    )
+    member = _vpc_member_record(mode=mode, policy_type=member_policy_type)
+    return {
+        _MEMBERSHIP_PRIMARY: {
+            "vpc501": primary_parent,
+            "ethernet1/42": member,
+        },
+        _MEMBERSHIP_PEER: {"vpc501": peer_parent},
+    }
+
+
+def _wire_membership_pair(
+    monkeypatch,
+    inventories: dict[str, dict[str, dict]],
+    orchestrator_class: type[VpcInterfaceBaseOrchestrator] = _StubVpcOrchestrator,
+) -> None:
+    """Replace REST-backed identity/inventory lookups with one deterministic pair."""
+
+    switch_ids = {
+        "192.168.1.1": _MEMBERSHIP_PRIMARY,
+        "192.168.1.2": _MEMBERSHIP_PEER,
+    }
+    peer_ids = {
+        _MEMBERSHIP_PRIMARY: _MEMBERSHIP_PEER,
+        _MEMBERSHIP_PEER: _MEMBERSHIP_PRIMARY,
+    }
+    monkeypatch.setattr(
+        orchestrator_class,
+        "_resolve_switch_id",
+        lambda self, switch_ip: switch_ids[switch_ip],
+    )
+    monkeypatch.setattr(
+        orchestrator_class,
+        "_resolve_peer_switch_id",
+        lambda self, switch_ip, primary_serial: peer_ids[primary_serial],
+    )
+    monkeypatch.setattr(
+        orchestrator_class,
+        "_switch_interfaces",
+        lambda self, switch_id: inventories[switch_id],
+    )
 
 
 # =============================================================================
@@ -282,6 +458,134 @@ def test_vpc_interface_base_00100() -> None:
 # =============================================================================
 
 
+def test_vpc_preview_verification_expands_to_both_cached_peers() -> None:
+    """One submitted vPC deploy must preview both switch copies when needed."""
+
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    instance._peer_serial_cache["FDO11111AAA"] = "FDO22222BBB"
+
+    pairs = instance._preview_verification_pairs([("vpc501", "FDO11111AAA")])
+
+    assert pairs == [
+        ("vpc501", "FDO11111AAA"),
+        ("vpc501", "FDO22222BBB"),
+    ]
+
+
+def test_vpc_pending_peer_preview_maps_to_submitted_parent() -> None:
+    """A pending peer row still queues the one authoritative vPC deploy identity."""
+
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    instance._peer_serial_cache["FDO11111AAA"] = "FDO22222BBB"
+
+    assert instance._pending_deploy_pairs([("vpc501", "FDO11111AAA")], {("vpc501", "FDO22222BBB")}) == [("vpc501", "FDO11111AAA")]
+    assert instance._pending_deploy_pairs([("vpc501", "FDO11111AAA")], {("vpc999", "FDO22222BBB")}) == []
+
+
+def test_vpc_exact_deploy_result_does_not_resolve_peer_or_preview() -> None:
+    """Exact deploy evidence is matched to the one submitted vPC identity."""
+
+    def responses():
+        yield {
+            "RETURN_CODE": 207,
+            "METHOD": "POST",
+            "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/deploy",
+            "MESSAGE": "Multi-Status",
+            "DATA": {
+                "results": [
+                    {
+                        "interfaceName": "vpc501",
+                        "switchId": "FDO11111AAA",
+                        "status": "success",
+                    }
+                ]
+            },
+        }
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+    instance.deploy = True
+    instance._queue_deploy("vpc501", "FDO11111AAA")
+
+    instance.deploy_pending()
+
+    assert instance.rest_send.response_count == 1
+    assert instance._peer_serial_cache == {}
+    assert instance._pending_deploys == []
+
+
+def test_vpc_derived_deploy_results_require_exact_pair_preview() -> None:
+    """ND's derived port-channel rows defer vPC convergence proof to preview."""
+
+    def responses():
+        yield {
+            "RETURN_CODE": 207,
+            "METHOD": "POST",
+            "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/deploy",
+            "MESSAGE": "Multi-Status",
+            "DATA": {
+                "results": [
+                    {
+                        "interfaceName": "port-channel501",
+                        "switchId": "FDO11111AAA",
+                        "status": "success",
+                    },
+                    {
+                        "interfaceName": "port-channel501",
+                        "switchId": "FDO22222BBB",
+                        "status": "success",
+                    },
+                ]
+            },
+        }
+        yield {
+            "RETURN_CODE": 207,
+            "METHOD": "POST",
+            "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/preview",
+            "MESSAGE": "Multi-Status",
+            "DATA": {
+                "configurationDiffs": [
+                    {
+                        "interfaceName": "vpc501",
+                        "switchId": switch_id,
+                        "status": "success",
+                        "combinedConfigs": [
+                            {
+                                "configType": "pending",
+                                "lines": 0,
+                                "config": "interface vpc501\n",
+                            },
+                        ],
+                    }
+                    for switch_id in ("FDO11111AAA", "FDO22222BBB")
+                ]
+            },
+        }
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+    instance.deploy = True
+    instance._peer_serial_cache.update(
+        {
+            "FDO11111AAA": "FDO22222BBB",
+            "FDO22222BBB": "FDO11111AAA",
+        }
+    )
+    instance._register_deploy_derived_identities(
+        "vpc501",
+        "FDO11111AAA",
+        [
+            ("port-channel501", "FDO11111AAA"),
+            ("port-channel501", "FDO22222BBB"),
+        ],
+    )
+    instance._queue_deploy("vpc501", "FDO11111AAA")
+
+    instance.deploy_pending()
+
+    assert instance.rest_send.response_count == 2
+    assert instance.rest_send.path.endswith("/interfaceActions/preview")
+    assert instance._pending_deploys == []
+
+
 def test_vpc_interface_base_00200() -> None:
     """
     # Summary
@@ -309,6 +613,8 @@ def test_vpc_interface_base_00200() -> None:
         peer = instance._resolve_peer_switch_id("192.168.1.1", "FDO11111AAA")
 
     assert peer == "FDO22222BBB"
+    # A one-sided endpoint record is cached only in the direction observed; it
+    # must not fabricate reciprocal evidence for the peer.
     assert instance._peer_serial_cache == {"FDO11111AAA": "FDO22222BBB"}
 
 
@@ -404,6 +710,45 @@ def test_vpc_interface_base_00230() -> None:
         instance._resolve_peer_switch_id("192.168.1.1", "FDO11111AAA")
 
     assert instance._peer_serial_cache == {}
+
+
+def test_vpc_reciprocal_pair_resolution_rejects_a_to_b_b_to_c() -> None:
+    """Mutation-grade pair resolution requires B to identify A as its peer."""
+
+    def responses():
+        yield _vpc_pair_response("FDO11111AAA", "FDO22222BBB")
+        yield _vpc_pair_response("FDO22222BBB", "FDO33333CCC")
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+
+    with pytest.raises(RuntimeError, match=r"not reciprocal.*FDO33333CCC"):
+        instance._resolve_reciprocal_peer_switch_id("192.168.1.1", "FDO11111AAA")
+
+
+def test_vpc_pair_resolution_rejects_mismatched_returned_switch_id() -> None:
+    """A switch-scoped vpcPair response cannot identify another switch."""
+
+    response = _vpc_pair_response("FDO11111AAA", "FDO22222BBB")
+    response["DATA"]["switchId"] = "FDO99999ZZZ"
+    instance = _build_orchestrator(ResponseGenerator(iter((response,))))
+
+    with pytest.raises(RuntimeError, match=r"declares switchId 'FDO99999ZZZ'"):
+        instance._resolve_peer_switch_id("192.168.1.1", "FDO11111AAA")
+
+
+def test_vpc_pair_resolution_reconciles_interface_echo_before_mutation() -> None:
+    """Authoritative pair evidence may not contradict a cached interface echo."""
+
+    def responses():
+        yield _vpc_pair_response("FDO11111AAA", "FDO22222BBB")
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+    conflicting_echo = _vpc_parent_record("FDO11111AAA", "FDO33333CCC")
+    instance._pair_key(conflicting_echo, "192.168.1.1", "FDO11111AAA")
+
+    with pytest.raises(RuntimeError, match=r"conflicts with interface inventory"):
+        instance._resolve_reciprocal_peer_switch_id("192.168.1.1", "FDO11111AAA")
+    assert instance.rest_send.response_count == 1
 
 
 # =============================================================================
@@ -506,6 +851,7 @@ def test_vpc_interface_base_00400() -> None:
     def responses():
         yield responses_vpc_base(f"{method_name}a")
         yield responses_vpc_base(f"{method_name}b")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
         yield responses_vpc_base(f"{method_name}c")
 
     gen_responses = ResponseGenerator(responses())
@@ -551,6 +897,7 @@ def test_vpc_interface_base_00410() -> None:
     def responses():
         yield responses_vpc_base(f"{method_name}a")
         yield responses_vpc_base(f"{method_name}b")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
         yield responses_vpc_base(f"{method_name}c")
 
     gen_responses = ResponseGenerator(responses())
@@ -625,6 +972,7 @@ def test_vpc_interface_base_00500() -> None:
     def responses():
         yield responses_vpc_base(f"{method_name}a")
         yield responses_vpc_base(f"{method_name}b")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
         yield responses_vpc_base(f"{method_name}c")
 
     gen_responses = ResponseGenerator(responses())
@@ -667,6 +1015,7 @@ def test_vpc_interface_base_00510() -> None:
     def responses():
         yield responses_vpc_base(f"{method_name}a")
         yield responses_vpc_base(f"{method_name}b")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
         yield responses_vpc_base(f"{method_name}c")
 
     gen_responses = ResponseGenerator(responses())
@@ -678,6 +1027,229 @@ def test_vpc_interface_base_00510() -> None:
         instance.update(model)
 
     assert instance._pending_deploys == []
+
+
+def test_vpc_update_defers_removed_member_identity_to_parent_preview(monkeypatch) -> None:
+    """An update must not guess a removed member's switch from peer-slot order."""
+
+    def responses():
+        yield {
+            "RETURN_CODE": 200,
+            "METHOD": "PUT",
+            "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/interfaces/vpc501",
+            "MESSAGE": "OK",
+            "DATA": {},
+        }
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+    monkeypatch.setattr(instance, "_resolve_switch_id", lambda switch_ip: "FDO11111AAA")
+    monkeypatch.setattr(
+        instance,
+        "_resolve_reciprocal_peer_switch_id",
+        lambda switch_ip, switch_id: "FDO22222BBB",
+    )
+    instance.deploy = True
+    previous = _build_model(peer2_member_ports=["Ethernet1/42"])
+    desired = _build_model(peer2_member_ports=[])
+
+    instance.update(desired, previous_model=previous)
+
+    assert instance._pending_preview_derived_discovery == {("vpc501", "FDO11111AAA")}
+    allowed = instance._allowed_derived_deploy_pairs([("vpc501", "FDO11111AAA")])
+    assert allowed == set()
+    assert instance._classify_deploy_results(
+        {
+            "results": [
+                {
+                    "interfaceName": "Ethernet1/42",
+                    "switchId": "FDO22222BBB",
+                    "status": "success",
+                }
+            ]
+        },
+        [("vpc501", "FDO11111AAA")],
+    ) == (False, "results contains unexpected identity ('ethernet1/42', 'FDO22222BBB')")
+
+
+def test_vpc_deploy_context_does_not_assign_operational_members_from_peer_slots(
+    monkeypatch,
+) -> None:
+    """Pair-wide peer-slot ordering cannot assign cached children to a switch."""
+
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    monkeypatch.setattr(
+        instance,
+        "_resolve_reciprocal_peer_switch_id",
+        lambda switch_ip, switch_id: "FDO22222BBB",
+    )
+    instance.deploy = True
+    instance._switch_interfaces_cache = {
+        "FDO11111AAA": {
+            "ethernet1/41": {
+                "interfaceName": "Ethernet1/41",
+                "interfaceType": "ethernet",
+                "switchId": "FDO11111AAA",
+                "operData": {"portChannelId": 501},
+            }
+        },
+        "FDO22222BBB": {
+            "ethernet1/42": {
+                "interfaceName": "Ethernet1/42",
+                "interfaceType": "ethernet",
+                "switchId": "FDO22222BBB",
+                "operData": {"portChannelId": 501},
+            }
+        },
+    }
+    model = _build_model(peer1_member_ports=[], peer2_member_ports=[])
+
+    instance._prepare_deploy_context(model, "FDO11111AAA")
+
+    assert instance._pending_preview_derived_discovery == {("vpc501", "FDO11111AAA")}
+    allowed = instance._allowed_derived_deploy_pairs([("vpc501", "FDO11111AAA")])
+    assert allowed == set()
+
+
+def test_vpc_pending_preview_registers_exact_children_on_both_peers() -> None:
+    """Pair-expanded pending preview proves stale members per exact switch identity."""
+
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    instance._peer_serial_cache = {
+        "FDO11111AAA": "FDO22222BBB",
+        "FDO22222BBB": "FDO11111AAA",
+    }
+    instance._switch_interfaces_cache = {
+        "FDO11111AAA": {
+            "ethernet1/41": {
+                "interfaceName": "Ethernet1/41",
+                "interfaceType": "ethernet",
+                "switchId": "FDO11111AAA",
+            }
+        },
+        "FDO22222BBB": {
+            "ethernet1/42": {
+                "interfaceName": "Ethernet1/42",
+                "interfaceType": "ethernet",
+                "switchId": "FDO22222BBB",
+            }
+        },
+    }
+    instance._queue_preview_derived_discovery("vpc501", "FDO11111AAA")
+    rows = []
+    for switch_id, member_name in (
+        ("FDO11111AAA", "Ethernet1/41"),
+        ("FDO22222BBB", "Ethernet1/42"),
+    ):
+        rows.append(
+            {
+                "interfaceName": "vpc501",
+                "switchId": switch_id,
+                "status": "success",
+                "combinedConfigs": [
+                    {
+                        "configType": "running",
+                        "lines": 1,
+                        "config": "interface port-channel501\n",
+                    },
+                    {
+                        "configType": "pending",
+                        "lines": 2,
+                        "config": f"interface {member_name}\n  no channel-group 501\n",
+                    },
+                    {"configType": "expected", "lines": 0, "config": ""},
+                ],
+            }
+        )
+
+    processed = instance._register_pending_preview_derived_identities(
+        {"configurationDiffs": rows},
+        [("vpc501", "FDO11111AAA")],
+    )
+
+    assert processed == {("vpc501", "FDO11111AAA")}
+    allowed = instance._allowed_derived_deploy_pairs([("vpc501", "FDO11111AAA")])
+    assert ("ethernet1/41", "FDO11111AAA") in allowed
+    assert ("ethernet1/42", "FDO22222BBB") in allowed
+
+
+def test_vpc_pending_preview_allows_omitted_peer_children_only_with_post_preview() -> None:
+    """ND 4.3.1 may omit peer child CLI before returning those children in the 207."""
+
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    instance._peer_serial_cache = {
+        "FDO11111AAA": "FDO22222BBB",
+        "FDO22222BBB": "FDO11111AAA",
+    }
+    instance._queue_preview_derived_discovery("vpc501", "FDO11111AAA")
+    preview = {
+        "configurationDiffs": [
+            {
+                "interfaceName": "vpc501",
+                "switchId": "FDO11111AAA",
+                "status": "success",
+                "combinedConfigs": [
+                    {"configType": "running", "lines": 1, "config": "interface port-channel501\n"},
+                    {
+                        "configType": "pending",
+                        "lines": 3,
+                        "config": "no interface port-channel501\ninterface Ethernet1/41\n  no channel-group 501\n",
+                    },
+                    {"configType": "expected", "lines": 0, "config": ""},
+                ],
+            },
+            {
+                "interfaceName": "vpc501",
+                "switchId": "FDO22222BBB",
+                "status": "success",
+                "combinedConfigs": [
+                    {"configType": "running", "lines": 1, "config": "Interface is not discovered"},
+                    {"configType": "pending", "lines": 0, "config": ""},
+                    {"configType": "expected", "lines": 0, "config": ""},
+                ],
+            },
+        ]
+    }
+
+    processed = instance._register_pending_preview_derived_identities(
+        preview,
+        [("vpc501", "FDO11111AAA")],
+    )
+
+    assert processed == {("vpc501", "FDO11111AAA")}
+    assert instance._preview_scoped_child_switches == {("vpc501", "FDO11111AAA"): {"FDO11111AAA", "FDO22222BBB"}}
+    assert instance._preview_scoped_deploy_child_switches() == {("vpc501", "FDO11111AAA"): {"FDO11111AAA", "FDO22222BBB"}}
+    allowed = instance._allowed_derived_deploy_pairs([("vpc501", "FDO11111AAA")])
+    assert allowed == {("ethernet1/41", "FDO11111AAA")}
+
+    live_207 = {
+        "results": [
+            {"interfaceName": "port-channel501", "switchId": "FDO22222BBB", "status": "success"},
+            {"interfaceName": "Ethernet1/41", "switchId": "FDO22222BBB", "status": "success"},
+            {"interfaceName": "port-channel501", "switchId": "FDO11111AAA", "status": "success"},
+            {"interfaceName": "Ethernet1/41", "switchId": "FDO11111AAA", "status": "success"},
+        ]
+    }
+    assert instance._classify_deploy_results(live_207, [("vpc501", "FDO11111AAA")]) == (False, None)
+
+    outside_pair = {
+        "results": [
+            {"interfaceName": "Ethernet1/41", "switchId": "FDO33333CCC", "status": "success"},
+        ]
+    }
+    assert instance._classify_deploy_results(outside_pair, [("vpc501", "FDO11111AAA")]) == (
+        False,
+        "results contains unexpected identity ('ethernet1/41', 'FDO33333CCC')",
+    )
+
+    non_child = {
+        "results": [
+            {"interfaceName": "loopback501", "switchId": "FDO22222BBB", "status": "success"},
+        ]
+    }
+    assert instance._classify_deploy_results(non_child, [("vpc501", "FDO11111AAA")]) == (
+        False,
+        "results contains unexpected identity ('loopback501', 'FDO22222BBB')",
+    )
 
 
 # =============================================================================
@@ -706,6 +1278,8 @@ def test_vpc_interface_base_00600() -> None:
 
     def responses():
         yield responses_vpc_base(f"{method_name}a")
+        yield _vpc_pair_response("FDO11111AAA", "FDO22222BBB")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
         yield responses_vpc_base(f"{method_name}b")
 
     gen_responses = ResponseGenerator(responses())
@@ -743,6 +1317,8 @@ def test_vpc_interface_base_00610() -> None:
 
     def responses():
         yield responses_vpc_base(f"{method_name}a")
+        yield _vpc_pair_response("FDO11111AAA", "FDO22222BBB")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
         yield responses_vpc_base(f"{method_name}b")
 
     gen_responses = ResponseGenerator(responses())
@@ -786,6 +1362,7 @@ def test_vpc_interface_base_00700() -> None:
     def responses():
         yield responses_vpc_base(f"{method_name}a")
         yield responses_vpc_base(f"{method_name}b")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
         yield responses_vpc_base(f"{method_name}c")
 
     gen_responses = ResponseGenerator(responses())
@@ -799,8 +1376,11 @@ def test_vpc_interface_base_00700() -> None:
     with does_not_raise():
         instance.create_bulk(models)
 
-    # A single vpcPair lookup served both interfaces on the same primary switch.
-    assert instance._peer_serial_cache == {"FDO11111AAA": "FDO22222BBB"}
+    # One reciprocal lookup pair served both interfaces on the same primary.
+    assert instance._peer_serial_cache == {
+        "FDO11111AAA": "FDO22222BBB",
+        "FDO22222BBB": "FDO11111AAA",
+    }
     assert rest_send.path == "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/interfaces"
     assert rest_send.verb == HttpVerbEnum.POST.value
     body = rest_send.committed_payload
@@ -832,6 +1412,7 @@ def test_vpc_interface_base_00710() -> None:
     def responses():
         yield responses_vpc_base(f"{method_name}a")
         yield responses_vpc_base(f"{method_name}b")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
         yield responses_vpc_base(f"{method_name}c")
 
     gen_responses = ResponseGenerator(responses())
@@ -841,6 +1422,31 @@ def test_vpc_interface_base_00710() -> None:
 
     with pytest.raises(RuntimeError, match=r"Bulk create failed"):
         instance.create_bulk(models)
+
+
+@pytest.mark.parametrize("deploy", [False, True])
+def test_vpc_interface_base_00720(deploy: bool) -> None:
+    """A mixed vPC bulk-create response retains the accepted item for failure-path deployment."""
+
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_vpc_base(f"{method_name}a")
+        yield responses_vpc_base(f"{method_name}b")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
+        yield responses_vpc_base(f"{method_name}c")
+
+    instance = _StubVpcOrchestrator(rest_send=_build_rest_send(ResponseGenerator(responses())))
+    instance.deploy = deploy
+    models = [
+        _build_model(interface_name="vpc501"),
+        _build_model(interface_name="vpc502"),
+    ]
+
+    with pytest.raises(RuntimeError, match=r"accepted \['vpc501'\].*deploy stays queued"):
+        instance.create_bulk(models)
+
+    assert instance._pending_deploys == [("vpc501", "FDO11111AAA")]
 
 
 # =============================================================================
@@ -975,12 +1581,13 @@ def test_vpc_interface_base_00910() -> None:
     """
     # Summary
 
-    Verify `query_all` skips a managed vPC interface that has no `interfaceName` (it cannot be keyed for dedup).
+    Verify `query_all` fails closed when a managed vPC interface has no `interfaceName` and therefore cannot participate in the
+    complete shared inventory identity.
 
     ## Test
 
     - The single switch returns one managed `accessVpcHost` vPC interface with no `interfaceName`
-    - `query_all` returns `[]` (the nameless entry is skipped, not raised on)
+    - `query_all` raises before publishing or deduplicating the incomplete inventory
 
     `state=overridden` keeps `query_all` fabric-wide so the switch is scanned.
 
@@ -997,11 +1604,12 @@ def test_vpc_interface_base_00910() -> None:
 
     gen_responses = ResponseGenerator(responses())
 
-    with does_not_raise():
-        instance = _build_orchestrator(gen_responses, state="overridden")
-        result = instance.query_all()
-
-    assert result == []
+    instance = _build_orchestrator(gen_responses, state="overridden")
+    with pytest.raises(
+        RuntimeError,
+        match=r"Query all failed.*interfaceName must be a non-empty string",
+    ):
+        instance.query_all()
 
 
 def test_vpc_interface_base_00930() -> None:
@@ -1035,16 +1643,16 @@ def test_vpc_interface_base_00940() -> None:
     """
     # Summary
 
-    Verify `query_all` skips a switch whose interfaces endpoint returns no body (the `not_found_ok` branch) and
-    yields an empty list when no managed vPC interfaces are found.
+    Verify a switch-scoped interface-list 404 fails closed rather than being
+    treated as an empty complete inventory.
 
     ## Test
 
     - Fabric summary and switches-list succeed (one switch)
     - The switch's interfaces endpoint returns 404 (no body)
-    - `query_all` returns `[]`
+    - `query_all` raises without publishing a partial inventory
 
-    `state=overridden` keeps `query_all` fabric-wide so the 404 switch is still visited and skipped.
+    `state=overridden` keeps `query_all` fabric-wide, so the 404 switch must block the run.
 
     ## Classes and Methods
 
@@ -1059,11 +1667,9 @@ def test_vpc_interface_base_00940() -> None:
 
     gen_responses = ResponseGenerator(responses())
 
-    with does_not_raise():
-        instance = _build_orchestrator(gen_responses, state="overridden")
-        result = instance.query_all()
-
-    assert result == []
+    instance = _build_orchestrator(gen_responses, state="overridden")
+    with pytest.raises(RuntimeError, match=r"Query all failed.*404"):
+        instance.query_all()
 
 
 def test_vpc_interface_base_00920() -> None:
@@ -1151,16 +1757,15 @@ def test_vpc_interface_base_00960() -> None:
     """
     # Summary
 
-    Verify `query_all` tolerates malformed per-switch bodies without aborting the whole run: a `configData: null`
-    interface is filtered out via the null-safe policy-type accessor, and a non-dict interfaces body is skipped via
-    the `isinstance(result, dict)` guard. Neither raises `AttributeError`.
+    Verify `query_all` still tolerates a row with `configData: null`, but fails closed when a later switch returns a non-mapping
+    interface collection body. Malformed collection envelopes cannot be treated as authoritative absence.
 
     ## Test
 
     - `state=overridden` so both switches are scanned
     - Switch A returns a vPC interface with `configData: null` (policy type resolves to None → filtered out)
-    - Switch B returns a bare list as its DATA body (non-dict → skipped by the isinstance guard)
-    - `query_all` returns `[]` rather than raising
+    - Switch B returns a bare list as its DATA body
+    - `query_all` raises a completeness error rather than returning partial/empty state
 
     ## Classes and Methods
 
@@ -1175,11 +1780,9 @@ def test_vpc_interface_base_00960() -> None:
 
     gen_responses = ResponseGenerator(responses())
 
-    with does_not_raise():
-        instance = _build_orchestrator(gen_responses, state="overridden")
-        result = instance.query_all()
-
-    assert result == []
+    instance = _build_orchestrator(gen_responses, state="overridden")
+    with pytest.raises(RuntimeError, match=r"Query all failed.*invalid response type list"):
+        instance.query_all()
 
 
 def test_vpc_interface_base_00970() -> None:
@@ -1304,10 +1907,9 @@ def test_vpc_interface_base_01010() -> None:
     assert len(result) == 1
     assert result[0]["interfaceName"] == "vpc300"
     assert result[0]["switchIp"] == "192.168.1.1"
-
     # The file-based Sender replays responses positionally, so pin the request sequence: this proves the vpcPair lookup
     # actually happens (and where), rather than a later interfaces GET silently consuming the vpcPair fixture.
-    assert results.path == [
+    assert [path.split("?", 1)[0] for path in results.path] == [
         "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/interfaces",
         "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/vpcPair",
     ]
@@ -1353,10 +1955,11 @@ def test_vpc_interface_base_01020() -> None:
     assert len(result) == 1
     assert result[0]["interfaceName"] == "vpc300"
     assert result[0]["switchIp"] == "192.168.1.1"
+    assert instance._peer_serial_cache == {"FDO22222BBB": "FDO11111AAA"}
 
     # The file-based Sender replays responses positionally, so pin the request sequence: this proves the vpcPair lookup
     # actually happens (and where), rather than a later interfaces GET silently consuming the vpcPair fixture.
-    assert results.path == [
+    assert [path.split("?", 1)[0] for path in results.path] == [
         "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/interfaces",
         "/api/v1/manage/fabrics/fabric_1/switches/FDO22222BBB/interfaces",
         "/api/v1/manage/fabrics/fabric_1/switches/FDO22222BBB/vpcPair",
@@ -1367,15 +1970,15 @@ def test_vpc_interface_base_01030() -> None:
     """
     # Summary
 
-    Verify the two peer copies of one vPC interface collapse to a single entry when BOTH echoes omit `peerSwitchId`: each
-    switch's pair is resolved from its `vpcPair` record and the two resolved keys are the same unordered set (PR #411 review).
+    Verify the two peer copies of one vPC interface collapse to a single entry when BOTH echoes omit `peerSwitchId`: the first
+    switch's authoritative `vpcPair` response seeds the reciprocal cache, so both keys are the same unordered set (PR #411 review).
 
     ## Test
 
     - `state=overridden`, two peers; both `vpc300` echoes omit `peerSwitchId`
-    - One `vpcPair` GET per switch supplies the peer serials
+    - One `vpcPair` GET supplies both reciprocal peer serials
     - `query_all` returns exactly ONE `vpc300`, stamped with the lower-`switchId` peer 192.168.1.1
-    - Request sequence (via `Results.path`) is: interfaces(A), vpcPair(A), interfaces(B), vpcPair(B)
+    - Request sequence (via `Results.path`) is: interfaces(A), vpcPair(A), interfaces(B)
 
     ## Classes and Methods
 
@@ -1401,7 +2004,7 @@ def test_vpc_interface_base_01030() -> None:
 
     # The file-based Sender replays responses positionally, so pin the request sequence: this proves the vpcPair lookup
     # actually happens (and where), rather than a later interfaces GET silently consuming the vpcPair fixture.
-    assert results.path == [
+    assert [path.split("?", 1)[0] for path in results.path] == [
         "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/interfaces",
         "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/vpcPair",
         "/api/v1/manage/fabrics/fabric_1/switches/FDO22222BBB/interfaces",
@@ -1440,6 +2043,50 @@ def test_vpc_interface_base_01040() -> None:
 
     with pytest.raises(RuntimeError, match=r"Query all failed.*192\.168\.1\.1.*not in a vPC pair"):
         instance.query_all()
+
+
+def test_vpc_interface_base_01050() -> None:
+    """A controller echo may not identify its own switch as the vPC peer."""
+
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    echo = _vpc_parent_record("FDO11111AAA", "FDO11111AAA")
+
+    with pytest.raises(RuntimeError, match="identifies itself as its peer"):
+        instance._pair_key(echo, "192.168.1.1", "FDO11111AAA")
+
+
+def test_vpc_interface_base_01060() -> None:
+    """Non-reciprocal A-to-B and B-to-C echoes fail before override deduplication."""
+
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    first = _vpc_parent_record("FDO11111AAA", "FDO22222BBB")
+    second = _vpc_parent_record("FDO22222BBB", "FDO33333CCC")
+
+    assert instance._pair_key(first, "192.168.1.1", "FDO11111AAA") == frozenset({"FDO11111AAA", "FDO22222BBB"})
+    with pytest.raises(RuntimeError, match="non-reciprocal peer identity"):
+        instance._pair_key(second, "192.168.1.2", "FDO22222BBB")
+
+
+def test_vpc_interface_base_01070() -> None:
+    """Raw interface peer evidence cannot contradict authoritative vpcPair evidence."""
+
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    instance._peer_serial_cache.update({"FDO11111AAA": "FDO33333CCC", "FDO33333CCC": "FDO11111AAA"})
+    echo = _vpc_parent_record("FDO11111AAA", "FDO22222BBB")
+
+    with pytest.raises(RuntimeError, match="conflicts with the authoritative vpcPair peer"):
+        instance._pair_key(echo, "192.168.1.1", "FDO11111AAA")
+
+
+def test_vpc_interface_base_01080() -> None:
+    """Malformed non-string peer identities fail closed."""
+
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    echo = _vpc_parent_record("FDO11111AAA", "FDO22222BBB")
+    echo["configData"]["networkOS"]["policy"]["peerSwitchId"] = 42
+
+    with pytest.raises(RuntimeError, match="invalid peerSwitchId"):
+        instance._pair_key(echo, "192.168.1.1", "FDO11111AAA")
 
 
 # =============================================================================
@@ -1500,8 +2147,14 @@ def test_vpc_interface_base_01110() -> None:
     method_name = inspect.stack()[0][3]
 
     def responses():
-        for suffix in ("a", "b", "c"):
-            yield responses_vpc_base(f"{method_name}{suffix}")
+        yield responses_vpc_base(f"{method_name}a")
+        yield responses_vpc_base(f"{method_name}b")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
+        yield responses_vpc_base(f"{method_name}c")
+        yield _vpc_pair_response("FDO44444DDD", "FDO33333CCC")
+        yield _vpc_pairs_list_response(
+            [_discovered_pair("FDO11111AAA", "FDO22222BBB"), _discovered_pair("FDO33333CCC", "FDO44444DDD")],
+        )
 
     gen_responses = ResponseGenerator(responses())
     instance = _build_orchestrator(gen_responses)
@@ -1518,16 +2171,14 @@ def test_vpc_interface_base_01120() -> None:
     """
     # Summary
 
-    Verify `preflight` issues NO pair-resolution request when every proposed `interface_name` is unique (the overwhelmingly common
-    case): pair resolution only runs for duplicated names, so idempotent runs pay no extra API cost (CLAUDE.md performance rule,
-    issue #356). The only request consumed is the switches-list fetch behind the shared switch resolution in
-    `NDBaseInterfaceOrchestrator.preflight` (PR #550 review) — served from the `FabricContext` cache `query_all` already filled in a
-    real run, so it adds no request there either.
+    Verify `preflight` validates reciprocal pair identity even when every proposed `interface_name` is unique. Mutation safety takes
+    precedence over the former lazy duplicate-name optimization: the first item fetches both authoritative pair records and the
+    second item on the same primary reuses that validated cache.
 
     ## Test
 
-    - Two proposed items with distinct names
-    - The response generator yields only the switches list — a `vpcPair` GET would raise StopIteration and fail the test
+    - Two proposed items with distinct names on the same primary
+    - One switches-list request, two reciprocal `vpcPair` requests, and one discovered `vpcPairs` read are sufficient for both items
 
     ## Classes and Methods
 
@@ -1537,6 +2188,9 @@ def test_vpc_interface_base_01120() -> None:
 
     def responses():
         yield responses_vpc_base("test_vpc_interface_base_01120a")
+        yield _vpc_pair_response("FDO11111AAA", "FDO22222BBB")
+        yield _vpc_pair_response("FDO22222BBB", "FDO11111AAA")
+        yield _vpc_pairs_list_response([_discovered_pair("FDO11111AAA", "FDO22222BBB")])
 
     gen_responses = ResponseGenerator(responses())
     instance = _build_orchestrator(gen_responses)
@@ -1547,3 +2201,661 @@ def test_vpc_interface_base_01120() -> None:
 
     with does_not_raise():
         instance.preflight(items)
+
+
+def test_vpc_member_preflight_rejects_member_owned_by_another_vpc(monkeypatch) -> None:
+    """A conflicting vPC parent must fail before its create reaches ND."""
+
+    _wire_membership_pair(monkeypatch, _membership_inventories())
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    proposed = _build_model(interface_name="vpc502", peer1_member_ports=["Ethernet1/42"])
+
+    with pytest.raises(RuntimeError, match=r"vPC=vpc502.*member=Ethernet1/42.*current owner=vpc501"):
+        instance.preflight([proposed])
+
+    assert instance.rest_send.response_count == 0
+
+
+def test_vpc_member_preflight_allows_idempotent_same_parent_reapply(
+    monkeypatch,
+) -> None:
+    """The validated current owner may retain its own physical member."""
+
+    _wire_membership_pair(monkeypatch, _membership_inventories())
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    proposed = _build_model(interface_name="vpc501", peer1_member_ports=["Ethernet1/42"])
+
+    with does_not_raise():
+        instance._validate_members_available([proposed])
+
+    assert instance.rest_send.response_count == 0
+
+
+def test_vpc_member_preflight_keeps_same_member_name_switch_scoped(monkeypatch) -> None:
+    """A remote-slot name on peer 1 must not reserve that name on peer 2."""
+
+    _wire_membership_pair(monkeypatch, _membership_inventories())
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    proposed = _build_model(interface_name="vpc502", peer2_member_ports=["Ethernet1/42"])
+
+    with does_not_raise():
+        instance._validate_members_available([proposed])
+
+    assert instance.rest_send.response_count == 0
+
+
+def test_vpc_member_preflight_rejects_same_task_double_claim(monkeypatch) -> None:
+    """Two proposed vPCs cannot claim one switch-scoped member in one task."""
+
+    _wire_membership_pair(
+        monkeypatch,
+        {
+            _MEMBERSHIP_PRIMARY: {},
+            _MEMBERSHIP_PEER: {},
+        },
+    )
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+    proposed = [
+        _build_model(interface_name="vpc502", peer1_member_ports=["Ethernet1/43"]),
+        _build_model(interface_name="vpc503", peer1_member_ports=["Ethernet1/43"]),
+    ]
+
+    with pytest.raises(RuntimeError, match=r"vPC=vpc503.*member=Ethernet1/43.*proposed vPC=vpc502"):
+        instance.preflight(proposed)
+
+    assert instance.rest_send.response_count == 0
+
+
+@pytest.mark.parametrize(
+    "orchestrator_class,model_class,mode,parent_policy_type,member_policy_type",
+    [
+        (
+            AccessVpcHostInterfaceOrchestrator,
+            AccessVpcHostInterfaceModel,
+            "access",
+            "accessVpcHost",
+            "accessVpcPoMember",
+        ),
+        (
+            TrunkVpcHostInterfaceOrchestrator,
+            TrunkVpcHostInterfaceModel,
+            "trunk",
+            "trunkVpcHost",
+            "vpcMember",
+        ),
+    ],
+    ids=("access-vpc", "trunk-vpc"),
+)
+def test_vpc_member_public_preflight_rejects_existing_owner_for_each_family(
+    monkeypatch,
+    orchestrator_class,
+    model_class,
+    mode,
+    parent_policy_type,
+    member_policy_type,
+) -> None:
+    """Both public vPC module families wire IFACE-006 before any mutation."""
+
+    inventories = _membership_inventories(
+        mode=mode,
+        parent_policy_type=parent_policy_type,
+        member_policy_type=member_policy_type,
+    )
+    _wire_membership_pair(monkeypatch, inventories, orchestrator_class)
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+    instance = orchestrator_class(rest_send=_build_rest_send(ResponseGenerator(iter(()))))
+    proposed = model_class(
+        switch_ip="192.168.1.1",
+        interface_name="vpc502",
+        config_data={"network_os": {"policy": {"peer1_member_ports": ["Ethernet1/42"]}}},
+    )
+
+    with pytest.raises(RuntimeError, match=r"vPC=vpc502.*member=Ethernet1/42.*current owner=vpc501"):
+        instance.preflight([proposed])
+
+    assert instance.rest_send.response_count == 0
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "implicit_default",
+        "explicit1500",
+        "explicit9000",
+        "unproven_mtu",
+        "unproven_filter",
+        "unproven_mode",
+        "foreign_member",
+        "foreign_command",
+        "old_family",
+    ],
+)
+def test_dot1q_delete_preview_accepts_only_proven_member_setting_removals(fault):
+    """A pending dot1q delete can be observed before the one final deployment."""
+    from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vpc_dot1q_tunnel_interface import VpcDot1qTunnelInterfaceOrchestrator
+
+    orchestrator = VpcDot1qTunnelInterfaceOrchestrator.__new__(VpcDot1qTunnelInterfaceOrchestrator)
+    if fault == "old_family":
+        orchestrator = AccessVpcHostInterfaceOrchestrator.__new__(AccessVpcHostInterfaceOrchestrator)
+    rows = []
+    for serial in ("SERIAL1", "SERIAL2"):
+        running = (
+            "interface port-channel262\n switchport mode dot1q-tunnel\n vpc 262\n"
+            "interface Ethernet1/46\n channel-group 262 mode active\n mtu 9216\n"
+            " spanning-tree bpdufilter enable\n switchport access vlan 2502\n switchport mode dot1q-tunnel\n"
+        )
+        pending = (
+            "no interface port-channel262\ninterface Ethernet1/46\n no channel-group 262 force mode active\n"
+            " no mtu 9216\n no spanning-tree bpdufilter enable\n no switchport access vlan 2502\n no switchport mode dot1q-tunnel\n"
+            "interface Ethernet1/46\n switchport\n switchport mode trunk\n switchport trunk allowed vlan none\n"
+            " spanning-tree port type edge trunk\n no shutdown\nconfigure terminal\n"
+        )
+        if serial == "SERIAL2":
+            if fault in {"implicit_default", "old_family"}:
+                running = running.replace(" mtu 9216\n", "")
+            elif fault in {"explicit1500", "explicit9000"}:
+                running = running.replace("mtu 9216", "mtu " + fault.removeprefix("explicit"))
+            elif fault == "unproven_mtu":
+                pending = pending.replace("no mtu 9216", "no mtu 9000")
+            elif fault == "unproven_filter":
+                running = running.replace(" spanning-tree bpdufilter enable\n", "")
+            elif fault == "unproven_mode":
+                running = running.replace(" switchport mode dot1q-tunnel\n", "")
+            elif fault == "foreign_member":
+                pending = pending.replace("Ethernet1/46", "Ethernet1/47")
+            elif fault == "foreign_command":
+                pending = pending.replace(" no mtu 9216", " no ip address 192.0.2.1/24")
+        rows.append(
+            {
+                "switchId": serial,
+                "interfaceName": "vpc262",
+                "status": "success",
+                "combinedConfigs": [
+                    {"configType": "running", "config": running, "lines": len(running.splitlines())},
+                    {"configType": "pending", "config": pending, "lines": len(pending.splitlines())},
+                    {"configType": "expected", "config": "", "lines": 0},
+                ],
+            }
+        )
+    if fault not in {None, "implicit_default"}:
+        with pytest.raises(RuntimeError, match="unproven command|non-member interface"):
+            orchestrator._validate_absent_vpc_delete_preview({"configurationDiffs": rows}, "vpc262", "SERIAL1", "SERIAL2")
+    else:
+        footprints = orchestrator._validate_absent_vpc_delete_preview({"configurationDiffs": rows}, "vpc262", "SERIAL1", "SERIAL2")
+        assert tuple(item.switch_id for item in footprints) == ("SERIAL1", "SERIAL2")
+        assert all(item.running_member_ports == item.reset_member_ports == ("Ethernet1/46",) for item in footprints)
+
+
+# =============================================================================
+# Test: discovered-pair gate (issue #648)
+# =============================================================================
+
+
+def _vpc_pairs_list_response(records: list[dict], remaining: int = 0) -> dict:
+    """Build one fabric-wide `vpcPairs` (discovered view) page for the pair-readiness gate tests."""
+
+    return {
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/vpcPairs",
+        "MESSAGE": "OK",
+        "DATA": {"meta": {"counts": {"remaining": remaining, "total": len(records) + remaining}}, "vpcPairs": records},
+    }
+
+
+def _discovered_pair(switch_id: str, peer_switch_id: str) -> dict:
+    """Build one discovered vPC-pair record as ND returns it from the default `vpcPairs` view."""
+
+    return {
+        "domainId": 1,
+        "switchId": switch_id,
+        "switchName": f"leaf-{switch_id}",
+        "switchVpcRole": "primary",
+        "peerSwitchId": peer_switch_id,
+        "peerSwitchName": f"leaf-{peer_switch_id}",
+        "peerSwitchVpcRole": "secondary",
+        "type": "discoveredPairs",
+    }
+
+
+def test_vpc_interface_base_00240(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify `preflight_safety` rejects a vPC pair that exists in ND intent but is not discovered on the switches (issue #648).
+
+    ## Test
+
+    - The run deploys (`deploy` is True)
+    - The pair resolves reciprocally from the intent records (stubbed)
+    - The fabric-wide discovered `vpcPairs` view returns no records
+    - `RuntimeError` names the pair, says it is not discovered, and points at `nd_manage_vpc_pair` with `config_actions.deploy`
+    - Exactly one `vpcPairs` GET was issued
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.preflight_safety()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+    instance = _build_orchestrator(ResponseGenerator(iter((_vpc_pairs_list_response([]),))))
+    instance.deploy = True
+
+    match = r"vPC pair .*FDO11111AAA.*FDO22222BBB.*not discovered on the switches.*nd_manage_vpc_pair.*config_actions\.deploy"
+    with pytest.raises(RuntimeError, match=match):
+        instance.preflight_safety([_build_model()])
+
+    assert instance.rest_send.response_count == 1
+
+
+def test_vpc_interface_base_00241(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify `preflight_safety` accepts a vPC pair that is not discovered on the switches when the run only stages intent, so vPC
+    interfaces can be prepared on a pair the switches cannot report yet (pre-provisioned switches).
+
+    ## Test
+
+    - `deploy` keeps its default of False
+    - The response generator is empty, so any `vpcPairs` GET would fail the test
+    - `preflight_safety` does not raise
+    - No request was issued and no discovered set was cached
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.preflight_safety()
+    - VpcInterfaceBaseOrchestrator._require_discovered_pairs()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+    instance = _build_orchestrator(ResponseGenerator(iter(())))
+
+    with does_not_raise():
+        instance.preflight_safety([_build_model()])
+
+    assert instance.rest_send.response_count == 0
+    assert instance._discovered_pair_keys is None
+
+
+@pytest.mark.parametrize("deploy", [False, True])
+def test_vpc_interface_base_00242(monkeypatch, deploy: bool) -> None:
+    """
+    # Summary
+
+    Verify `enforce_pair_discovery` overrides the `deploy` default in both directions. An aggregate workflow plans with orchestrators
+    that never receive `config_actions`, so its deploy decision arrives through this method.
+
+    ## Test
+
+    - `enforce_pair_discovery(True)` with `deploy` False refuses an undiscovered pair
+    - `enforce_pair_discovery(False)` with `deploy` True accepts it without a `vpcPairs` GET
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.enforce_pair_discovery()
+    - VpcInterfaceBaseOrchestrator.preflight_safety()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+    instance = _build_orchestrator(ResponseGenerator(iter(() if deploy else (_vpc_pairs_list_response([]),))))
+    instance.deploy = deploy
+    instance.enforce_pair_discovery(not deploy)
+
+    if deploy:
+        with does_not_raise():
+            instance.preflight_safety([_build_model()])
+        assert instance.rest_send.response_count == 0
+    else:
+        with pytest.raises(RuntimeError, match=r"not discovered on the switches"):
+            instance.preflight_safety([_build_model()])
+        assert instance.rest_send.response_count == 1
+
+
+@pytest.mark.parametrize("deploy", [False, True])
+def test_vpc_interface_base_00243(monkeypatch, deploy: bool) -> None:
+    """
+    # Summary
+
+    Verify `preflight_pair_discovery` runs only the pair-readiness gate, and only for a run that deploys. An aggregate workflow uses it
+    for requested vPC intent an earlier run staged, which is deployed without being a mutation candidate.
+
+    ## Test
+
+    - The base `preflight_safety` fails the test if it is reached
+    - With `deploy` True an undiscovered pair is refused after one `vpcPairs` GET
+    - With `deploy` False nothing is resolved or read and nothing raises
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.preflight_pair_discovery()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: pytest.fail("safety preflight was not expected"))
+    instance = _build_orchestrator(ResponseGenerator(iter((_vpc_pairs_list_response([]),) if deploy else ())))
+    instance.deploy = deploy
+
+    if deploy:
+        with pytest.raises(RuntimeError, match=r"not discovered on the switches.*nd_manage_vpc_pair"):
+            instance.preflight_pair_discovery([_build_model()])
+        assert instance.rest_send.response_count == 1
+    else:
+        monkeypatch.setattr(type(instance), "_resolve_switch_id", lambda self, switch_ip: pytest.fail("pair resolution was not expected"))
+        with does_not_raise():
+            instance.preflight_pair_discovery([_build_model()])
+        assert instance.rest_send.response_count == 0
+
+
+def test_vpc_interface_base_00250(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify `preflight_safety` accepts a pair whose discovered record lists the proposed switch as the peer side.
+
+    ## Test
+
+    - The discovered `vpcPairs` view returns the pair keyed from the other peer (`switchId` = peer, `peerSwitchId` = primary)
+    - `preflight_safety` does not raise
+    - Exactly one `vpcPairs` GET was issued
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.preflight_safety()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+    response = _vpc_pairs_list_response([_discovered_pair(_MEMBERSHIP_PEER, _MEMBERSHIP_PRIMARY)])
+    instance = _build_orchestrator(ResponseGenerator(iter((response,))))
+    instance.deploy = True
+
+    with does_not_raise():
+        instance.preflight_safety([_build_model()])
+
+    assert instance.rest_send.response_count == 1
+
+
+def test_vpc_interface_base_00260(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the discovered-pair gate reads the fabric-wide `vpcPairs` view once per orchestrator, however many items share the pair.
+
+    ## Test
+
+    - Two proposed vPCs on the same pair
+    - Only one `vpcPairs` response is available; a second GET would exhaust the generator
+    - `preflight_safety` does not raise and exactly one response was consumed
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.preflight_safety()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+    response = _vpc_pairs_list_response([_discovered_pair(_MEMBERSHIP_PRIMARY, _MEMBERSHIP_PEER)])
+    instance = _build_orchestrator(ResponseGenerator(iter((response,))))
+    instance.deploy = True
+
+    with does_not_raise():
+        instance.preflight_safety([_build_model(interface_name="vpc501"), _build_model(interface_name="vpc502")])
+
+    assert instance.rest_send.response_count == 1
+
+
+def test_vpc_interface_base_00270(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the discovered-pair gate follows `meta.counts.remaining` across pages before deciding a pair is missing.
+
+    ## Test
+
+    - Page 1 holds an unrelated discovered pair and reports one remaining record
+    - Page 2 holds the proposed pair
+    - `preflight_safety` does not raise and both pages were fetched
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.preflight_safety()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+
+    def responses():
+        yield _vpc_pairs_list_response([_discovered_pair("FDO33333CCC", "FDO44444DDD")], remaining=1)
+        yield _vpc_pairs_list_response([_discovered_pair(_MEMBERSHIP_PRIMARY, _MEMBERSHIP_PEER)])
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+    instance.deploy = True
+
+    with does_not_raise():
+        instance.preflight_safety([_build_model()])
+
+    assert instance.rest_send.response_count == 2
+
+
+def _vpc_pairs_page(records: list[dict], meta: dict | None = None) -> dict:
+    """Build one discovered `vpcPairs` page with exactly the given pagination metadata (`meta` omitted when None)."""
+
+    data: dict = {"vpcPairs": records}
+    if meta is not None:
+        data["meta"] = meta
+    return {
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/vpcPairs",
+        "MESSAGE": "OK",
+        "DATA": data,
+    }
+
+
+def _unrelated_discovered_pairs(count: int) -> list[dict]:
+    """Build `count` distinct discovered pairs, none of which is the pair the membership tests propose."""
+
+    return [_discovered_pair(f"FILL{index:05d}A", f"FILL{index:05d}B") for index in range(count)]
+
+
+def _next_link(offset: int) -> dict:
+    """Build pagination metadata that carries only a next-page link, as the `vpcPairs` schema permits."""
+
+    return {"links": {"next": f"/api/v1/manage/fabrics/fabric_1/vpcPairs?max=500&offset={offset}"}}
+
+
+def test_vpc_interface_base_00271(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the discovered-pair gate follows `meta.links.next` when the response carries no counts (PR #678 review).
+
+    ## Test
+
+    - Page 1 holds 500 unrelated discovered pairs and only a next-page link (no `meta.counts`)
+    - Page 2 holds the proposed pair and no metadata
+    - `preflight_safety` does not raise and both pages were fetched
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.preflight_safety()
+    - VpcInterfaceBaseOrchestrator._discovered_pairs()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+
+    def responses():
+        yield _vpc_pairs_page(_unrelated_discovered_pairs(500), _next_link(500))
+        yield _vpc_pairs_page([_discovered_pair(_MEMBERSHIP_PRIMARY, _MEMBERSHIP_PEER)])
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+    instance.deploy = True
+
+    with does_not_raise():
+        instance.preflight_safety([_build_model()])
+
+    assert instance.rest_send.response_count == 2
+
+
+def test_vpc_interface_base_00272(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the discovered-pair gate requests the next page after a full page that carries no pagination metadata (PR #678 review).
+
+    ## Test
+
+    - Page 1 holds 500 unrelated discovered pairs and no `meta`
+    - Page 2 holds the proposed pair and no `meta`; it is shorter than the page size, so the read ends there
+    - `preflight_safety` does not raise and exactly two pages were fetched
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.preflight_safety()
+    - VpcInterfaceBaseOrchestrator._discovered_pairs()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+
+    def responses():
+        yield _vpc_pairs_page(_unrelated_discovered_pairs(500))
+        yield _vpc_pairs_page([_discovered_pair(_MEMBERSHIP_PRIMARY, _MEMBERSHIP_PEER)])
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+    instance.deploy = True
+
+    with does_not_raise():
+        instance.preflight_safety([_build_model()])
+
+    assert instance.rest_send.response_count == 2
+
+
+def test_vpc_interface_base_00273(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify a short page with no pagination metadata ends the discovered-pair read, so an undiscovered pair is still refused after one GET.
+
+    ## Test
+
+    - The only page holds 3 unrelated discovered pairs and no `meta`
+    - `preflight_safety` raises the pair-readiness error
+    - Exactly one `vpcPairs` GET was issued
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator.preflight_safety()
+    - VpcInterfaceBaseOrchestrator._discovered_pairs()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "preflight_safety", lambda self, model_instances: None)
+
+    def responses():
+        yield _vpc_pairs_page(_unrelated_discovered_pairs(3))
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+    instance.deploy = True
+
+    with pytest.raises(RuntimeError, match=r"not discovered on the switches"):
+        instance.preflight_safety([_build_model()])
+
+    assert instance.rest_send.response_count == 1
+
+
+def test_vpc_interface_base_00274(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify a repeated page fails the discovered-pair read instead of looping or deciding from a partial set, and that nothing is cached.
+
+    ## Test
+
+    - Page 1 holds 500 unrelated discovered pairs and no `meta`
+    - Page 2 repeats page 1
+    - `_discovered_pairs` raises `RuntimeError` naming the repeated page and leaves the cache unset
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator._discovered_pairs()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+
+    def responses():
+        yield _vpc_pairs_page(_unrelated_discovered_pairs(500))
+        yield _vpc_pairs_page(_unrelated_discovered_pairs(500))
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+
+    with pytest.raises(RuntimeError, match=r"repeated a page at offset 500"):
+        instance._discovered_pairs()
+
+    assert instance._discovered_pair_keys is None
+
+
+@pytest.mark.parametrize(
+    "meta, match",
+    [
+        ({"links": {"next": "/api/v1/manage/fabrics/fabric_1/vpcPairs?max=500&offset=0"}}, r"next link for fabric 'fabric_1' does not advance past offset 0"),
+        ({"links": {"next": "/api/v1/manage/fabrics/fabric_1/vpcPairs?max=500"}}, r"next link for fabric 'fabric_1' lacks one offset"),
+        ({"links": {"next": 7}}, r"next link for fabric 'fabric_1' must be a URL string"),
+        (
+            {"counts": {"remaining": 0, "total": 1}, "links": {"next": "/api/v1/manage/fabrics/fabric_1/vpcPairs?max=500&offset=1"}},
+            r"next link for fabric 'fabric_1' contradicts terminal counts metadata",
+        ),
+    ],
+)
+def test_vpc_interface_base_00275(monkeypatch, meta, match) -> None:
+    """
+    # Summary
+
+    Verify contradictory or non-progressing pagination metadata fails the discovered-pair read and caches nothing.
+
+    ## Test
+
+    - One page holds the proposed pair with metadata that cannot be followed (stale offset, missing offset, non-string link) or that
+      contradicts itself (a next link beside terminal counts)
+    - `_discovered_pairs` raises `RuntimeError` and leaves the cache unset, so the pair is not accepted from an unreliable read
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator._discovered_pairs()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+
+    def responses():
+        yield _vpc_pairs_page([_discovered_pair(_MEMBERSHIP_PRIMARY, _MEMBERSHIP_PEER)], meta)
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+
+    with pytest.raises(RuntimeError, match=match):
+        instance._discovered_pairs()
+
+    assert instance._discovered_pair_keys is None
+
+
+def test_vpc_interface_base_00276(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify an empty page that still reports more records fails the discovered-pair read.
+
+    ## Test
+
+    - The page holds no records while `meta.counts.remaining` is 2
+    - `_discovered_pairs` raises `RuntimeError` and leaves the cache unset
+
+    ## Classes and Methods
+
+    - VpcInterfaceBaseOrchestrator._discovered_pairs()
+    """
+    _wire_membership_pair(monkeypatch, {_MEMBERSHIP_PRIMARY: {}, _MEMBERSHIP_PEER: {}})
+
+    def responses():
+        yield _vpc_pairs_page([], {"counts": {"remaining": 2}})
+
+    instance = _build_orchestrator(ResponseGenerator(responses()))
+
+    with pytest.raises(RuntimeError, match=r"reports more records after empty offset 0"):
+        instance._discovered_pairs()
+
+    assert instance._discovered_pair_keys is None

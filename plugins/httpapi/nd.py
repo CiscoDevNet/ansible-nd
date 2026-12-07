@@ -79,7 +79,8 @@ class HttpApi(HttpApiBase):
         self.path = ""
         self.status = -1
         self.info = {}
-        self.version = None
+        self._nd_build_version: Optional[str] = None
+        self._nd_version_resolved = False
 
         # Cached auth endpoint base path, set after first successful login to new endpoint.
         # "" (default) means not yet detected or legacy, "/api/v1/infra" means ND 4.2.1+.
@@ -104,15 +105,18 @@ class HttpApi(HttpApiBase):
     # TODO Add support for more platforms.
     def get_version(self, platform="ndfc"):
         if platform == "ndfc":
-            if self.version is None:
-                self.version = 12
-            return self.version
+            return 12
         elif platform == "nd":
-            if self.version is None:
+            if not self._nd_version_resolved:
                 # Unified ND 4.2.1+ reports the build version (e.g. "4.2.1.10") from /api/v1/infra/about.
                 response_json = self._send_nd_request("GET", "/api/v1/infra/about", self.headers)
-                self.version = response_json.get("body", {}).get("buildVersion")
-            return self.version
+                self._nd_build_version = response_json.get("body", {}).get("buildVersion")
+                # Cache a successful lookup even when an older/unexpected
+                # response omits buildVersion. This persistent HTTPAPI object
+                # is shared by collection tasks, so repeated version gates do
+                # not create one about request per module invocation.
+                self._nd_version_resolved = True
+            return self._nd_build_version
         else:
             raise ValueError("Unknown platform type: {0}".format(platform))
 
