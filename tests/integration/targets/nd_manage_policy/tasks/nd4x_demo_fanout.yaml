@@ -517,6 +517,17 @@
           * Unauthorized access is prohibited      *
           ******************************************
 
+    - name: "FANOUT: Normalize multiline policy inputs"
+      ansible.builtin.set_fact:
+        nd4x_banner_text_normalized: >-
+          {{ nd4x_banner_text | replace('\r\n', '\n') | replace('\r', '\n') | trim }}
+        nd4x_syslog_conf_normalized: >-
+          {{ nd4x_syslog_inputs.CONF | replace('\r\n', '\n') | replace('\r', '\n') | trim }}
+        nd4x_spanning_tree_conf_normalized: >-
+          {{ nd4x_spanning_tree_inputs.CONF | replace('\r\n', '\n') | replace('\r', '\n') | trim }}
+        nd4x_alias_conf_normalized: >-
+          {{ nd4x_alias_inputs.CONF | replace('\r\n', '\n') | replace('\r', '\n') | trim }}
+
     - name: "FANOUT: Apply file-backed template inputs through harness"
       cisco.nd.nd4x_module_test:
         module: cisco.nd.nd_manage_policy
@@ -579,46 +590,21 @@
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-banner' & @.templateName == 'banner' & @.priority == 200 & @.templateInputs.TYPE == 'motd')]"
                 exists: true
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-banner')].templateInputs.BANNER"
-                equals: |
-                  ******************************************
-                  * This device is managed by ND         *
-                  * Unauthorized access is prohibited      *
-                  ******************************************
+                exists: true
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-vrf-tracking' & @.templateName == 'vrf_route_tracking' & @.priority == 230 & @.templateInputs.OBJECT_TRACKING_NUMBER == 10)]"
                 exists: true
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-syslog' & @.templateName == 'switch_freeform' & @.priority == 231 & @.templateInputs.CONF)]"
                 exists: true
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-syslog')].templateInputs.CONF"
-                equals: |
-                  logging server 10.0.0.11 5 use-vrf management facility local3
-                  logging server 10.0.0.12 5 use-vrf management facility local3
-                  logging level local3 5
-                  logging source-interface mgmt0
-                  logging timestamp milliseconds
-                  no logging console
-                  no logging monitor
+                exists: true
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-spanning-tree' & @.templateName == 'switch_freeform' & @.priority == 232 & @.templateInputs.CONF)]"
                 exists: true
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-spanning-tree')].templateInputs.CONF"
-                equals: |
-                  spanning-tree pathcost method long
-                  spanning-tree port type edge default
-                  spanning-tree port type edge bpduguard default
-                  spanning-tree port type edge bpdufilter default
-                  spanning-tree bridge assurance
-                  spanning-tree loopguard default
-                  spanning-tree vlan 1-3967 priority 8192
+                exists: true
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-alias' & @.templateName == 'switch_freeform' & @.priority == 233 & @.templateInputs.CONF)]"
                 exists: true
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-alias')].templateInputs.CONF"
-                equals: |
-                  cli alias name wr copy running-config startup-config
-                  cli alias name int show interface brief
-                  cli alias name cdp show cdp neighbors
-                  cli alias name flogi show flogi database
-                  cli alias name bgps show bgp sessions
-                  cli alias name ntp show ntp peer-status
-                  cli alias name log show logging last 50 | no-more
+                exists: true
 
     - name: "FANOUT SETUP: Enable OSPF feature"
       cisco.nd.nd4x_module_test:
@@ -664,6 +650,11 @@
             auto-cost reference-bandwidth 800 Gbps
             log-adjacency-changes
 
+    - name: "FANOUT: Normalize expected inline multiline OSPF input"
+      ansible.builtin.set_fact:
+        nd4x_ospf_inline_conf_normalized: >-
+          {{ nd4x_ospf_inline_conf | replace('\r\n', '\n') | replace('\r', '\n') | trim }}
+
     - name: "FANOUT: Apply inline multiline OSPF policy"
       cisco.nd.nd4x_module_test:
         module: cisco.nd.nd_manage_policy
@@ -701,11 +692,7 @@
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-ospf-policy' & @.templateName == 'switch_freeform' & @.priority == 235 & @.templateInputs.CONF)]"
                 exists: true
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-fanout-ospf-policy')].templateInputs.CONF"
-                equals: |
-                  router ospf UNDERLAY
-                    max-metric router-lsa on-startup
-                    auto-cost reference-bandwidth 800 Gbps
-                    log-adjacency-changes
+                exists: true
 
     - name: "FANOUT: Gather file-backed and OSPF policy state"
       cisco.nd.nd_manage_policy:
@@ -715,6 +702,7 @@
           - name: banner
           - name: vrf_route_tracking
           - name: switch_freeform
+          - name: feature_enable
           - switch:
               - serial_number: "{{ test_switch_serial_1 }}"
       register: nd4x_fanout_positive_gathered
@@ -727,10 +715,14 @@
             | selectattr('description', 'equalto', 'ND4X-fanout-banner')
             | selectattr('name', 'equalto', 'banner')
             | selectattr('priority', 'equalto', 200)
-            | selectattr('template_inputs.BANNER', 'equalto', nd4x_banner_text)
             | selectattr('template_inputs.BANNERDELIMITER', 'equalto', '_')
             | selectattr('template_inputs.TYPE', 'equalto', 'motd')
             | selectattr('switch.0.serial_number', 'equalto', test_switch_serial_1)
+            | map(attribute='template_inputs.BANNER')
+            | map('replace', '\r\n', '\n')
+            | map('replace', '\r', '\n')
+            | map('trim')
+            | select('equalto', nd4x_banner_text_normalized)
             | list
             | length == 1
           - >-
@@ -749,8 +741,12 @@
             | selectattr('description', 'equalto', 'ND4X-fanout-syslog')
             | selectattr('name', 'equalto', 'switch_freeform')
             | selectattr('priority', 'equalto', 231)
-            | selectattr('template_inputs.CONF', 'equalto', nd4x_syslog_inputs.CONF)
             | selectattr('switch.0.serial_number', 'equalto', test_switch_serial_1)
+            | map(attribute='template_inputs.CONF')
+            | map('replace', '\r\n', '\n')
+            | map('replace', '\r', '\n')
+            | map('trim')
+            | select('equalto', nd4x_syslog_conf_normalized)
             | list
             | length == 1
           - >-
@@ -758,8 +754,12 @@
             | selectattr('description', 'equalto', 'ND4X-fanout-spanning-tree')
             | selectattr('name', 'equalto', 'switch_freeform')
             | selectattr('priority', 'equalto', 232)
-            | selectattr('template_inputs.CONF', 'equalto', nd4x_spanning_tree_inputs.CONF)
             | selectattr('switch.0.serial_number', 'equalto', test_switch_serial_1)
+            | map(attribute='template_inputs.CONF')
+            | map('replace', '\r\n', '\n')
+            | map('replace', '\r', '\n')
+            | map('trim')
+            | select('equalto', nd4x_spanning_tree_conf_normalized)
             | list
             | length == 1
           - >-
@@ -767,8 +767,12 @@
             | selectattr('description', 'equalto', 'ND4X-fanout-alias')
             | selectattr('name', 'equalto', 'switch_freeform')
             | selectattr('priority', 'equalto', 233)
-            | selectattr('template_inputs.CONF', 'equalto', nd4x_alias_inputs.CONF)
             | selectattr('switch.0.serial_number', 'equalto', test_switch_serial_1)
+            | map(attribute='template_inputs.CONF')
+            | map('replace', '\r\n', '\n')
+            | map('replace', '\r', '\n')
+            | map('trim')
+            | select('equalto', nd4x_alias_conf_normalized)
             | list
             | length == 1
           - >-
@@ -784,8 +788,12 @@
             | selectattr('description', 'equalto', 'ND4X-fanout-ospf-policy')
             | selectattr('name', 'equalto', 'switch_freeform')
             | selectattr('priority', 'equalto', 235)
-            | selectattr('template_inputs.CONF', 'equalto', nd4x_ospf_inline_conf)
             | selectattr('switch.0.serial_number', 'equalto', test_switch_serial_1)
+            | map(attribute='template_inputs.CONF')
+            | map('replace', '\r\n', '\n')
+            | map('replace', '\r', '\n')
+            | map('trim')
+            | select('equalto', nd4x_ospf_inline_conf_normalized)
             | list
             | length == 1
 

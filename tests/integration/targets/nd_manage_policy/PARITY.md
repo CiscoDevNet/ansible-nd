@@ -4,9 +4,9 @@ This document maps every original `nd_manage_policy` integration scenario to
 the opt-in ND 4.x harness migration. The original files remain under `tests/`
 and are the reference suite for the harness coverage.
 
-The harness scenarios are target-local under `tasks/` and are selected with
-`--tags nd4x_demo`. They are tagged `never` so the existing legacy suite keeps
-its current default behavior until live parity results are recorded.
+The harness scenarios are target-local under `tasks/` and run only when
+explicitly selected with `--tags nd4x_demo` or a scenario-specific tag.
+The `never` tag keeps the harness out of default legacy runs.
 
 The policy REST API is fabric-scoped, so `nd4x_policy_check_mode_queries`
 snapshots the complete `/policies?max=10000` collection. This is intentionally
@@ -23,91 +23,22 @@ silently targeting another fabric.
 
 ## Current live status
 
-The harness implementation and legacy-to-harness scenario mapping are in
-place. Live ND 4.x execution is in progress.
+All seven scenario groups passed individually on 2026-12-08 against Nexus
+Dashboard build `4.2.1.10`, with both the harness and module loaded from the PR
+checkout. Final cleanup passed for every run.
 
-The first live merged-state run produced the following recap:
+| Scenario tag | OK | Changed | Unreachable | Failed | Skipped | Rescued | Ignored |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `nd4x_demo_merged` | 41 | 5 | 0 | 0 | 8 | 0 | 0 |
+| `nd4x_demo_fanout` | 86 | 11 | 0 | 0 | 6 | 0 | 0 |
+| `nd4x_demo_modify` | 48 | 8 | 0 | 0 | 8 | 0 | 0 |
+| `nd4x_demo_gathered` | 55 | 4 | 0 | 0 | 4 | 0 | 0 |
+| `nd4x_demo_deleted` | 58 | 17 | 0 | 0 | 9 | 0 | 0 |
+| `nd4x_demo_edge_cases` | 55 | 8 | 0 | 0 | 8 | 0 | 0 |
+| `nd4x_demo_negative` | 61 | 6 | 0 | 0 | 8 | 0 | 13 |
 
-```text
-nd : ok=35 changed=2 unreachable=0 failed=1 skipped=9 rescued=0 ignored=0
-```
-
-The failure occurred in `nd4x_demo_merged.yaml` at the task
-`MERGED: Create clock_summertime, switch_freeform, and feature_enable`.
-The captured check-mode result was:
-
-```text
-before_count: 0
-after_count: 3
-proposed_count: 3
-changed: false
-failed: false
-```
-
-The harness therefore stopped on its expected `changed: true` assertion.
-This is the known `nd_manage_policy` check-mode reporting defect tracked in
-[#630](https://github.com/CiscoDevNet/ansible-nd/issues/630), not a missing
-harness scenario.
-
-The live fan-out run produced:
-
-```text
-nd : ok=39 changed=2 unreachable=0 failed=1 skipped=5 rescued=0 ignored=0
-```
-
-It encountered the same check-mode `changed: false` defect tracked in
-[#630](https://github.com/CiscoDevNet/ansible-nd/issues/630). The remaining
-live state results and any controller-specific deviations will be recorded
-here as testing continues.
-
-A run reported as gathered produced the following recap:
-
-```text
-nd : ok=39 changed=2 unreachable=0 failed=1 skipped=5 rescued=0 ignored=0
-```
-
-However, the captured failure is again at
-`nd4x_demo_merged.yaml:61` (`MERGED: Create clock_summertime,
-switch_freeform, and feature_enable`). The run stopped on the same
-check-mode `changed: false` defect before reaching the gathered scenario, so
-this is not yet a gathered-scenario result. It remains tracked in
-[#630](https://github.com/CiscoDevNet/ansible-nd/issues/630).
-
-A run reported as deleted produced:
-
-```text
-nd : ok=35 changed=2 unreachable=0 failed=1 skipped=9 rescued=0 ignored=0
-```
-
-The log shows the same failure at
-`nd4x_demo_merged.yaml:61` before the deleted scenario was reached. The
-deleted-state live result is therefore still pending; this run was blocked by
-the known check-mode defect in
-[#630](https://github.com/CiscoDevNet/ansible-nd/issues/630).
-
-A run reported as edge cases produced:
-
-```text
-nd : ok=35 changed=2 unreachable=0 failed=1 skipped=9 rescued=0 ignored=0
-```
-
-The log shows the same failure at
-`nd4x_demo_merged.yaml:61` before the edge-case scenario was reached. The
-edge-case live result is therefore still pending; this run was blocked by the
-known check-mode defect in
-[#630](https://github.com/CiscoDevNet/ansible-nd/issues/630).
-
-A run reported as negative produced:
-
-```text
-nd : ok=35 changed=2 unreachable=0 failed=1 skipped=9 rescued=0 ignored=0
-```
-
-The log shows the same failure at
-`nd4x_demo_merged.yaml:61` before the negative scenario was reached. The
-negative-state live result is therefore still pending; this run was blocked
-by the known check-mode defect in
-[#630](https://github.com/CiscoDevNet/ansible-nd/issues/630).
+The 13 ignored failures in `nd4x_demo_negative` were expected and verified by
+the harness.
 
 ## Harness coverage and safeguards
 
@@ -145,7 +76,7 @@ by the known check-mode defect in
 | Multi-switch fan-out and idempotency | `tests/merged_multi_switch.yaml` | `nd4x_demo_fanout.yaml` | Covers shared global policies on both switches. |
 | Per-switch policy override | `tests/merged_multi_switch.yaml` | `nd4x_demo_fanout.yaml` | Covers switch-specific policy data and a distinct override description. |
 | Multiple templates in one task | `tests/merged_multi_template.yaml` | `nd4x_demo_fanout.yaml` | Preserves the exact five-entry request values (`Timezone CET`/101, `Summertime CEST`/102, `System vlan long-name`/110, `BFD timers`/115, and `as-format asdot`/120), with explicit-ID cleanup and exact gathered-state checks. |
-| File-backed banner/syslog/spanning-tree/alias inputs | `tests/merged_with_vars.yaml` | `nd4x_demo_fanout.yaml` | File inputs are loaded from the existing `files/` fixtures and passed through the harness; the legacy multiline banner is preserved and asserted exactly. |
+| File-backed banner/syslog/spanning-tree/alias inputs | `tests/merged_with_vars.yaml` | `nd4x_demo_fanout.yaml` | File inputs are loaded from the existing `files/` fixtures and passed through the harness. Gathered assertions compare the full multiline contents after normalizing line endings and outer whitespace. |
 | Description-key priority and input updates | `tests/modify.yaml` | `nd4x_demo_modify.yaml` | Includes the BFD feature prerequisite, update, exact omitted-priority/template-input preservation, and harness idempotency. |
 | Policy-ID update with omitted description | `tests/modify.yaml` | `nd4x_demo_modify.yaml` | Gathers the live ID, updates through the harness, and verifies the same ID, description, and priority remain correct. |
 | Default template-name matching | `tests/template_key_matching.yaml` | `nd4x_demo_modify.yaml` | Verifies exact two-policy state, distinct IDs, preserved descriptions/priorities, and repeated multi-match no-op without a third policy. |

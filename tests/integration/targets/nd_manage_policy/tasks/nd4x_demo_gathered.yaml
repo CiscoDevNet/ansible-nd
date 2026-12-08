@@ -362,6 +362,7 @@
             expect:
               - jsonpath: "$.current.policies[?(@.description == 'ND4X-gathered-force-create' & @.templateName == 'clock_timezone' & @.templateInputs.TIME_ZONE == 'PST' & @.templateInputs.HOUR_OFFSET == '-8' & @.templateInputs.MINUTE_OFFSET == '0')]"
                 exists: true
+      register: nd4x_gathered_force_create
 
     - name: "GATHERED: Gather clock_timezone policies after force-create"
       cisco.nd.nd_manage_policy:
@@ -391,7 +392,7 @@
     - name: "GATHERED: Verify force-create preserved the original policy"
       ansible.builtin.assert:
         that:
-          - nd4x_gathered_force_create.first_run_result.changed | bool
+          - nd4x_gathered_force_create.changed | bool
           - nd4x_gathered_original_after_force | length == 1
           - nd4x_gathered_force_created_after_force | length == 1
           - >-
