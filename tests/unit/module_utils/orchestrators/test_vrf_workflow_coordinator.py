@@ -1290,6 +1290,29 @@ def test_vrf_replaced_existing_unattached_vpc_expands_peer_from_raw_rows():
     ]
 
 
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_vrf_replaced_updates_only_the_named_attached_vpc_member(check_mode):
+    details = _unattached_vpc_attachment_rows()
+    for index, row in enumerate(details, 1):
+        row.update(attach=True, instanceValues={"routeTargetImport": [f"65000:{index}"]}, extraConfig=f"! switch {index}")
+    coordinator = _ReplacedVrfCoordinator(
+        existing=[_ExistingVrf("BLUE")],
+        initial_attachment_details=details,
+        check_mode=check_mode,
+    )
+
+    VrfStateMachine(coordinator).run(
+        {"state": "replaced", "config": [{"vrf_name": "BLUE", "deploy": False, "attach": [{"switch_id": "SERIAL1"}]}]},
+        _StandaloneStrategy(),
+    )
+
+    (post,) = coordinator.posted_payloads
+    assert post["payloads"] == [{"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True, "instanceValues": {}, "extraConfig": ""}]
+    assert post["deploy_targets"] == {}
+    assert ("initial_query", ["BLUE"]) in coordinator.calls
+    assert ("post_query", ["BLUE"]) not in coordinator.calls
+
+
 def test_vrf_replaced_mixed_existing_and_new_vpc_expands_all_peers():
     """
     # Summary

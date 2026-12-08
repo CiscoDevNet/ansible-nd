@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.network_attachment_models import NetworkAttachmentInstanceValuesModel
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_attachment_models import VrfAttachmentInstanceValuesModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import (
     expand_desired_attachments_with_vpc_peers,
 )
@@ -29,7 +31,7 @@ def test_expand_desired_attachments_with_vpc_peers_adds_missing_peer() -> None:
         }
     ]
 
-    expanded = expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName")
+    expanded = expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName", instance_values_model=VrfAttachmentInstanceValuesModel)
 
     assert expanded == {
         ("BLUE", "SERIAL1"): {
@@ -71,6 +73,7 @@ def test_expand_desired_attachments_with_vpc_peers_applies_peer_payload_mutator(
         desired,
         attachment_details,
         "networkName",
+        instance_values_model=NetworkAttachmentInstanceValuesModel,
         peer_payload_mutator=clear_interfaces,
     )
 
@@ -89,6 +92,6 @@ def test_expand_desired_attachments_with_vpc_peers_preserves_existing_peer_paylo
     }
     attachment_details = [{"vrfName": "BLUE", "switchId": "SERIAL1", "peerSwitchId": "SERIAL2"}]
 
-    expanded = expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName")
+    expanded = expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName", instance_values_model=VrfAttachmentInstanceValuesModel)
 
     assert expanded == desired

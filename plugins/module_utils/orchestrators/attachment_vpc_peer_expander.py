@@ -8,11 +8,15 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from .attachment_state import instance_values
+
 
 def expand_desired_attachments_with_vpc_peers(
     desired: dict[tuple[str, str], dict[str, Any]],
     attachment_details: Iterable[Any] | None,
     resource_name_field: str,
+    *,
+    instance_values_model: type,
     peer_payload_mutator: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """
@@ -24,6 +28,7 @@ def expand_desired_attachments_with_vpc_peers(
         desired: Desired attachment payloads keyed by ``(resource_name, switch_id)``.
         attachment_details: Raw attachment-query rows containing ``peerSwitchId`` metadata.
         resource_name_field: API field that identifies the attached resource name.
+        instance_values_model: Model that identifies writable switch-local options.
         peer_payload_mutator: Optional callback for resource-specific peer payload cleanup.
 
     Returns:
@@ -42,7 +47,7 @@ def expand_desired_attachments_with_vpc_peers(
             detail_by_key[(resource_name, switch_id)] = attachment
 
     expanded = dict(desired)
-    for key, payload in list(desired.items()):
+    for key, payload in desired.items():
         detail = detail_by_key.get(key)
         peer_switch_id = detail.get("peerSwitchId") if detail else None
         if not peer_switch_id:
@@ -54,8 +59,18 @@ def expand_desired_attachments_with_vpc_peers(
 
         peer_payload = dict(payload)
         peer_payload["switchId"] = peer_switch_id
+        peer_detail = detail_by_key.get(peer_key, {})
+        if peer_detail.get("attach") is True:
+            # Pair membership does not make the source authoritative over an attached peer's settings.
+            peer_payload.pop("instanceValues", None)
+            peer_payload.pop("extraConfig", None)
+            saved_options = instance_values(peer_detail.get("instanceValues"), instance_values_model)
+            if saved_options:
+                peer_payload["instanceValues"] = saved_options
+            if peer_detail.get("extraConfig") is not None:
+                peer_payload["extraConfig"] = peer_detail["extraConfig"]
         if peer_payload_mutator is not None:
-            peer_payload_mutator(peer_payload, detail_by_key.get(peer_key) or {})
+            peer_payload_mutator(peer_payload, peer_detail)
         expanded[peer_key] = peer_payload
 
     return expanded

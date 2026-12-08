@@ -326,21 +326,100 @@ def test_vpc_attachment_removal_still_plans_a_full_detach(state):
 @pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
 @pytest.mark.parametrize("version", ["4.2.1.10", "4.3.1.175"])
 @pytest.mark.parametrize("check_mode", [False, True])
-def test_vpc_inferred_peer_option_update_keeps_its_saved_ports_in_one_batch(scope, version, check_mode):
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize("explicit_options", [False, True])
+def test_vpc_network_settings_update_does_not_write_to_inferred_peer(scope, version, check_mode, state, explicit_options):
     current = _vpc_attachments()
-    current[("BLUE", "B")]["instanceValues"] = {"switchRouteTargetImport": ["65000:1"]}
-    desired = {("BLUE", "A"): {"networkName": "BLUE", "switchId": "A", "attach": True, "instanceValues": {"sviEnabled": False}}}
+    source, peer = current[("BLUE", "A")], current[("BLUE", "B")]
+    source.update(instanceValues={"switchRouteTargetImport": ["65000:2"]}, extraConfig="! source config")
+    peer.update(instanceValues={"switchRouteTargetImport": ["65000:1"], "sviEnabled": False}, extraConfig="! peer config")
+    intent = {"networkName": "BLUE", "switchId": "A", "attach": True, "interfaces": source["interfaces"]}
+    if explicit_options:
+        intent.update(instanceValues={"switchRouteTargetImport": ["65000:9"]}, extraConfig="! new source config")
+    desired = {("BLUE", "A"): intent}
     controller = _NetworkOptionMergeController(current, scope, check=check_mode, version=version)
-    pre, post = _apply_vpc_phases(controller, "staged", desired, current)
+    pre, post = _apply_vpc_phases(controller, state, desired, current)
     assert not pre.get("payloads")
+    if state == "merged" and not explicit_options:
+        assert not post.get("payloads") and controller.calls == []
+        return
+    assert post["deploy_targets"] == {}
     if check_mode:
         assert controller.calls == []
         batch = post["check_mode_attachment_payloads"]
     else:
         (batch,) = [call["data"]["attachments"] for call in controller.calls if not call["operation_type"].is_read_only()]
-    peer = next(row for row in batch if row["switchId"] == "B")
-    assert peer["instanceValues"] == {"sviEnabled": False}
-    assert peer["interfaces"] == current[("BLUE", "B")]["interfaces"]
+    (update,) = batch
+    assert update["switchId"] == "A" and update["interfaces"] == source["interfaces"]
+    assert update["instanceValues"] == intent.get("instanceValues", {})
+    assert update["extraConfig"] == intent.get("extraConfig", "")
+    observed = controller.readback()
+    assert observed[("BLUE", "B")] == peer
+    if not check_mode:
+        controller.calls.clear()
+        pre, post = _apply_vpc_phases(controller, state, desired, observed)
+        assert not pre.get("payloads") and not post.get("payloads") and not controller.calls
+
+
+@pytest.mark.parametrize("kind,option", [("network", "switchRouteTargetImport"), ("vrf", "routeTargetImport")])
+@pytest.mark.parametrize("peer_explicit", [False, True])
+@pytest.mark.parametrize("peer_has_options", [False, True])
+def test_vpc_replacement_resets_only_explicit_members(kind, option, peer_explicit, peer_has_options):
+    source = {**attachment(kind), "peerSwitchId": "SW2"}
+    peer = {**source, "switchId": "SW2", "peerSwitchId": "SW1", "instanceValues": {option: ["65000:99"]}, "extraConfig": "! peer config"}
+    if not peer_has_options:
+        peer.pop("instanceValues")
+        peer.pop("extraConfig")
+    desired = {("BLUE", "SW1"): {kind + "Name": "BLUE", "switchId": "SW1", "attach": True, "instanceValues": {option: ["65000:9"]}}}
+    if kind == "network":
+        desired[("BLUE", "SW1")]["interfaces"] = source["interfaces"]
+        manager = NetworkAttachmentManager
+    else:
+        manager = VrfAttachmentManager
+    if peer_explicit:
+        desired[("BLUE", "SW2")] = {kind + "Name": "BLUE", "switchId": "SW2", "attach": True}
+        if kind == "network":
+            desired[("BLUE", "SW2")]["interfaces"] = peer["interfaces"]
+    current = {("BLUE", "SW1"): source, ("BLUE", "SW2"): peer}
+    expanded = manager.expand_desired_attachments_with_vpc_peers(desired, current.values())
+    payloads = plan(kind, current, expanded, "replaced")
+    updates = {row["switchId"]: row for row in payloads}
+    assert updates["SW1"]["instanceValues"][option] == ["65000:9"]
+    assert updates["SW1"]["extraConfig"] == ""
+    if peer_explicit and peer_has_options:
+        assert updates["SW2"]["instanceValues"] == {}
+        assert updates["SW2"]["extraConfig"] == ""
+    else:
+        assert set(updates) == {"SW1"}
+    for row in payloads:
+        current[("BLUE", row["switchId"])] = {**current[("BLUE", row["switchId"])], **row}
+    expanded = manager.expand_desired_attachments_with_vpc_peers(desired, current.values())
+    assert plan(kind, current, expanded, "replaced") == []
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+def test_vpc_vrf_vlan_transition_carries_each_members_own_settings(state):
+    source = {**attachment("vrf"), "peerSwitchId": "SW2"}
+    peer = {**source, "switchId": "SW2", "peerSwitchId": "SW1", "instanceValues": {"routeTargetImport": ["65000:9"]}, "extraConfig": "! peer config"}
+    desired = {("BLUE", "SW1"): {"vrfName": "BLUE", "switchId": "SW1", "attach": True, VrfAttachmentManager.clear_vlan_id_intent_key: True}}
+    current = {("BLUE", "SW1"): source, ("BLUE", "SW2"): peer}
+    expanded = VrfAttachmentManager.expand_desired_attachments_with_vpc_peers(desired, current.values())
+
+    primary, inferred = plan("vrf", current, expanded, state)
+
+    assert primary["switchId"] == "SW1" and inferred["switchId"] == "SW2"
+    assert "vlanId" not in primary and "vlanId" not in inferred
+    assert inferred["instanceValues"] == peer["instanceValues"]
+    assert inferred["extraConfig"] == peer["extraConfig"]
+
+
+def test_vpc_vrf_noop_does_not_validate_untouched_incomplete_peer_loopback():
+    source = {**attachment("vrf"), "peerSwitchId": "SW2"}
+    peer = {**source, "switchId": "SW2", "peerSwitchId": "SW1", "instanceValues": {"loopbackId": 0}}
+    desired = {("BLUE", "SW1"): {"vrfName": "BLUE", "switchId": "SW1", "attach": True}}
+    current = {("BLUE", "SW1"): source, ("BLUE", "SW2"): peer}
+    expanded = VrfAttachmentManager.expand_desired_attachments_with_vpc_peers(desired, current.values())
+    assert [row["switchId"] for row in plan("vrf", current, expanded, "replaced")] == ["SW1"]
 
 
 def test_vpc_merged_omission_is_a_noop_for_both_peers():
@@ -364,6 +443,12 @@ def test_vpc_missing_inferred_peer_ports_never_become_a_clear():
         assert not pre.get("payloads") and not post.get("payloads") and not controller.calls
 
     source["instanceValues"] = {"sviEnabled": False}
+    pre, post = _apply_vpc_phases(controller, "staged", desired, current)
+    assert not pre.get("payloads")
+    assert [row["switchId"] for row in post["payloads"]] == ["A"]
+    controller.calls.clear()
+
+    source["vlanId"] = 2451
     with pytest.raises(ValueError, match="inferred vPC peer 'B': its saved interfaces are unknown"):
         _apply_vpc_phases(controller, "staged", desired, current)
     assert not controller.calls

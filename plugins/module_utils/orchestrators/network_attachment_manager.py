@@ -469,6 +469,7 @@ class NetworkAttachmentManager:
             desired,
             attachment_details,
             "networkName",
+            instance_values_model=NetworkAttachmentInstanceValuesModel,
             peer_payload_mutator=preserve_peer_interfaces,
         )
 

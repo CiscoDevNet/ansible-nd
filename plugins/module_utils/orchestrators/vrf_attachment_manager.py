@@ -357,7 +357,7 @@ class VrfAttachmentManager:
         attachment_details: Any,
     ) -> dict[tuple[str, str], dict[str, Any]]:
         """Add vPC peer attachments from existing attachment-query rows."""
-        return expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName")
+        return expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName", instance_values_model=VrfAttachmentInstanceValuesModel)
 
     def resolve_switch_ids(
         self,
@@ -634,13 +634,14 @@ class VrfAttachmentManager:
                 managed_options=self.managed_instance_fields,
                 option_defaults=self.instance_reset_defaults,
             )
+            if existing is not None and self.coordinator._attachment_matches(existing, desired_payload):
+                continue
             options = desired_payload.get("instanceValues") or {}
             loopback_id = options.get("loopbackId")
             addresses = options.get("loopbackIpv4Address") or options.get("loopbackIpv6Address")
             if loopback_id is not None and not addresses or addresses and loopback_id is None:
                 raise ValueError(f"VRF '{key[0]}' attachment on '{key[1]}' requires loopback_id and at least one loopback address together.")
-            if existing is None or not self.coordinator._attachment_matches(existing, desired_payload):
-                payloads.append(desired_payload)
+            payloads.append(desired_payload)
         return payloads
 
     @staticmethod
