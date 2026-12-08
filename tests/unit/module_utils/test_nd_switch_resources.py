@@ -559,7 +559,7 @@ def test_switch_argument_spec_exposes_supported_platform_type_choices():
 
     assert "default" not in platform_spec
     assert platform_spec["choices"] == ["nx-os", "ios-xe", "ios-xr", "other"]
-    assert config_options["use_credential_for_write"] == {"type": "bool"}
+    assert config_options["use_credential_for_write"] == {"type": "bool", "default": False}
 
 
 def test_fabric_capability_validation_rejects_new_campus_leaf_before_writes():
@@ -1197,6 +1197,39 @@ def test_switch_fabric_ops_bulk_add_delete_credentials_roles_and_finalize():
     fabric_ops.finalize(["SERIAL1"])
 
 
+def test_switch_fabric_ops_bulk_add_defaults_write_credential_selection_to_false():
+    """Normal discovery sends the ND 4.3 default when the playbook omits the option."""
+    nd = FakeND()
+    fabric_ops = SwitchFabricOps(
+        _ctx(nd=nd, results=Results()),
+        fabric_utils=SimpleNamespace(save_config=lambda: None, deploy_switches=lambda serials: None, deploy_config=lambda: None),
+    )
+
+    fabric_ops.bulk_add(
+        BulkAddSpec(
+            switches=[
+                (
+                    _cfg_without_role("192.0.2.10"),
+                    {
+                        "hostname": "leaf1",
+                        "ip": "192.0.2.10",
+                        "serialNumber": "SERIAL1",
+                        "model": "N9K-C93180YC-EX",
+                        "softwareVersion": "10.3(1)",
+                    },
+                )
+            ],
+            username="admin",
+            password="password",
+            auth_proto="MD5",
+            platform_type="nx-os",
+            preserve_config=False,
+        )
+    )
+
+    assert nd.calls[-1]["data"]["useCredentialForWrite"] is False
+
+
 def test_switch_fabric_ops_bulk_delete_without_serial_is_noop_and_bulk_add_validates_discovery_fields():
     """Fabric ops fail fast for invalid add data and ignore delete entries without serials."""
     fabric_ops = SwitchFabricOps(
@@ -1586,6 +1619,7 @@ def test_poap_handler_builds_and_submits_bootstrap_preprovision_and_swap():
     assert ctx.results.diffs[-1]["switches"][0]["switchRole"] == "leaf"
     assert ctx.results.diffs[-1]["switches"][0]["softwareImage"] == "nxos64-cs.10.6.4.M.bin"
     assert ctx.results.diffs[-1]["switches"][0]["dhcpBootstrapIp"] == "192.0.2.50"
+    assert ctx.results.diffs[-1]["switches"][0]["useCredentialForWrite"] is False
     assert "imagePolicy" not in ctx.results.diffs[-1]["switches"][0]
     assert "reAdd" not in ctx.results.diffs[-1]["switches"][0]
     assert fabric_ops.post_add_calls[-1].context == "bootstrap"
@@ -1604,6 +1638,7 @@ def test_poap_handler_builds_and_submits_bootstrap_preprovision_and_swap():
     assert ctx.results.metadata[-1]["action"] == "preprovision"
     assert ctx.results.diffs[-1]["switches"][0]["serialNumber"] == "PRE1"
     assert ctx.results.diffs[-1]["switches"][0]["softwareVersion"] == "10.3(1)"
+    assert ctx.results.diffs[-1]["switches"][0]["useCredentialForWrite"] is False
     assert "softwareImage" not in ctx.results.diffs[-1]["switches"][0]
     assert "imagePolicy" not in ctx.results.diffs[-1]["switches"][0]
 
@@ -1623,6 +1658,7 @@ def test_poap_handler_builds_and_submits_bootstrap_preprovision_and_swap():
     swap_handler.handle([swap_cfg], [_sw("192.0.2.30", "OLD1")])
     assert cache.refreshes == 1
     assert [entry["action"] for entry in swap_handler.ctx.results.metadata] == ["swap_serial", "bootstrap"]
+    assert "useCredentialForWrite" not in swap_handler.ctx.results.diffs[-1]["switches"][0]
 
 
 @pytest.mark.parametrize("output_level,verbosity", [("normal", 0), ("normal", 2), ("normal", 3), ("debug", 0)])
@@ -1749,7 +1785,7 @@ def test_rma_handler_requires_bootstrap_identity_fields():
 def test_rma_handler_full_success_and_ready_finalize_failures():
     """RMA success submits provision, waits for replacement, saves credentials, and finalizes."""
     old_switch = _sw("192.0.2.12", "OLD1", discovery_status="unreachable", system_mode="maintenance", hostname="old-host")
-    cfg = _cfg("192.0.2.12", rma=[{"new_serial_number": "NEW1"}])
+    cfg = _cfg("192.0.2.12", rma=[{"new_serial_number": "NEW1"}], use_credential_for_write=True)
     fabric_ops = RecordingFabricOps()
     wait = RecordingWait()
     nd = FakeND()
@@ -1769,6 +1805,7 @@ def test_rma_handler_full_success_and_ready_finalize_failures():
     assert nd.calls[0]["data"]["dhcpBootstrapIp"] == "192.0.2.50"
     assert nd.calls[0]["data"]["seedSwitch"] is True
     assert nd.calls[0]["data"]["softwareImage"] == "nxos64-cs.10.3.1.F.bin"
+    assert nd.calls[0]["data"]["useCredentialForWrite"] is True
     assert wait.rma_calls == [["NEW1"]]
     assert fabric_ops.saved_credentials == [[("NEW1", cfg)]]
     assert fabric_ops.finalized == [["NEW1"]]
@@ -1799,6 +1836,7 @@ def test_rma_handler_optional_bootstrap_fields(bootstrap_fields):
 
     assert "dhcpBootstrapIp" not in nd.calls[0]["data"]
     assert nd.calls[0]["data"]["seedSwitch"] is False
+    assert nd.calls[0]["data"]["useCredentialForWrite"] is False
 
 
 def test_resource_module_check_mode_output_and_deleted_state():

@@ -187,7 +187,7 @@ class BulkAddSpec:
     auth_proto: SnmpV3AuthProtocol
     platform_type: PlatformType
     preserve_config: bool
-    use_credential_for_write: bool | None = None
+    use_credential_for_write: bool = False
 
 
 @dataclass
@@ -2087,6 +2087,10 @@ class POAPHandler:
         seed_switch = bs.get("seedSwitch", False)
         in_inventory = bs.get("inInventory", False)
 
+        # A serial swap retains the pre-provisioned switch's credential policy.
+        # Do not overwrite it while importing the replacement physical serial.
+        use_credential_for_write = None if switch_cfg.operation_type == "swap" else switch_cfg.use_credential_for_write
+
         bootstrap_model = BootstrapImportSwitchModel(
             serialNumber=serial_number,
             model=model,
@@ -2096,7 +2100,7 @@ class POAPHandler:
             discoveryAuthProtocol=auth_proto,
             discoveryUsername=discovery_username,
             discoveryPassword=discovery_password,
-            useCredentialForWrite=switch_cfg.use_credential_for_write,
+            useCredentialForWrite=use_credential_for_write,
             data=data_block,
             fingerprint=fingerprint,
             publicKey=public_key,
@@ -2758,6 +2762,7 @@ class RMAHandler:
             discoveryAuthProtocol=SnmpV3AuthProtocol.MD5,
             discoveryUsername=rma_cfg.discovery_username,
             discoveryPassword=rma_cfg.discovery_password,
+            useCredentialForWrite=switch_cfg.use_credential_for_write,
             hostname=old_switch_info.get("hostname", ""),
             ip=switch_cfg.seed_ip,
             newSwitchId=rma_cfg.new_serial_number,
@@ -2779,7 +2784,7 @@ class RMAHandler:
         """Submit an RMA provisioning request for one switch.
 
         The old switch ID is sent as the endpoint path parameter.  The request
-        body contains only the ND 4.2 ``RMASwitch`` fields.
+        body contains the ND 4.3 ``RMASwitch`` fields.
 
         ## Parameters
 

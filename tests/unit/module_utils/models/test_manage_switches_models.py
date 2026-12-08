@@ -125,6 +125,7 @@ def test_switch_config_operation_type(extra, expected):
     cfg = SwitchConfigModel.model_validate(_normal_config(**extra), context={"state": "merged"})
 
     assert cfg.operation_type == expected
+    assert cfg.use_credential_for_write is False
 
 
 def test_switch_config_state_defaults_and_gathered_output_mask_credentials():
@@ -201,6 +202,22 @@ def test_switch_config_rejects_invalid_special_operation_combinations():
             context={"state": "merged"},
         )
 
+    with pytest.raises(ValidationError, match="not supported for serial-swap operations"):
+        SwitchConfigModel.model_validate(
+            _normal_config(
+                use_credential_for_write=True,
+                poap={"serial_number": "POAP1", "hostname": "leaf-poap"},
+                preprovision={
+                    "serial_number": "PREPROV1",
+                    "model": "N9K-C93180YC-EX",
+                    "version": "10.3(1)",
+                    "hostname": "leaf-preprov",
+                    "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+                },
+            ),
+            context={"state": "merged"},
+        )
+
 
 def test_bootstrap_import_model_requires_call_home_identity_fields():
     """Bootstrap import payload rejects missing call-home identity fields."""
@@ -242,10 +259,10 @@ def test_bootstrap_and_preprovision_payloads_preserve_write_credential_selection
             "discoveryAuthProtocol": "md5",
             "discoveryUsername": "discover",
             "discoveryPassword": "discovery-password",
-            "useCredentialForWrite": False,
+            "useCredentialForWrite": True,
         }
     )
-    assert preprovision.to_payload()["useCredentialForWrite"] is False
+    assert preprovision.to_payload()["useCredentialForWrite"] is True
 
 
 def test_bootstrap_import_payload_matches_nd42_schema_fields():
@@ -274,13 +291,17 @@ def test_rma_model_requires_call_home_identity_fields():
         RMASwitchModel.model_validate(_rma_payload(fingerPrint=" "))
 
 
-def test_rma_payload_matches_nd42_schema_fields():
+def test_rma_payload_matches_nd43_schema_fields():
     """RMA body omits path-only oldSwitchId and removed imagePolicy."""
     payload = RMASwitchModel.model_validate(_rma_payload(imagePolicy="legacy-policy")).to_payload()
 
     assert payload["softwareImage"] == "nxos64-cs.10.3.1.F.bin"
+    assert payload["useCredentialForWrite"] is False
     assert "oldSwitchId" not in payload
     assert "imagePolicy" not in payload
+
+    selected_payload = RMASwitchModel.model_validate(_rma_payload(useCredentialForWrite=True)).to_payload()
+    assert selected_payload["useCredentialForWrite"] is True
 
 
 def test_switch_data_from_inventory_response_and_to_config_dict():

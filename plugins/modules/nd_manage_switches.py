@@ -123,7 +123,11 @@ options:
             use_credential_for_write:
                 description:
                 - Use the supplied discovery credential for LAN access and configuration deployment.
+                - Supported for normal discovery, POAP, pre-provision, and RMA operations.
+                - Serial-swap operations do not support this option. An explicit C(true)
+                  value is rejected for a swap.
                 type: bool
+                default: false
             role:
                 description:
                 - Role to assign to the switch in the fabric.
