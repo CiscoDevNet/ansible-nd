@@ -328,18 +328,23 @@ notes:
   against the resolved fabric type for configurations that require discovery or
   write operations. Existing idempotent switches are not rejected only because
   onboarding-only options were omitted.
-- Supported fabric families are Data Center VXLAN iBGP/eBGP, Campus VXLAN, and
+- Supported fabric families are Data Center VXLAN iBGP/eBGP, AI VXLAN iBGP/eBGP, Campus VXLAN, and
   External and Inter-Fabric Connectivity.
 - Data Center VXLAN iBGP/eBGP supports NX-OS switches.
+- AI VXLAN iBGP/eBGP supports discovery, POAP, pre-provisioning, and placeholder
+  fulfillment for NX-OS switches. RMA is not supported on these fabric types.
+- AI VXLAN iBGP/eBGP supports C(leaf), C(spine), C(border), C(border_gateway),
+  C(border_gateway_spine), C(super_spine), C(border_super_spine),
+  C(border_gateway_super_spine), and C(tor) switch roles.
 - Campus VXLAN supports NX-OS and IOS-XE switches.
 - External and Inter-Fabric Connectivity supports NX-OS, IOS-XE, IOS-XR, and
   other platform switches.
-- C(preserve_config) must be C(false) for Campus VXLAN and Data Center VXLAN
-  eBGP fabrics.
+- C(preserve_config) must be C(false) for Campus VXLAN, Data Center VXLAN
+  eBGP, and AI VXLAN eBGP fabrics.
 - C(preserve_config) must be C(true) for External and Inter-Fabric Connectivity
   fabrics.
 - C(preserve_config) can be C(true) or C(false) for Data Center VXLAN iBGP
-  fabrics.
+  and AI VXLAN iBGP fabrics.
 - When C(preserve_config) is omitted, it defaults to C(false) wherever allowed.
   External and Inter-Fabric Connectivity fabrics require C(true), so omitted
   values resolve to C(true) there. Explicit values are validated, not overridden.

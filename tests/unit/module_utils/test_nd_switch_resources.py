@@ -850,6 +850,8 @@ def test_switch_config_rejects_explicit_null_role():
         ("vxlanCampus", False),
         ("vxlanIbgp", False),
         ("vxlanEbgp", False),
+        ("aiMlVxlanIbgp", False),
+        ("aiMlVxlanEbgp", False),
         ("externalConnectivity", True),
     ],
 )
@@ -879,16 +881,75 @@ def test_fabric_capability_validation_allows_external_connectivity_platforms(fab
     ("fabric_type", "family"),
     [
         ("vxlanEbgp", "Data Center VXLAN eBGP"),
+        ("aiMlVxlanEbgp", "AI VXLAN eBGP"),
     ],
 )
 def test_fabric_capability_validation_rejects_ebgp_preserve_config_true(fabric_type, family):
-    """Data Center VXLAN eBGP fabrics reject brownfield preserve_config=true."""
+    """Data Center and AI VXLAN eBGP fabrics reject brownfield preservation."""
     with pytest.raises(SwitchFabricCapabilityError, match=f"preserve_config 'true' is not supported for {family}"):
         validate_switch_configs_for_fabric_type(
             "FAB1",
             fabric_type,
             [_cfg_without_role(preserve_config=True)],
         )
+
+
+@pytest.mark.parametrize(
+    ("fabric_type", "expected_family"),
+    [("aiMlVxlanIbgp", "AI VXLAN iBGP"), ("aiMlVxlanEbgp", "AI VXLAN eBGP")],
+)
+def test_ai_vxlan_capability_accepts_direct_poap_preprovision_and_swap(fabric_type, expected_family):
+    """The existing NX-OS onboarding models pass the AI fabric capability gate."""
+    bootstrap = {"serial_number": "PHYSICAL1", "hostname": "leaf"}
+    preprovision = {
+        "serial_number": "PLACEHOLDER1",
+        "model": "N9K-C93180YC-EX",
+        "version": "10.3(1)",
+        "hostname": "leaf",
+        "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+    }
+    configs = [
+        _cfg("192.0.2.10", poap=bootstrap),
+        _cfg("192.0.2.11", preprovision=preprovision),
+        _cfg("192.0.2.12", poap=bootstrap, preprovision=preprovision),
+    ]
+
+    capability = validate_switch_configs_for_fabric_type("AI_FABRIC", fabric_type, configs)
+
+    assert capability.family == expected_family
+    assert [cfg.operation_type for cfg in configs] == ["poap", "preprovision", "swap"]
+    assert all(cfg.platform_type == "nx-os" and cfg.preserve_config is False for cfg in configs)
+
+
+def test_ai_vxlan_ibgp_capability_allows_explicit_brownfield_discovery():
+    """AI VXLAN iBGP retains the matrix's optional brownfield mode for discovery."""
+    cfg = _cfg(preserve_config=True)
+
+    validate_switch_configs_for_fabric_type("AI_FABRIC", "aiMlVxlanIbgp", [cfg])
+
+    assert cfg.preserve_config is True
+
+
+@pytest.mark.parametrize("fabric_type", ["aiMlVxlanIbgp", "aiMlVxlanEbgp"])
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"platform_type": "ios-xe"}, "platform_type 'ios-xe' is not supported"),
+        ({"role": "core_router"}, "role 'coreRouter' is not supported"),
+        ({"rma": [{"new_serial_number": "REPLACEMENT1"}]}, "RMA is not supported"),
+    ],
+)
+def test_ai_vxlan_capability_rejects_unsupported_switch_writes(fabric_type, overrides, error):
+    """AI onboarding cannot bypass existing platform and role limits or enable RMA."""
+    config = {"seed_ip": "192.0.2.10", "username": "admin", "password": "test-password", "role": "leaf"}
+    config.update(overrides)
+    resource = _resource(state="merged", config=[config])
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: fabric_type)
+
+    with pytest.raises(FailJsonError, match=error):
+        resource.manage_state()
+
+    assert resource.nd.calls == []
 
 
 def test_fabric_capability_validation_rejects_matrix_entries_outside_exposure_gate():
@@ -901,7 +962,7 @@ def test_fabric_capability_validation_rejects_matrix_entries_outside_exposure_ga
             SwitchFabricCapabilityError,
             match=(
                 "currently supports switch onboarding only for these fabric families: "
-                "Campus VXLAN, Data Center VXLAN eBGP, Data Center VXLAN iBGP, External"
+                "AI VXLAN eBGP, AI VXLAN iBGP, Campus VXLAN, Data Center VXLAN eBGP, Data Center VXLAN iBGP, External"
             ),
         ):
             validate_switch_configs_for_fabric_type(
@@ -915,7 +976,7 @@ def test_fabric_capability_validation_rejects_unknown_fabric_type():
     """Fabric types outside the matrix and exposure gate are blocked."""
     with pytest.raises(
         SwitchFabricCapabilityError,
-        match="currently supports switch onboarding only for these fabric families: Campus VXLAN, Data Center VXLAN eBGP, Data Center VXLAN iBGP",
+        match="Fabric type 'futureFabricType' is not supported",
     ):
         validate_switch_configs_for_fabric_type(
             "FAB1",
