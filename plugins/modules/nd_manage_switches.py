@@ -120,6 +120,14 @@ options:
                 description:
                 - Login password for the switch.
                 type: str
+            use_credential_for_write:
+                description:
+                - Use the supplied discovery credential for LAN access and configuration deployment.
+                - Supported for normal discovery, POAP, pre-provision, and RMA operations.
+                - Serial-swap operations do not support this option. An explicit C(true)
+                  value is rejected for a swap.
+                type: bool
+                default: false
             role:
                 description:
                 - Role to assign to the switch in the fabric.
@@ -298,7 +306,6 @@ extends_documentation_fragment:
 - cisco.nd.modules
 - cisco.nd.check_mode
 notes:
-- This module requires ND 4.2 or higher.
 - POAP operations require POAP and DHCP to be enabled in fabric settings.
 - RMA operations require the old switch to be in a replaceable state.
 - Idempotence for B(Bootstrap) - A bootstrap entry is considered idempotent when
@@ -328,26 +335,28 @@ notes:
   against the resolved fabric type for configurations that require discovery or
   write operations. Existing idempotent switches are not rejected only because
   onboarding-only options were omitted.
-- Supported fabric families are Data Center VXLAN iBGP/eBGP, AI VXLAN iBGP/eBGP, Campus VXLAN, and
-  External and Inter-Fabric Connectivity.
+- Supported fabric families are Data Center VXLAN iBGP/eBGP, AI VXLAN
+  iBGP/eBGP, AI Routed, Campus VXLAN, and External and Inter-Fabric
+  Connectivity.
 - Data Center VXLAN iBGP/eBGP supports NX-OS switches.
-- AI VXLAN iBGP/eBGP supports discovery, POAP, pre-provisioning, and placeholder
-  fulfillment for NX-OS switches. RMA is not supported on these fabric types.
-- AI VXLAN iBGP/eBGP supports C(leaf), C(spine), C(border), C(border_gateway),
-  C(border_gateway_spine), C(super_spine), C(border_super_spine),
-  C(border_gateway_super_spine), and C(tor) switch roles.
+- AI VXLAN iBGP/eBGP and AI Routed support NX-OS switches.
 - Campus VXLAN supports NX-OS and IOS-XE switches.
 - External and Inter-Fabric Connectivity supports NX-OS, IOS-XE, IOS-XR, and
   other platform switches.
 - C(preserve_config) must be C(false) for Campus VXLAN, Data Center VXLAN
-  eBGP, and AI VXLAN eBGP fabrics.
+  eBGP, AI VXLAN eBGP, and AI Routed fabrics.
 - C(preserve_config) must be C(true) for External and Inter-Fabric Connectivity
   fabrics.
-- C(preserve_config) can be C(true) or C(false) for Data Center VXLAN iBGP
-  and AI VXLAN iBGP fabrics.
-- When C(preserve_config) is omitted, it defaults to C(false) wherever allowed.
-  External and Inter-Fabric Connectivity fabrics require C(true), so omitted
-  values resolve to C(true) there. Explicit values are validated, not overridden.
+- C(preserve_config) can be C(true) or C(false) for Data Center VXLAN iBGP and
+  AI VXLAN iBGP fabrics.
+- When C(preserve_config) is omitted, the module derives C(false) for Campus,
+  Data Center VXLAN iBGP/eBGP, AI VXLAN eBGP, and AI Routed fabrics. It derives
+  C(true) for AI VXLAN iBGP and External and Inter-Fabric Connectivity fabrics.
+- AI VXLAN iBGP/eBGP supports C(leaf), C(spine), C(border),
+  C(border_gateway), C(border_gateway_spine), C(super_spine),
+  C(border_super_spine), C(border_gateway_super_spine), and C(tor) roles.
+- AI Routed supports C(leaf), C(spine), C(border), C(super_spine), and
+  C(border_super_spine) roles.
 - Campus VXLAN supports C(leaf), C(spine), and C(border) roles for IOS-XE switches
   on ND 4.2.1 and 4.3.1. ND 4.3.1 also supports C(border_spine) for IOS-XE.
 - Catalyst 9000 switches added through in-band PnP cannot use C(border_spine).
@@ -369,6 +378,7 @@ EXAMPLES = """
         password: "{{ switch_password }}"
         role: leaf
         preserve_config: false
+        use_credential_for_write: true
     state: merged
 
 - name: Add multiple switches
@@ -395,6 +405,7 @@ EXAMPLES = """
         username: admin
         password: "{{ switch_password }}"
         role: spine
+        use_credential_for_write: true
         preprovision:
           serial_number: SAL1234ABCD
           model: N9K-C93180YC-EX

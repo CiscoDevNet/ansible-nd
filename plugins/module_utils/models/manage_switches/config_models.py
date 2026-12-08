@@ -289,6 +289,7 @@ class SwitchConfigModel(NDBaseModel):
     exclude_from_diff: ClassVar[list[str]] = [
         "username",
         "password",
+        "use_credential_for_write",
         "auth_proto",
         "preserve_config",
         "platform_type",
@@ -314,6 +315,11 @@ class SwitchConfigModel(NDBaseModel):
     password: str | None = Field(
         default=None,
         description="Login password to the switch (required for merged/overridden states)",
+    )
+    use_credential_for_write: bool = Field(
+        default=False,
+        alias="useCredentialForWrite",
+        description="Use the supplied discovery credential for LAN access and configuration deployment.",
     )
     # Optional fields with defaults
     auth_proto: SnmpV3AuthProtocol = Field(
@@ -446,9 +452,13 @@ class SwitchConfigModel(NDBaseModel):
 
         - `ValueError`: Raised when RMA is combined with POAP or pre-provision data
             for the same switch.
+        - `ValueError`: Raised when write-credential selection is enabled for a
+            serial-swap operation.
         """
         if self.rma and (self.poap or self.preprovision):
             raise ValueError("Cannot specify 'rma' together with 'poap' or 'preprovision' for the same switch")
+        if self.poap and self.preprovision and self.use_credential_for_write:
+            raise ValueError("'use_credential_for_write: true' is not supported for serial-swap operations")
         if self.poap and self.preprovision and self.poap.serial_number == self.preprovision.serial_number:
             raise ValueError("A serial swap requires different physical and pre-provision serial numbers")
         return self
@@ -730,6 +740,7 @@ class SwitchConfigModel(NDBaseModel):
                     seed_ip=dict(type="str", required=True),
                     username=dict(type="str"),
                     password=dict(type="str", no_log=True),
+                    use_credential_for_write=dict(type="bool", default=False),
                     auth_proto=dict(
                         type="str",
                         default="MD5",

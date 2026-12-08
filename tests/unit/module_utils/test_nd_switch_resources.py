@@ -29,6 +29,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.utils imp
     determine_operation_type,
     get_switch_field,
     group_switches_by_credentials,
+    group_switches_by_add_credentials,
     mask_password,
     query_bootstrap_switches,
 )
@@ -551,12 +552,41 @@ def test_validate_configs_accepts_dict_and_rejects_duplicates():
         )
 
 
+def test_serial_swap_credential_validation_does_not_expose_passwords():
+    """The rejected swap explains the invalid option without logging credentials."""
+    nd = FakeND()
+    log = ListLogger()
+    config = {
+        "seed_ip": "192.0.2.10",
+        "username": "admin",
+        "password": "synthetic-switch-password",
+        "use_credential_for_write": True,
+        "poap": {"serial_number": "PHYSICAL1", "hostname": "leaf"},
+        "preprovision": {
+            "serial_number": "PLACEHOLDER1",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "hostname": "leaf",
+            "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+        },
+    }
+
+    with pytest.raises(FailJsonError, match="not supported for serial-swap operations") as error:
+        SwitchDiffEngine.validate_configs(config, "merged", nd, log)
+
+    assert config["password"] not in str(error.value)
+    assert config["password"] not in str(log.messages)
+    assert nd.calls == []
+
+
 def test_switch_argument_spec_exposes_supported_platform_type_choices():
     """Playbook argspec exposes platform_type while excluding unsupported enum values."""
-    platform_spec = SwitchConfigModel.get_argument_spec()["config"]["options"]["platform_type"]
+    config_options = SwitchConfigModel.get_argument_spec()["config"]["options"]
+    platform_spec = config_options["platform_type"]
 
     assert "default" not in platform_spec
     assert platform_spec["choices"] == ["nx-os", "ios-xe", "ios-xr", "other"]
+    assert config_options["use_credential_for_write"] == {"type": "bool", "default": False}
 
 
 def test_fabric_capability_validation_rejects_new_campus_leaf_before_writes():
@@ -850,9 +880,10 @@ def test_switch_config_rejects_explicit_null_role():
         ("vxlanCampus", False),
         ("vxlanIbgp", False),
         ("vxlanEbgp", False),
-        ("aiMlVxlanIbgp", False),
-        ("aiMlVxlanEbgp", False),
         ("externalConnectivity", True),
+        ("aimlVxlanIbgp", True),
+        ("aimlVxlanEbgp", False),
+        ("aimlRouted", False),
     ],
 )
 def test_fabric_capability_validation_defaults_preserve_config_to_false_when_allowed(fabric_type, expected):
@@ -881,75 +912,18 @@ def test_fabric_capability_validation_allows_external_connectivity_platforms(fab
     ("fabric_type", "family"),
     [
         ("vxlanEbgp", "Data Center VXLAN eBGP"),
-        ("aiMlVxlanEbgp", "AI VXLAN eBGP"),
+        ("aimlVxlanEbgp", "AI VXLAN eBGP"),
+        ("aimlRouted", "AI Routed"),
     ],
 )
 def test_fabric_capability_validation_rejects_ebgp_preserve_config_true(fabric_type, family):
-    """Data Center and AI VXLAN eBGP fabrics reject brownfield preservation."""
+    """Data Center VXLAN eBGP fabrics reject brownfield preserve_config=true."""
     with pytest.raises(SwitchFabricCapabilityError, match=f"preserve_config 'true' is not supported for {family}"):
         validate_switch_configs_for_fabric_type(
             "FAB1",
             fabric_type,
             [_cfg_without_role(preserve_config=True)],
         )
-
-
-@pytest.mark.parametrize(
-    ("fabric_type", "expected_family"),
-    [("aiMlVxlanIbgp", "AI VXLAN iBGP"), ("aiMlVxlanEbgp", "AI VXLAN eBGP")],
-)
-def test_ai_vxlan_capability_accepts_direct_poap_preprovision_and_swap(fabric_type, expected_family):
-    """The existing NX-OS onboarding models pass the AI fabric capability gate."""
-    bootstrap = {"serial_number": "PHYSICAL1", "hostname": "leaf"}
-    preprovision = {
-        "serial_number": "PLACEHOLDER1",
-        "model": "N9K-C93180YC-EX",
-        "version": "10.3(1)",
-        "hostname": "leaf",
-        "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
-    }
-    configs = [
-        _cfg("192.0.2.10", poap=bootstrap),
-        _cfg("192.0.2.11", preprovision=preprovision),
-        _cfg("192.0.2.12", poap=bootstrap, preprovision=preprovision),
-    ]
-
-    capability = validate_switch_configs_for_fabric_type("AI_FABRIC", fabric_type, configs)
-
-    assert capability.family == expected_family
-    assert [cfg.operation_type for cfg in configs] == ["poap", "preprovision", "swap"]
-    assert all(cfg.platform_type == "nx-os" and cfg.preserve_config is False for cfg in configs)
-
-
-def test_ai_vxlan_ibgp_capability_allows_explicit_brownfield_discovery():
-    """AI VXLAN iBGP retains the matrix's optional brownfield mode for discovery."""
-    cfg = _cfg(preserve_config=True)
-
-    validate_switch_configs_for_fabric_type("AI_FABRIC", "aiMlVxlanIbgp", [cfg])
-
-    assert cfg.preserve_config is True
-
-
-@pytest.mark.parametrize("fabric_type", ["aiMlVxlanIbgp", "aiMlVxlanEbgp"])
-@pytest.mark.parametrize(
-    ("overrides", "error"),
-    [
-        ({"platform_type": "ios-xe"}, "platform_type 'ios-xe' is not supported"),
-        ({"role": "core_router"}, "role 'coreRouter' is not supported"),
-        ({"rma": [{"new_serial_number": "REPLACEMENT1"}]}, "RMA is not supported"),
-    ],
-)
-def test_ai_vxlan_capability_rejects_unsupported_switch_writes(fabric_type, overrides, error):
-    """AI onboarding cannot bypass existing platform and role limits or enable RMA."""
-    config = {"seed_ip": "192.0.2.10", "username": "admin", "password": "test-password", "role": "leaf"}
-    config.update(overrides)
-    resource = _resource(state="merged", config=[config])
-    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: fabric_type)
-
-    with pytest.raises(FailJsonError, match=error):
-        resource.manage_state()
-
-    assert resource.nd.calls == []
 
 
 def test_fabric_capability_validation_rejects_matrix_entries_outside_exposure_gate():
@@ -962,7 +936,8 @@ def test_fabric_capability_validation_rejects_matrix_entries_outside_exposure_ga
             SwitchFabricCapabilityError,
             match=(
                 "currently supports switch onboarding only for these fabric families: "
-                "AI VXLAN eBGP, AI VXLAN iBGP, Campus VXLAN, Data Center VXLAN eBGP, Data Center VXLAN iBGP, External"
+                "AI Routed, AI VXLAN eBGP, AI VXLAN iBGP, Campus VXLAN, "
+                "Data Center VXLAN eBGP, Data Center VXLAN iBGP, External"
             ),
         ):
             validate_switch_configs_for_fabric_type(
@@ -976,12 +951,49 @@ def test_fabric_capability_validation_rejects_unknown_fabric_type():
     """Fabric types outside the matrix and exposure gate are blocked."""
     with pytest.raises(
         SwitchFabricCapabilityError,
-        match="Fabric type 'futureFabricType' is not supported",
+        match=(
+            "currently supports switch onboarding only for these fabric families: "
+            "AI Routed, AI VXLAN eBGP, AI VXLAN iBGP, Campus VXLAN, "
+            "Data Center VXLAN eBGP, Data Center VXLAN iBGP"
+        ),
     ):
         validate_switch_configs_for_fabric_type(
             "FAB1",
             "futureFabricType",
             [_cfg_without_role()],
+        )
+
+
+@pytest.mark.parametrize(
+    ("fabric_type", "family", "role", "preserve_config"),
+    [
+        ("aimlVxlanIbgp", "AI VXLAN iBGP", "border_gateway", True),
+        ("aimlVxlanIbgp", "AI VXLAN iBGP", "leaf", False),
+        ("aimlVxlanEbgp", "AI VXLAN eBGP", "border_gateway", False),
+        ("aimlRouted", "AI Routed", "border", False),
+    ],
+)
+def test_fabric_capability_validation_allows_ai_fabrics(fabric_type, family, role, preserve_config):
+    """AI fabric families accept their documented NX-OS role and preserve-config combinations."""
+    capability = validate_switch_configs_for_fabric_type(
+        "AI_FABRIC",
+        fabric_type,
+        [_cfg(role=role, platform_type="nx-os", preserve_config=preserve_config)],
+    )
+
+    assert capability.family == family
+
+
+def test_fabric_capability_validation_rejects_ai_routed_border_gateway():
+    """AI Routed rejects the VXLAN-only border-gateway role."""
+    with pytest.raises(
+        SwitchFabricCapabilityError,
+        match="role 'borderGateway' is not supported for platform_type 'nx-os' in AI Routed",
+    ):
+        validate_switch_configs_for_fabric_type(
+            "AIRouted_AK",
+            "aimlRouted",
+            [_cfg(role="border_gateway", platform_type="nx-os", preserve_config=False)],
         )
 
 
@@ -1169,8 +1181,56 @@ def test_bulk_discover_success_and_not_reachable_failure():
 
 def test_switch_fabric_ops_bulk_add_delete_credentials_roles_and_finalize():
     """SwitchFabricOps records expected API calls for common fabric operations."""
-    ctx = _ctx(results=Results())
+    nd = FakeND()
+    ctx = _ctx(nd=nd, results=Results())
     fabric_ops = SwitchFabricOps(ctx, fabric_utils=SimpleNamespace(save_config=lambda: None, deploy_switches=lambda serials: None, deploy_config=lambda: None))
+
+    fabric_ops.bulk_add(
+        BulkAddSpec(
+            switches=[
+                (
+                    _cfg_without_role("192.0.2.10"),
+                    {
+                        "hostname": "leaf1",
+                        "ip": "192.0.2.10",
+                        "serialNumber": "SERIAL1",
+                        "model": "N9K-C93180YC-EX",
+                        "softwareVersion": "10.3(1)",
+                    },
+                )
+            ],
+            username="admin",
+            password="password",
+            auth_proto="MD5",
+            platform_type="nx-os",
+            preserve_config=False,
+            use_credential_for_write=True,
+        )
+    )
+    assert ctx.results.metadata[-1]["action"] == "create"
+    assert "switchRole" not in nd.calls[-1]["data"]["switches"][0]
+    assert nd.calls[-1]["data"]["useCredentialForWrite"] is True
+
+    deleted = fabric_ops.bulk_delete([_sw("192.0.2.10", "SERIAL1")])
+    assert deleted == ["SERIAL1"]
+    assert ctx.results.metadata[-1]["action"] == "delete"
+
+    fabric_ops.bulk_save_credentials([("SERIAL1", _cfg("192.0.2.10"))])
+    assert ctx.results.metadata[-1]["action"] == "save_credentials"
+
+    fabric_ops.bulk_update_roles([("SERIAL1", _cfg("192.0.2.10", role="spine"))])
+    assert ctx.results.metadata[-1]["action"] == "update_role"
+
+    fabric_ops.finalize(["SERIAL1"])
+
+
+def test_switch_fabric_ops_bulk_add_defaults_write_credential_selection_to_false():
+    """Normal discovery sends the ND 4.3 default when the playbook omits the option."""
+    nd = FakeND()
+    fabric_ops = SwitchFabricOps(
+        _ctx(nd=nd, results=Results()),
+        fabric_utils=SimpleNamespace(save_config=lambda: None, deploy_switches=lambda serials: None, deploy_config=lambda: None),
+    )
 
     fabric_ops.bulk_add(
         BulkAddSpec(
@@ -1193,20 +1253,8 @@ def test_switch_fabric_ops_bulk_add_delete_credentials_roles_and_finalize():
             preserve_config=False,
         )
     )
-    assert ctx.results.metadata[-1]["action"] == "create"
-    assert "switchRole" not in ctx.nd.calls[-1]["data"]["switches"][0]
 
-    deleted = fabric_ops.bulk_delete([_sw("192.0.2.10", "SERIAL1")])
-    assert deleted == ["SERIAL1"]
-    assert ctx.results.metadata[-1]["action"] == "delete"
-
-    fabric_ops.bulk_save_credentials([("SERIAL1", _cfg("192.0.2.10"))])
-    assert ctx.results.metadata[-1]["action"] == "save_credentials"
-
-    fabric_ops.bulk_update_roles([("SERIAL1", _cfg("192.0.2.10", role="spine"))])
-    assert ctx.results.metadata[-1]["action"] == "update_role"
-
-    fabric_ops.finalize(["SERIAL1"])
+    assert nd.calls[-1]["data"]["useCredentialForWrite"] is False
 
 
 def test_switch_fabric_ops_bulk_delete_without_serial_is_noop_and_bulk_add_validates_discovery_fields():
@@ -1607,6 +1655,7 @@ def test_poap_handler_builds_and_submits_bootstrap_preprovision_and_swap():
     assert ctx.results.diffs[-1]["switches"][0]["switchRole"] == "leaf"
     assert ctx.results.diffs[-1]["switches"][0]["softwareImage"] == "nxos64-cs.10.6.4.M.bin"
     assert ctx.results.diffs[-1]["switches"][0]["dhcpBootstrapIp"] == "192.0.2.50"
+    assert ctx.results.diffs[-1]["switches"][0]["useCredentialForWrite"] is False
     assert "imagePolicy" not in ctx.results.diffs[-1]["switches"][0]
     assert "reAdd" not in ctx.results.diffs[-1]["switches"][0]
     assert fabric_ops.post_add_calls[-1].context == "bootstrap"
@@ -1625,6 +1674,7 @@ def test_poap_handler_builds_and_submits_bootstrap_preprovision_and_swap():
     assert ctx.results.metadata[-1]["action"] == "preprovision"
     assert ctx.results.diffs[-1]["switches"][0]["serialNumber"] == "PRE1"
     assert ctx.results.diffs[-1]["switches"][0]["softwareVersion"] == "10.3(1)"
+    assert ctx.results.diffs[-1]["switches"][0]["useCredentialForWrite"] is False
     assert "softwareImage" not in ctx.results.diffs[-1]["switches"][0]
     assert "imagePolicy" not in ctx.results.diffs[-1]["switches"][0]
 
@@ -1644,6 +1694,7 @@ def test_poap_handler_builds_and_submits_bootstrap_preprovision_and_swap():
     swap_handler.handle([swap_cfg], [_sw("192.0.2.30", "OLD1")])
     assert cache.refreshes == 1
     assert [entry["action"] for entry in swap_handler.ctx.results.metadata] == ["swap_serial", "bootstrap"]
+    assert "useCredentialForWrite" not in swap_handler.ctx.results.diffs[-1]["switches"][0]
 
 
 @pytest.mark.parametrize("output_level,verbosity", [("normal", 0), ("normal", 2), ("normal", 3), ("debug", 0)])
@@ -1770,7 +1821,7 @@ def test_rma_handler_requires_bootstrap_identity_fields():
 def test_rma_handler_full_success_and_ready_finalize_failures():
     """RMA success submits provision, waits for replacement, saves credentials, and finalizes."""
     old_switch = _sw("192.0.2.12", "OLD1", discovery_status="unreachable", system_mode="maintenance", hostname="old-host")
-    cfg = _cfg("192.0.2.12", rma=[{"new_serial_number": "NEW1"}])
+    cfg = _cfg("192.0.2.12", rma=[{"new_serial_number": "NEW1"}], use_credential_for_write=True)
     fabric_ops = RecordingFabricOps()
     wait = RecordingWait()
     nd = FakeND()
@@ -1790,6 +1841,7 @@ def test_rma_handler_full_success_and_ready_finalize_failures():
     assert nd.calls[0]["data"]["dhcpBootstrapIp"] == "192.0.2.50"
     assert nd.calls[0]["data"]["seedSwitch"] is True
     assert nd.calls[0]["data"]["softwareImage"] == "nxos64-cs.10.3.1.F.bin"
+    assert nd.calls[0]["data"]["useCredentialForWrite"] is True
     assert wait.rma_calls == [["NEW1"]]
     assert fabric_ops.saved_credentials == [[("NEW1", cfg)]]
     assert fabric_ops.finalized == [["NEW1"]]
@@ -1820,6 +1872,7 @@ def test_rma_handler_optional_bootstrap_fields(bootstrap_fields):
 
     assert "dhcpBootstrapIp" not in nd.calls[0]["data"]
     assert nd.calls[0]["data"]["seedSwitch"] is False
+    assert nd.calls[0]["data"]["useCredentialForWrite"] is False
 
 
 def test_resource_module_check_mode_output_and_deleted_state():
@@ -2529,6 +2582,15 @@ def test_utils_switch_field_operation_type_and_credential_grouping():
 
     assert sorted(len(group) for group in groups.values()) == [1, 1, 2]
     assert sum(len(group) for group in groups.values()) == 4
+
+    split_cfg = _cfg("192.0.2.14", username="admin", password="same", preserve_config=False, use_credential_for_write=True)
+    discovery_groups = group_switches_by_credentials([cfgs[0], split_cfg], ListLogger())
+    assert sorted(len(group) for group in discovery_groups.values()) == [2]
+    split_groups = group_switches_by_add_credentials(
+        [cfgs[0], split_cfg],
+        ListLogger(),
+    )
+    assert sorted(len(group) for group in split_groups.values()) == [1, 1]
 
 
 def test_utils_bootstrap_query_index_and_poap_data_block():

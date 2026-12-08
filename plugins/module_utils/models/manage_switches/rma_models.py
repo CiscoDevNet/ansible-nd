@@ -64,6 +64,11 @@ class RMASwitchModel(NDBaseModel):
     discovery_auth_protocol: SnmpV3AuthProtocol = Field(alias="discoveryAuthProtocol")
     discovery_username: str | None = Field(default=None, alias="discoveryUsername")
     discovery_password: str | None = Field(default=None, alias="discoveryPassword")
+    use_credential_for_write: bool = Field(
+        default=False,
+        alias="useCredentialForWrite",
+        description="Use the discovery credential for LAN access and configuration deployment",
+    )
     remote_credential_store: RemoteCredentialStore = Field(default=RemoteCredentialStore.LOCAL, alias="remoteCredentialStore")
     remote_credential_store_key: str | None = Field(default=None, alias="remoteCredentialStoreKey")
 

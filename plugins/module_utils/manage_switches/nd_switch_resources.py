@@ -96,6 +96,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.utils imp
     mask_password,
     get_switch_field,
     group_switches_by_credentials,
+    group_switches_by_add_credentials,
     query_bootstrap_switches,
     build_bootstrap_index,
     build_poap_data_block,
@@ -186,6 +187,7 @@ class BulkAddSpec:
     auth_proto: SnmpV3AuthProtocol
     platform_type: PlatformType
     preserve_config: bool
+    use_credential_for_write: bool = False
 
 
 @dataclass
@@ -556,13 +558,14 @@ class SwitchDiffEngine:
                 validated = SwitchConfigModel.model_validate(cfg_for_validation, context={"state": state})
                 validated_configs.append(validated)
             except ValidationError as e:
-                error_detail = e.errors() if hasattr(e, "errors") else str(e)
+                # Model-level errors can include the whole switch config, including passwords.
+                error_detail = e.errors(include_input=False, include_context=False) if hasattr(e, "errors") else "Invalid switch configuration"
                 error_msg = f"Configuration validation failed for " f"config index {idx}: {error_detail}"
                 log.error(error_msg)
                 if hasattr(nd, "module"):
                     nd.module.fail_json(msg=error_msg)
                 else:
-                    raise ValueError(error_msg) from e
+                    raise ValueError(error_msg) from None
             except (TypeError, ValueError) as e:
                 error_msg = f"Configuration validation failed for " f"config index {idx}: {str(e)}"
                 log.error(error_msg)
@@ -1347,6 +1350,7 @@ class SwitchFabricOps:
             snmpV3AuthProtocol=spec.auth_proto,
             username=spec.username,
             password=spec.password,
+            useCredentialForWrite=spec.use_credential_for_write,
         )
 
         payload = add_request.to_payload()
@@ -2085,6 +2089,10 @@ class POAPHandler:
         seed_switch = bs.get("seedSwitch", False)
         in_inventory = bs.get("inInventory", False)
 
+        # A serial swap retains the pre-provisioned switch's credential policy.
+        # Do not overwrite it while importing the replacement physical serial.
+        use_credential_for_write = None if switch_cfg.operation_type == "swap" else switch_cfg.use_credential_for_write
+
         bootstrap_model = BootstrapImportSwitchModel(
             serialNumber=serial_number,
             model=model,
@@ -2094,6 +2102,7 @@ class POAPHandler:
             discoveryAuthProtocol=auth_proto,
             discoveryUsername=discovery_username,
             discoveryPassword=discovery_password,
+            useCredentialForWrite=use_credential_for_write,
             data=data_block,
             fingerprint=fingerprint,
             publicKey=public_key,
@@ -2200,6 +2209,7 @@ class POAPHandler:
             discoveryAuthProtocol=auth_proto,
             discoveryUsername=discovery_username,
             discoveryPassword=discovery_password,
+            useCredentialForWrite=switch_cfg.use_credential_for_write,
             data=data_block,
             switchRole=switch_role,
         )
@@ -2754,6 +2764,7 @@ class RMAHandler:
             discoveryAuthProtocol=SnmpV3AuthProtocol.MD5,
             discoveryUsername=rma_cfg.discovery_username,
             discoveryPassword=rma_cfg.discovery_password,
+            useCredentialForWrite=switch_cfg.use_credential_for_write,
             hostname=old_switch_info.get("hostname", ""),
             ip=switch_cfg.seed_ip,
             newSwitchId=rma_cfg.new_serial_number,
@@ -2775,7 +2786,7 @@ class RMAHandler:
         """Submit an RMA provisioning request for one switch.
 
         The old switch ID is sent as the endpoint path parameter.  The request
-        body contains only the ND 4.2 ``RMASwitch`` fields.
+        body contains the ND 4.3 ``RMASwitch`` fields.
 
         ## Parameters
 
@@ -3660,9 +3671,9 @@ class NDSwitchResourceModule:
         have_migration = bool(spec.plan.migration_mode)
 
         if spec.add_configs and spec.discovered_data:
-            credential_groups = group_switches_by_credentials(spec.add_configs, self.log)
+            credential_groups = group_switches_by_add_credentials(spec.add_configs, self.log)
             for group_key, group_switches in credential_groups.items():
-                username, _pw_hash, auth_proto, platform_type, preserve_config = group_key
+                username, _pw_hash, auth_proto, platform_type, preserve_config, use_credential_for_write = group_key
                 password = group_switches[0].password
                 pairs = [(cfg, spec.discovered_data[cfg.seed_ip]) for cfg in group_switches if cfg.seed_ip in spec.discovered_data]
                 if not pairs:
@@ -3679,6 +3690,7 @@ class NDSwitchResourceModule:
                         auth_proto=auth_proto,
                         platform_type=platform_type,
                         preserve_config=preserve_config,
+                        use_credential_for_write=use_credential_for_write,
                     )
                 )
                 for cfg, disc in pairs:
