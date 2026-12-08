@@ -142,6 +142,8 @@ notes:
     The module keeps the owner already recorded by Nexus Dashboard.
   - For a new shared vPC VTEP reservation, provide an explicit IP address. Changing the value or preallocation flag of an existing shared reservation is unsupported.
   - For C(state=gathered), partial filter entries are supported (e.g., just C(entity_name) or just C(switches)) to retrieve specific subsets of resources.
+  - Data Center and AI Data Center VXLAN fabrics use the link subnet as the pool name for numbered link endpoint IP reservations.
+  - On AI Data Center VXLAN fabrics, the named pools supported by this module are the routing and VTEP loopback pools, the anycast RP pool, and C(SUBNET).
 """
 
 EXAMPLES = """
