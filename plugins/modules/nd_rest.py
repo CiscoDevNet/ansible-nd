@@ -262,7 +262,7 @@ def main():
         ),
         content=dict(type="raw", aliases=["payload"]),
         file_path=dict(type="path", aliases=["config_file"]),
-        file_key=dict(type="str", default="file"),
+        file_key=dict(type="str", default="file", no_log=False),
         file_content_type=dict(type="str"),
         file_ext=dict(type="str"),
         suppress_previous=dict(type="bool", default=False, aliases=["no_previous", "ignore_previous"]),

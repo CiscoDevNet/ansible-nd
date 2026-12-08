@@ -63,7 +63,8 @@ def test_custom_file_key_sends_exactly_one_named_part(tmp_path):
     httpapi = HttpApi(connection)
     httpapi._verify_response = MagicMock(return_value={})
     httpapi.send_file_request("POST", "/upload", file=str(upload), file_key="inputFile")
-    _, body = connection.send.call_args.args
+    path, body = connection.send.call_args.args
+    assert path == "/upload"
     content_type = connection.send.call_args.kwargs["headers"]["Content-Type"]
     parsed = BytesParser(policy=default).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
     parts = list(parsed.iter_parts())
@@ -89,7 +90,8 @@ def test_custom_file_key_uses_optional_extension_and_content_type(tmp_path):
         file_ext=".gz",
         file_content_type="application/x-gzip",
     )
-    _, body = connection.send.call_args.args
+    path, body = connection.send.call_args.args
+    assert path == "/upload"
     content_type = connection.send.call_args.kwargs["headers"]["Content-Type"]
     parsed = BytesParser(policy=default).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
     parts = list(parsed.iter_parts())
