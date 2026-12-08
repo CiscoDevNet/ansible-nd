@@ -124,6 +124,9 @@ class RoutingDetailsModel(NDNestedModel):
     # ND response into the nested bgp/static dicts.
     _BGP_WIRE_KEYS: ClassVar[set] = {"auth", "bfd", "holdInterval", "keepAliveInterval", "fabric1Details", "fabric2Details"}
     _STATIC_WIRE_KEYS: ClassVar[set] = {"fabric1StaticRoutes", "fabric2StaticRoutes"}
+    # BGP fields are flattened into this model's wire/diff dictionary by the
+    # serializer, so deterministic Manage echoes belong at this level.
+    reverse_diff_defaults: ClassVar[Dict[str, Any]] = {"bfd": False}
 
     routing_protocol: str = Field(alias="routingProtocol")
     bgp: Optional[BgpRoutingModel] = Field(default=None)
@@ -179,6 +182,9 @@ class SwitchDetailsModel(NDNestedModel):
     interface_name: str = Field(alias="interfaceName")
     interface_ipv4_address: Optional[str] = Field(default=None, alias="ipv4Address")
     interface_ipv6_address: Optional[str] = Field(default=None, alias="ipv6Address")
+    routing_tag: Optional[int] = Field(
+        default=None, alias="routingTag", ge=0, le=4294967295
+    )
     interface_description: Optional[str] = Field(default=None, alias="interfaceDescription")
     interface_admin_state: Optional[bool] = Field(default=None, alias="interfaceAdminState")
     netflow: Optional[bool] = Field(default=None, alias="netflow")
@@ -354,6 +360,7 @@ class L3OutModel(NDBaseModel):
             interface_admin_state=dict(type="bool"),
             interface_ipv4_address=dict(type="str"),
             interface_ipv6_address=dict(type="str"),
+            routing_tag=dict(type="int"),
             netflow=dict(type="bool"),
             netflow_monitor=dict(type="str"),
             interface_description=dict(type="str"),
@@ -490,7 +497,7 @@ class L3OutModel(NDBaseModel):
             state=dict(
                 type="str",
                 default="merged",
-                choices=["merged", "replaced", "deleted"],
+                choices=["merged", "replaced", "deleted", "gathered"],
             ),
             config=dict(type="list", elements="dict", required=True, options=l3out_spec),
         )

@@ -45,7 +45,7 @@ options:
     - Use O(state=deleted) to delete the L3Outs specified in O(config).
       The O(config) list is required and each item must include at least O(config.name).
     type: str
-    choices: [ merged, replaced, deleted ]
+    choices: [ merged, replaced, deleted, gathered ]
     default: merged
   config:
     description:
@@ -204,6 +204,13 @@ options:
                     description:
                     - IPv6 address assigned to the L3Out interface.
                     type: str
+                  routing_tag:
+                    description:
+                    - Routing tag for this L3Out interface IP address.
+                    - Independently configurable on each side of the link.
+                    - Must be between 0 and 4294967295.
+                    - Supported by the Nexus Dashboard 4.3 L3Out API.
+                    type: int
                   netflow:
                     description:
                     - Enable NetFlow on the interface.
@@ -247,6 +254,13 @@ options:
                     description:
                     - IPv6 address assigned to the L3Out interface.
                     type: str
+                  routing_tag:
+                    description:
+                    - Routing tag for this L3Out interface IP address.
+                    - Independently configurable on each side of the link.
+                    - Must be between 0 and 4294967295.
+                    - Supported by the Nexus Dashboard 4.3 L3Out API.
+                    type: int
                   netflow:
                     description:
                     - Enable NetFlow on the interface.
@@ -633,10 +647,12 @@ EXAMPLES = r"""
                 switch_id: FDO12345678
                 interface_name: Ethernet1/1
                 interface_ipv4_address: 10.0.0.1
+                routing_tag: 12345
               switch2_details:
                 switch_id: FDO87654321
                 interface_name: Ethernet1/1
                 interface_ipv4_address: 10.0.0.2
+                routing_tag: 54321
         routing_details:
           routing_protocol: bgp
           bgp:
@@ -833,6 +849,17 @@ diff:
     after:
       description: State after changes.
       type: list
+attachment_changed:
+  description: Whether the requested attachment state changed.
+  type: bool
+  returned: when an attachment transition is accepted or planned
+attachment_results:
+  description:
+    - Per-L3Out controller result rows in normal mode.
+    - Planned attachment transitions in check mode.
+  type: list
+  elements: dict
+  returned: when an attachment transition is accepted or planned
 """
 
 import traceback
@@ -901,6 +928,23 @@ def _validate_config_for_state(module: AnsibleModule) -> None:
             )
 
 
+def _attachment_requests(nd_state_machine: NDStateMachine) -> list:
+    """Return only attachment transitions not already satisfied/accepted."""
+    observed = {item.name: item.attach for item in nd_state_machine.before if item.attach is not None}
+    observed.update(getattr(nd_state_machine.model_orchestrator, "attachment_effects", {}))
+
+    requests = []
+    for item in nd_state_machine.proposed:
+        if item.attach is None:
+            continue
+        # A newly created L3Out is detached by default.  This makes an
+        # explicit attach=false idempotent without posting a redundant action.
+        current = observed.get(item.name, False)
+        if current != item.attach:
+            requests.append({"name": item.name, "attach": item.attach})
+    return requests
+
+
 def _handle_attachments(nd_state_machine: NDStateMachine, check_mode: bool) -> dict:
     """
     Process attach/detach operations for L3Outs that have the attach field set.
@@ -910,41 +954,54 @@ def _handle_attachments(nd_state_machine: NDStateMachine, check_mode: bool) -> d
     model diff, so this function explicitly tracks and reports changes.
 
     Returns:
-        A dict with 'attachment_changed' (bool) and 'attachment_failures' (list).
-    """
-    result = {"attachment_changed": False, "attachment_failures": []}
+        A dict with attachment change status and successful action evidence.
 
-    attachments = []
-    for item in nd_state_machine.proposed:
-        if item.attach is not None:
-            attachments.append({"name": item.name, "attach": item.attach})
+    Raises:
+        Any controller, response-contract, or per-item failure. Failures must
+        never be downgraded to warnings or retried as ambiguous mutations.
+    """
+    result = {"attachment_changed": False, "attachment_results": []}
+    attachments = _attachment_requests(nd_state_machine)
 
     if not attachments:
         return result
 
     if check_mode:
         result["attachment_changed"] = True
+        result["attachment_results"] = attachments
+        _apply_attachment_state(nd_state_machine, attachments)
         return result
 
-    try:
-        api_result = nd_state_machine.model_orchestrator.attach_l3outs(attachments)
-
-        # Check for per-item failures in 207 response
-        if api_result and isinstance(api_result, dict):
-            items = api_result.get("results", [])
-            for item in items:
-                if isinstance(item, dict):
-                    status = item.get("status", "")
-                    if status == "failed":
-                        name = item.get("name", "unknown")
-                        message = item.get("message", "No details")
-                        result["attachment_failures"].append(f"'{name}': {message}")
-
-        result["attachment_changed"] = True
-    except Exception as e:
-        result["attachment_failures"].append(str(e))
+    api_result = nd_state_machine.model_orchestrator.set_attachments(attachments)
+    result["attachment_changed"] = True
+    result["attachment_results"] = api_result["results"]
+    _apply_attachment_state(nd_state_machine, attachments)
 
     return result
+
+
+def _apply_attachment_state(nd_state_machine: NDStateMachine, attachments: list) -> None:
+    """Project planned/controller-accepted attachment effects into after state."""
+    desired = {item["name"]: item["attach"] for item in attachments}
+    existing = getattr(nd_state_machine, "existing", None)
+    if existing is None:
+        return
+    for item in existing:
+        if item.name in desired:
+            item.attach = desired[item.name]
+    output = getattr(nd_state_machine, "output", None)
+    assign = getattr(output, "assign", None)
+    if callable(assign):
+        assign(after=existing)
+
+
+def _merge_attachment_output(output: dict, attachment_result: dict) -> None:
+    """Add a controller-accepted/planned transition to the module result."""
+    if not attachment_result["attachment_changed"]:
+        return
+    output["changed"] = True
+    output["attachment_changed"] = True
+    output["attachment_results"] = attachment_result["attachment_results"]
 
 
 def main():
@@ -986,12 +1043,7 @@ def main():
         output = nd_state_machine.output.format()
 
         # Merge attachment state into output
-        if attach_result["attachment_changed"]:
-            output["changed"] = True
-        if attach_result["attachment_failures"]:
-            output.setdefault("warnings", [])
-            for failure in attach_result["attachment_failures"]:
-                output["warnings"].append(f"Attachment operation failed: {failure}")
+        _merge_attachment_output(output, attach_result)
 
         module.exit_json(**output)
 
