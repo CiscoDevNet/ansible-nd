@@ -65,9 +65,36 @@ def test_custom_file_key_sends_exactly_one_named_part(tmp_path):
     httpapi.send_file_request("POST", "/upload", file=str(upload), file_key="inputFile")
     _, body = connection.send.call_args.args
     content_type = connection.send.call_args.kwargs["headers"]["Content-Type"]
-    parsed = BytesParser(policy=default).parsebytes(
-        b"Content-Type: " + content_type.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + body
-    )
+    parsed = BytesParser(policy=default).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
     parts = list(parsed.iter_parts())
     assert [part.get_param("name", header="content-disposition") for part in parts] == ["inputFile"]
+    assert parts[0].get_payload(decode=True) == b"bundle"
+
+
+def test_custom_file_key_uses_optional_extension_and_content_type(tmp_path):
+    from email.parser import BytesParser
+    from email.policy import default
+
+    upload = tmp_path / "metadata.tar.bin"
+    upload.write_bytes(b"bundle")
+    connection = MagicMock()
+    connection.send.return_value = (None, None)
+    httpapi = HttpApi(connection)
+    httpapi._verify_response = MagicMock(return_value={})
+    httpapi.send_file_request(
+        "POST",
+        "/upload",
+        file=str(upload),
+        file_key="inputFile",
+        file_ext=".gz",
+        file_content_type="application/x-gzip",
+    )
+    _, body = connection.send.call_args.args
+    content_type = connection.send.call_args.kwargs["headers"]["Content-Type"]
+    parsed = BytesParser(policy=default).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+    parts = list(parsed.iter_parts())
+    assert len(parts) == 1
+    assert parts[0].get_param("name", header="content-disposition") == "inputFile"
+    assert parts[0].get_filename() == "metadata.tar.gz"
+    assert parts[0].get_content_type() == "application/x-gzip"
     assert parts[0].get_payload(decode=True) == b"bundle"

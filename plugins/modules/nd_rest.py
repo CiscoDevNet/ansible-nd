@@ -53,6 +53,14 @@ options:
     - Multipart form field name for O(file_path). Defaults to C(file).
     type: str
     default: file
+  file_content_type:
+    description:
+    - Optional MIME type for the uploaded file part. By default, the type is guessed from the file name.
+    type: str
+  file_ext:
+    description:
+    - Optional extension, with leading dot, for the uploaded file name.
+    type: str
   suppress_previous:
     description:
     - When enabled the previous state of the object will not be checked if the O(method) used is PUT, PATCH or DELETE.
@@ -115,6 +123,8 @@ EXAMPLES = r"""
     method: post
     file_path: /tmp/metadata.tar.gz
     file_key: inputFile
+    file_content_type: application/x-gzip
+    file_ext: .gz
 
 - name: Update Security Domain using PUT method by providing a JSON payload
   cisco.nd.nd_rest:
@@ -253,6 +263,8 @@ def main():
         content=dict(type="raw", aliases=["payload"]),
         file_path=dict(type="path", aliases=["config_file"]),
         file_key=dict(type="str", default="file"),
+        file_content_type=dict(type="str"),
+        file_ext=dict(type="str"),
         suppress_previous=dict(type="bool", default=False, aliases=["no_previous", "ignore_previous"]),
     )
 
@@ -265,6 +277,8 @@ def main():
     path = module.params.get("path")
     file_path = module.params.get("file_path")
     file_key = module.params.get("file_key")
+    file_content_type = module.params.get("file_content_type")
+    file_ext = module.params.get("file_ext")
     suppress_previous = module.params.get("suppress_previous")
 
     nd = NDModule(module, accept_multistatus=True)
@@ -306,7 +320,12 @@ def main():
     if module.check_mode:
         nd.result["jsondata"] = content
     else:
-        nd.result["jsondata"] = nd.request(path, method=method, data=content, file=file_path, file_key=file_key)
+        upload_options = {}
+        if file_content_type is not None:
+            upload_options["file_content_type"] = file_content_type
+        if file_ext is not None:
+            upload_options["file_ext"] = file_ext
+        nd.result["jsondata"] = nd.request(path, method=method, data=content, file=file_path, file_key=file_key, **upload_options)
         # Empty response bodies are valid for successful REST operations. Keep
         # current aligned with the response instead of returning the pre-write
         # object fetched above.
