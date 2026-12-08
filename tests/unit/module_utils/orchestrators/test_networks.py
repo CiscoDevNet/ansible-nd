@@ -5385,19 +5385,16 @@ def test_mcfg_parent_delete_does_not_seed_empty_network_level_deploy():
     coordinator = Coordinator()
 
     traces = NetworkStateMachine(coordinator)._deploy_detach_traces(
-        api_args={},
-        wait_args={},
-        strategy=Strategy(),
-        config=[{"network_name": "BLUE_NET"}],
-        detach_trace={},
-        wait_network_names=["BLUE_NET"],
+        {},
+        Strategy(),
+        {},
     )
 
     assert traces == []
     assert coordinator.deploy_maps == ({},)
 
 
-def test_network_delete_wait_uses_one_combined_gate():
+def test_network_delete_without_cleanup_payload_skips_readiness_wait():
     class Module:
         check_mode = False
 
@@ -5426,16 +5423,13 @@ def test_network_delete_wait_uses_one_combined_gate():
     coordinator = Coordinator()
 
     traces = NetworkStateMachine(coordinator)._deploy_detach_traces(
-        api_args={},
-        wait_args={},
-        strategy=Strategy(),
-        config=[{"network_name": "BLUE_NET"}],
-        detach_trace={},
-        wait_network_names=["BLUE_NET"],
+        {},
+        Strategy(),
+        {},
     )
 
     assert traces == []
-    assert coordinator.wait_calls == [("networks", ["BLUE_NET"])]
+    assert coordinator.wait_calls == []
 
 
 def test_network_check_mode_delete_skips_deploy_and_wait():
@@ -5454,7 +5448,7 @@ def test_network_check_mode_delete_skips_deploy_and_wait():
 
         def _build_delete_deploy_payloads(self, *target_maps):
             assert target_maps == ({"BLUE_NET": {"SERIAL1"}},)
-            return [{"switchIds": ["SERIAL1"]}]
+            return [{"networkNames": ["BLUE_NET"], "switchIds": ["SERIAL1"]}]
 
         def _deploy_network_attachments(self, *_args):
             raise AssertionError("check mode must not deploy")
@@ -5466,12 +5460,9 @@ def test_network_check_mode_delete_skips_deploy_and_wait():
             raise AssertionError("check mode must not wait for network delete readiness")
 
     traces = NetworkStateMachine(Coordinator())._deploy_detach_traces(
-        api_args={},
-        wait_args={},
-        strategy=Strategy(),
-        config=[{"network_name": "BLUE_NET"}],
-        detach_trace={"deploy_targets": {"BLUE_NET": {"SERIAL1"}}},
-        wait_network_names=["BLUE_NET"],
+        {},
+        Strategy(),
+        {"deploy_targets": {"BLUE_NET": {"SERIAL1"}}},
     )
 
     assert traces == [
@@ -5479,7 +5470,7 @@ def test_network_check_mode_delete_skips_deploy_and_wait():
         {
             "changed": True,
             "failed": False,
-            "check_mode_deploy_payloads": [{"switchIds": ["SERIAL1"]}],
+            "check_mode_deploy_payloads": [{"networkNames": ["BLUE_NET"], "switchIds": ["SERIAL1"]}],
         },
     ]
 
@@ -5514,12 +5505,9 @@ def test_network_delete_uses_config_action_scope(check_mode, scope):
 
     coordinator = Coordinator()
     traces = NetworkStateMachine(coordinator)._deploy_detach_traces(
-        api_args={"state": "deleted"},
-        wait_args={"state": "deleted"},
-        strategy=Strategy(),
-        config=[{"network_name": "BLUE_NET"}],
-        detach_trace={"deploy_targets": {"BLUE_NET": {"SERIAL1", "SERIAL2"}}},
-        wait_network_names=["BLUE_NET"],
+        {"state": "deleted"},
+        Strategy(),
+        {"deploy_targets": {"BLUE_NET": {"SERIAL1", "SERIAL2"}}},
     )
     expected_payload = {"networkNames": ["BLUE_NET"], "switchIds": ["SERIAL1", "SERIAL2"]}
 
@@ -6689,6 +6677,7 @@ def test_pending_network_status_is_not_delete_ready():
         manager.wait_for_networks_delete_ready(
             {"config": [{"network_name": "BLUE_NET"}]},
             _orchestrator().strategy,
+            ["BLUE_NET"],
         )
 
 
@@ -6808,6 +6797,7 @@ def test_pending_attachment_delete_wait_retries_undeploy_by_resource_name(wait_f
         wait(
             {"config": [{"network_name": "BLUE_NET"}]},
             _orchestrator().strategy,
+            ["BLUE_NET"],
         )
 
     expected_payload = {"networkNames": ["BLUE_NET"], "switchIds": ["FDO123"]}
@@ -6915,6 +6905,7 @@ def test_pending_network_delete_wait_retries_undeploy():
         manager.wait_for_networks_delete_ready(
             {"config": [{"network_name": "BLUE_NET"}]},
             _orchestrator().strategy,
+            ["BLUE_NET"],
         )
 
     assert deploy_payloads == []
@@ -6950,6 +6941,7 @@ def test_network_delete_wait_allows_deployed_definition_after_detached_attachmen
     manager.wait_for_networks_delete_ready(
         {"config": [{"network_name": "BLUE_NET"}]},
         _orchestrator().strategy,
+        ["BLUE_NET"],
     )
 
 
@@ -6984,6 +6976,7 @@ def test_network_delete_wait_blocks_on_pending_attachment_even_when_network_stat
         manager.wait_for_networks_delete_ready(
             {"config": [{"network_name": "BLUE_NET"}]},
             _orchestrator().strategy,
+            ["BLUE_NET"],
         )
 
 
@@ -7021,6 +7014,7 @@ def test_network_delete_wait_blocks_and_retries_failed_or_out_of_sync_attachment
         manager.wait_for_networks_delete_ready(
             {"config": [{"network_name": "BLUE_NET"}]},
             _orchestrator().strategy,
+            ["BLUE_NET"],
         )
 
     assert deploy_payloads == [({"networkNames": ["BLUE_NET"], "switchIds": ["FDO123"]}, True)]
@@ -7060,6 +7054,7 @@ def test_network_delete_wait_retries_and_blocks_failed_or_out_of_sync_network_st
         manager.wait_for_networks_delete_ready(
             {"config": [{"network_name": "BLUE_NET"}]},
             _orchestrator().strategy,
+            ["BLUE_NET"],
         )
 
     assert deploy_payloads == []

@@ -1114,6 +1114,7 @@ class NetworkAttachmentManager:
             attachments = self._current_attachment_details_for_wait(module_args, strategy, sorted(pending))
             blockers: dict[str, list[dict[str, Any]]] = {name: [] for name in pending}
             retry_targets: dict[str, set[str]] = {}
+            retry_keys: set[tuple[str, str, str]] = set()
             for attachment in attachments:
                 network_name = attachment.get("networkName")
                 if network_name not in pending:
@@ -1127,15 +1128,15 @@ class NetworkAttachmentManager:
                             "status": self.attachment_status(attachment),
                         }
                     )
-                    retry_key = (network_name, switch_id or "", self.attachment_status(attachment).lower())
-                    if retried_targets.get(retry_key, 0) < self.undeploy_retry_attempts:
-                        retry_targets.setdefault(network_name, set())
-                        if switch_id:
-                            retry_targets[network_name].add(switch_id)
-                        retried_targets[retry_key] = retried_targets.get(retry_key, 0) + 1
-            if retry_targets:
-                for deploy_payload in self.build_delete_deploy_payloads(retry_targets):
-                    self.deploy_network_attachments(module_args, strategy, deploy_payload, undeploy=True)
+                    if switch_id:
+                        retry_key = (network_name, switch_id, self.attachment_status(attachment).lower())
+                        if retried_targets.get(retry_key, 0) < self.undeploy_retry_attempts:
+                            retry_targets.setdefault(network_name, set()).add(switch_id)
+                            retry_keys.add(retry_key)
+            for deploy_payload in self.build_delete_deploy_payloads(retry_targets):
+                self.deploy_network_attachments(module_args, strategy, deploy_payload, undeploy=True)
+            for retry_key in retry_keys:
+                retried_targets[retry_key] = retried_targets.get(retry_key, 0) + 1
             ready = {name for name, values in blockers.items() if not values}
             pending.difference_update(ready)
             if not pending:
@@ -1155,28 +1156,26 @@ class NetworkAttachmentManager:
         self,
         module_args: dict,
         strategy: BaseNetworkStrategy,
-        network_names: list[str] | None = None,
+        network_names: list[str],
         deadline: float | None = None,
         timeout_seconds: int | None = None,
     ) -> None:
-        """Wait until Network attachments and Network definitions no longer block deletion."""
-        pending = set(network_names if network_names is not None else configured_network_names(module_args.get("config") or []))
+        """Wait until Networks with cleanup deployments are ready for deletion."""
+        pending = set(network_names)
         if not pending:
             return
         if deadline is None or timeout_seconds is None:
             deadline, timeout_seconds = self.delete_wait_deadline(len(pending))
         started_at = DeleteReadinessPolicy.now()
         ready_statuses = {"", "na", "notapplicable", "notdeployed", "deleted"}
-        retry_statuses = {"pending", "inprogress", "deploymentinprogress", "previewinprogress", "outofsync", "failed"}
         blocking_statuses = {"outofsync", "failed"}
-        last_statuses: dict[str, str] = {}
-        last_blockers: dict[str, list[dict[str, Any]]] = {}
         retried_targets: dict[tuple[str, str, str], int] = {}
-        retried_networks: dict[str, int] = {}
         while True:
-            attachments = self._current_attachment_details_for_wait(module_args, strategy, sorted(pending))
+            names = sorted(pending)
+            attachments = self._current_attachment_details_for_wait(module_args, strategy, names)
             blockers: dict[str, list[dict[str, Any]]] = {name: [] for name in pending}
             attachment_retry_targets: dict[str, set[str]] = {}
+            retry_keys: set[tuple[str, str, str]] = set()
             detached_attachment_networks: set[str] = set()
             for attachment in attachments:
                 network_name = attachment.get("networkName")
@@ -1192,32 +1191,24 @@ class NetworkAttachmentManager:
                             "status": status,
                         }
                     )
-                    retry_key = (network_name, switch_id or "", status.lower())
-                    if retried_targets.get(retry_key, 0) < self.undeploy_retry_attempts:
-                        attachment_retry_targets.setdefault(network_name, set())
-                        if switch_id:
-                            attachment_retry_targets[network_name].add(switch_id)
-                        retried_targets[retry_key] = retried_targets.get(retry_key, 0) + 1
+                    if switch_id:
+                        retry_key = (network_name, switch_id, status.lower())
+                        if retried_targets.get(retry_key, 0) < self.undeploy_retry_attempts:
+                            attachment_retry_targets.setdefault(network_name, set()).add(switch_id)
+                            retry_keys.add(retry_key)
                 else:
                     detached_attachment_networks.add(network_name)
 
-            networks = self.coordinator._query_current_networks_by_names(module_args, strategy, sorted(pending))
+            networks = self.coordinator._query_current_networks_by_names(module_args, strategy, names)
             last_statuses = {}
             for network in networks:
                 name = network.get("networkName") or network.get("network_name")
                 if name in pending:
                     last_statuses[name] = network.get("networkStatus") or network.get("network_status") or ""
-            network_retry_targets = {
-                name: set()
-                for name, status in last_statuses.items()
-                if (name in pending and retried_networks.get(name, 0) < self.undeploy_retry_attempts and str(status).strip().lower() in retry_statuses)
-            }
-            retry_targets = self._merge_deploy_target_maps(attachment_retry_targets, network_retry_targets)
-            if retry_targets:
-                for deploy_payload in self.build_delete_deploy_payloads(retry_targets):
-                    self.deploy_network_attachments(module_args, strategy, deploy_payload, undeploy=True)
-                for network_name in network_retry_targets:
-                    retried_networks[network_name] = retried_networks.get(network_name, 0) + 1
+            for deploy_payload in self.build_delete_deploy_payloads(attachment_retry_targets):
+                self.deploy_network_attachments(module_args, strategy, deploy_payload, undeploy=True)
+            for retry_key in retry_keys:
+                retried_targets[retry_key] = retried_targets.get(retry_key, 0) + 1
             ready = {
                 name
                 for name in pending
@@ -1228,25 +1219,16 @@ class NetworkAttachmentManager:
             pending.difference_update(ready)
             if not pending:
                 return
-            last_blockers = {name: values for name, values in blockers.items() if name in pending and values}
             if DeleteReadinessPolicy.now() >= deadline:
                 self.coordinator.module.fail_json(
                     msg=f"Timed out waiting for networks to become deletable on fabric '{strategy.fabric_name}'.",
                     pending_network_names=sorted(pending),
                     last_statuses=last_statuses,
-                    last_attachment_blockers=last_blockers,
+                    last_attachment_blockers={name: values for name, values in blockers.items() if name in pending and values},
                     elapsed_seconds=int(DeleteReadinessPolicy.now() - started_at),
                     timeout_seconds=timeout_seconds,
                 )
             time.sleep(self.wait_delay)
-
-    @staticmethod
-    def _merge_deploy_target_maps(*target_maps: dict[str, set[str]]) -> dict[str, set[str]]:
-        merged: dict[str, set[str]] = {}
-        for target_map in target_maps:
-            for network_name, switch_ids in target_map.items():
-                merged.setdefault(network_name, set()).update(switch_ids)
-        return merged
 
     def _delete_wait_timeout(self, item_count: int) -> int:
         if self.wait_attempts != type(self).wait_attempts:

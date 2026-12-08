@@ -723,22 +723,15 @@ class VrfAttachmentManager:
 
     @staticmethod
     def build_detach_deploy_payloads(deploy_targets: dict[str, set[str]]) -> list[dict[str, Any]]:
-        """Build resource-filtered requests for required delete cleanup."""
+        """Build resource-filtered requests for switch-scoped detach cleanup."""
         grouped: dict[tuple[str, ...], set[str]] = {}
-        names_only: set[str] = set()
         for vrf_name, switch_ids in (deploy_targets or {}).items():
-            if not vrf_name or not all(switch_ids):
-                raise ValueError("Cannot deploy VRF cleanup without valid VRF names and switch IDs.")
-            if switch_ids:
-                grouped.setdefault(tuple(sorted(switch_ids)), set()).add(vrf_name)
-            else:
-                names_only.add(vrf_name)
-        payloads = [
+            if not vrf_name or not switch_ids or not all(switch_ids):
+                raise ValueError("Cannot deploy VRF attachment removals without VRF names and affected switch IDs.")
+            grouped.setdefault(tuple(sorted(switch_ids)), set()).add(vrf_name)
+        return [
             VrfDeployRequestModel(vrf_names=sorted(vrf_names), switch_ids=list(switch_ids)).to_payload() for switch_ids, vrf_names in sorted(grouped.items())
         ]
-        if names_only:
-            payloads.append(VrfDeployRequestModel(vrf_names=sorted(names_only)).to_payload())
-        return payloads
 
     def build_deploy_payloads(
         self,
@@ -879,26 +872,24 @@ class VrfAttachmentManager:
         self,
         module_args: dict,
         strategy: BaseVrfStrategy,
-        vrf_names: list[str] | None = None,
+        vrf_names: list[str],
     ) -> None:
-        """Wait until VRF attachments and VRF definitions no longer block deletion."""
-        pending_vrf_names = set(vrf_names if vrf_names is not None else configured_vrf_names(module_args.get("config") or []))
+        """Wait until the VRFs with cleanup deployments are ready for deletion."""
+        pending_vrf_names = set(vrf_names)
         if not pending_vrf_names:
             return
 
         deadline, timeout = self._delete_wait_deadline(len(pending_vrf_names))
         started_at = DeleteReadinessPolicy.now()
         ready_statuses = {"", "na", "notapplicable", "notdeployed", "deleted"}
-        retry_statuses = {"pending", "inprogress", "deploymentinprogress", "previewinprogress", "outofsync", "failed"}
-        last_statuses: dict[str, str] = {}
-        last_blockers: dict[str, list[dict[str, Any]]] = {}
         retried_targets: dict[tuple[str, str, str], int] = {}
-        retried_vrfs: dict[str, int] = {}
 
         while pending_vrf_names:
-            attachments = self.current_attachment_details_ignore_missing(module_args, strategy, sorted(pending_vrf_names))
+            names = sorted(pending_vrf_names)
+            attachments = self.current_attachment_details_ignore_missing(module_args, strategy, names)
             blockers: dict[str, list[dict[str, Any]]] = {name: [] for name in pending_vrf_names}
             attachment_retry_targets: dict[str, set[str]] = {}
+            retry_keys: set[tuple[str, str, str]] = set()
             for attachment in attachments:
                 vrf_name = attachment.get("vrfName")
                 if vrf_name not in pending_vrf_names:
@@ -913,14 +904,13 @@ class VrfAttachmentManager:
                             "status": status,
                         }
                     )
-                    retry_key = (vrf_name, switch_id or "", status.lower())
-                    if retried_targets.get(retry_key, 0) < self.undeploy_retry_attempts:
-                        attachment_retry_targets.setdefault(vrf_name, set())
-                        if switch_id:
-                            attachment_retry_targets[vrf_name].add(switch_id)
-                        retried_targets[retry_key] = retried_targets.get(retry_key, 0) + 1
+                    if switch_id:
+                        retry_key = (vrf_name, switch_id, status.lower())
+                        if retried_targets.get(retry_key, 0) < self.undeploy_retry_attempts:
+                            attachment_retry_targets.setdefault(vrf_name, set()).add(switch_id)
+                            retry_keys.add(retry_key)
 
-            vrfs = self.coordinator._query_current_vrfs_by_names(module_args, strategy, sorted(pending_vrf_names))
+            vrfs = self.coordinator._query_current_vrfs_by_names(module_args, strategy, names)
             last_statuses = {}
             for vrf in vrfs:
                 name = vrf.get("vrf_name") or vrf.get("vrfName")
@@ -928,17 +918,10 @@ class VrfAttachmentManager:
                     status = vrf.get("vrf_status") or vrf.get("vrfStatus") or ""
                     last_statuses[name] = str(status)
 
-            vrf_retry_targets = {
-                name: set()
-                for name, status in last_statuses.items()
-                if (name in pending_vrf_names and retried_vrfs.get(name, 0) < self.undeploy_retry_attempts and str(status).strip().lower() in retry_statuses)
-            }
-            retry_targets = self._merge_deploy_target_maps(attachment_retry_targets, vrf_retry_targets)
-            if retry_targets:
-                for deploy_payload in self.build_detach_deploy_payloads(retry_targets):
-                    self.deploy_vrf_attachments(module_args, strategy, deploy_payload)
-                for vrf_name in vrf_retry_targets:
-                    retried_vrfs[vrf_name] = retried_vrfs.get(vrf_name, 0) + 1
+            for deploy_payload in self.build_detach_deploy_payloads(attachment_retry_targets):
+                self.deploy_vrf_attachments(module_args, strategy, deploy_payload)
+            for retry_key in retry_keys:
+                retried_targets[retry_key] = retried_targets.get(retry_key, 0) + 1
 
             ready_vrf_names = {
                 name
@@ -948,26 +931,16 @@ class VrfAttachmentManager:
             pending_vrf_names.difference_update(ready_vrf_names)
             if not pending_vrf_names:
                 return
-            last_blockers = {name: values for name, values in blockers.items() if name in pending_vrf_names and values}
-
             if DeleteReadinessPolicy.now() >= deadline:
                 self.coordinator.module.fail_json(
                     msg=("Timed out waiting for VRFs to become deletable after " f"detach deployment on fabric '{strategy.fabric_name}'."),
                     pending_vrf_names=sorted(pending_vrf_names),
                     last_statuses=last_statuses,
-                    last_attachment_blockers=last_blockers,
+                    last_attachment_blockers={name: values for name, values in blockers.items() if name in pending_vrf_names and values},
                     elapsed_seconds=int(DeleteReadinessPolicy.now() - started_at),
                     timeout_seconds=timeout,
                 )
             time.sleep(self.delete_wait_delay)
-
-    @staticmethod
-    def _merge_deploy_target_maps(*target_maps: dict[str, set[str]]) -> dict[str, set[str]]:
-        merged: dict[str, set[str]] = {}
-        for target_map in target_maps:
-            for vrf_name, switch_ids in target_map.items():
-                merged.setdefault(vrf_name, set()).update(switch_ids)
-        return merged
 
     def _delete_wait_timeout(self, item_count: int) -> int:
         return self._delete_wait_policy().timeout_for(item_count)

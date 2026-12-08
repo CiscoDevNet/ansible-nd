@@ -570,7 +570,7 @@ def test_vrf_delete_cleanup_targets_only_detached_resources_and_switches(state, 
     args = {"fabric_name": "FAB1", "state": state, "config": config}
     detach_trace = {"deploy_targets": {"BLUE": {"SW1", "SW2"}, "RED": {"SW2"}}}
 
-    traces = machine._deploy_detach_traces(args, args, strategy, config, detach_trace, ["BLUE", "RED"])
+    traces = machine._deploy_detach_traces(args, strategy, detach_trace)
 
     payloads = [{"vrfNames": ["BLUE"], "switchIds": ["SW1", "SW2"]}, {"vrfNames": ["RED"], "switchIds": ["SW2"]}]
     assert switch_calls == []

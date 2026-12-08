@@ -26,7 +26,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from ansible_collections.cisco.nd.plugins.module_utils.config_actions.types import ConfigActions
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_deploy_targets import RequestedSwitchTargets
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_config_utils import deploy_enabled_by_vrf
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.strategies.base_vrf import (
@@ -386,14 +385,7 @@ class VrfStateMachine:
         )
         if module_args.get("state") == "staged":
             return [detach_trace] if detach_trace else []
-        return self._deploy_detach_traces(
-            api_args=module_args,
-            wait_args=module_args,
-            strategy=strategy,
-            config=[self._delete_all_generated_config(vrf_name, strategy) for vrf_name in omitted_vrf_names],
-            detach_trace=detach_trace,
-            wait_vrf_names=omitted_vrf_names,
-        )
+        return self._deploy_detach_traces(module_args, strategy, detach_trace)
 
     def run_deleted(
         self,
@@ -437,13 +429,7 @@ class VrfStateMachine:
         self._trace("delete_detach_phase_start", vrf_count=len(existing_vrf_names))
         detach_trace = self.coordinator._apply_deleted_attachment_phase(module_args, strategy, existing_vrf_names)
         self._trace("delete_detach_phase_end", changed=detach_trace.get("changed"), payload_count=len(detach_trace.get("payloads", [])))
-        traces = self._deploy_detach_traces(
-            api_args=module_args,
-            wait_args=module_args,
-            strategy=strategy,
-            config=config,
-            detach_trace=detach_trace,
-        )
+        traces = self._deploy_detach_traces(module_args, strategy, detach_trace)
 
         self._trace("delete_manage_state_start", vrf_count=len(config))
         result = self.coordinator._run_state_machine(module_args, strategy=strategy)
@@ -477,26 +463,11 @@ class VrfStateMachine:
 
             if items_to_delete:
                 target_args = dict(module_args)
-                target_args["config"] = [self._delete_all_generated_config(vrf_name, strategy) for vrf_name in target_vrf_names]
+                target_args["config"] = [{"vrf_name": vrf_name} for vrf_name in target_vrf_names]
 
                 self.coordinator._ensure_vrfs_have_no_networks(target_args, strategy, target_vrf_names)
                 detach_trace = self.coordinator._apply_deleted_attachment_phase(target_args, strategy, target_vrf_names)
-                traces = self._deploy_detach_traces(
-                    api_args=target_args,
-                    wait_args=module_args,
-                    strategy=strategy,
-                    config=target_args.get("config") or [],
-                    detach_trace=detach_trace,
-                    wait_vrf_names=target_vrf_names,
-                )
-                traces.extend(
-                    self._deploy_pending_vrfs_before_delete(
-                        module_args,
-                        strategy,
-                        items_to_delete,
-                        target_vrf_names,
-                    )
-                )
+                traces = self._deploy_detach_traces(target_args, strategy, detach_trace)
 
                 sm._delete_items(items_to_delete)  # pylint: disable=protected-access
 
@@ -508,14 +479,11 @@ class VrfStateMachine:
 
     def _deploy_detach_traces(
         self,
-        api_args: dict,
-        wait_args: dict,
+        module_args: dict,
         strategy: BaseVrfStrategy,
-        config: list[dict],
         detach_trace: dict[str, Any],
-        wait_vrf_names: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return detach trace plus deploy traces, waiting when deploy occurs."""
+        """Return detach and deploy traces, waiting only for VRFs with cleanup deployments."""
         traces = [detach_trace] if detach_trace else []
         detach_targets = detach_trace.get("deploy_targets", {}) if detach_trace else {}
         deploy_payloads = self.coordinator._build_detach_deploy_payloads(detach_targets) if detach_targets else []
@@ -531,66 +499,9 @@ class VrfStateMachine:
                 )
             return traces
 
+        deployed_vrf_names: set[str] = set()
         for deploy_payload in deploy_payloads:
             self._trace("delete_deploy_start", deploy_payload=deploy_payload)
-            traces.append(
-                self.coordinator._deploy_vrf_attachments(
-                    api_args,
-                    strategy,
-                    deploy_payload,
-                )
-            )
-            self._trace("delete_deploy_end", deploy_payload=deploy_payload)
-
-        if deploy_payloads:
-            self._trace("delete_wait_ready_start", vrf_names=wait_vrf_names)
-            if wait_vrf_names is None:
-                self.coordinator._wait_for_vrfs_delete_ready(wait_args, strategy)
-            else:
-                self.coordinator._wait_for_vrfs_delete_ready(wait_args, strategy, wait_vrf_names)
-            self._trace("delete_wait_ready_end", vrf_names=wait_vrf_names)
-        return traces
-
-    def _deploy_pending_vrfs_before_delete(
-        self,
-        module_args: dict,
-        strategy: BaseVrfStrategy,
-        items_to_delete: list[Any],
-        target_vrf_names: list[str],
-    ) -> list[dict[str, Any]]:
-        """Deploy pending VRF definitions once so the controller allows delete."""
-        pending_config = [
-            {
-                "vrf_name": vrf_name,
-                "deploy": True,
-            }
-            for vrf_name in target_vrf_names
-        ]
-        current_result = {"after": [self._model_to_config(item) for item in items_to_delete]}
-        deploy_payloads = self.coordinator._build_pending_vrf_deploy_payloads(
-            current_result,
-            pending_config,
-            module_args,
-            strategy,
-            actions=ConfigActions(save=False, deploy=True, type="resource", provided=False),
-        )
-        # Cleanup is sent directly, so discard no-target placeholders rather
-        # than issuing a broader name-only request outside the controller.
-        deploy_payloads = [payload for payload in deploy_payloads if payload.get("switchIds")]
-        if not deploy_payloads:
-            return []
-
-        if self._check_mode():
-            return [
-                {
-                    "changed": True,
-                    "failed": False,
-                    "check_mode_deploy_payloads": deploy_payloads,
-                }
-            ]
-
-        traces: list[dict[str, Any]] = []
-        for deploy_payload in deploy_payloads:
             traces.append(
                 self.coordinator._deploy_vrf_attachments(
                     module_args,
@@ -598,11 +509,14 @@ class VrfStateMachine:
                     deploy_payload,
                 )
             )
-        self.coordinator._wait_for_vrfs_delete_ready(
-            module_args,
-            strategy,
-            target_vrf_names,
-        )
+            deployed_vrf_names.update(deploy_payload["vrfNames"])
+            self._trace("delete_deploy_end", deploy_payload=deploy_payload)
+
+        if deployed_vrf_names:
+            wait_vrf_names = sorted(deployed_vrf_names)
+            self._trace("delete_wait_ready_start", vrf_names=wait_vrf_names)
+            self.coordinator._wait_for_vrfs_delete_ready(module_args, strategy, wait_vrf_names)
+            self._trace("delete_wait_ready_end", vrf_names=wait_vrf_names)
         return traces
 
     def _prepend_traces(self, result: dict[str, Any], traces: list[dict[str, Any]]) -> None:
@@ -621,20 +535,6 @@ class VrfStateMachine:
         if isinstance(identifier, tuple):
             return identifier[0]
         return identifier
-
-    @staticmethod
-    def _model_to_config(item: Any) -> dict[str, Any]:
-        """Return a config-shaped dict from a state-machine model instance."""
-        if hasattr(item, "to_config"):
-            return item.to_config()
-        if hasattr(item, "model_dump"):
-            return item.model_dump(by_alias=False, exclude_none=True, mode="json")
-        return {}
-
-    @staticmethod
-    def _delete_all_generated_config(vrf_name: str, _strategy: BaseVrfStrategy) -> dict[str, Any]:
-        """Build synthetic delete config for config=[] cleanup."""
-        return {"vrf_name": vrf_name}
 
     def _vrf_names_from_models(self, items: Any) -> list[str]:
         """Return unique VRF names from state-machine model instances."""

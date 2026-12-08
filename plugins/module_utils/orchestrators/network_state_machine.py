@@ -451,14 +451,7 @@ class NetworkStateMachine:
         )
         if module_args.get("state") == "staged":
             return [detach_trace] if detach_trace else []
-        return self._deploy_detach_traces(
-            api_args=module_args,
-            wait_args=module_args,
-            strategy=strategy,
-            config=module_args.get("config") or [],
-            detach_trace=detach_trace,
-            wait_network_names=omitted_network_names,
-        )
+        return self._deploy_detach_traces(module_args, strategy, detach_trace)
 
     def run_deleted(
         self,
@@ -502,14 +495,7 @@ class NetworkStateMachine:
         self._trace("delete_detach_phase_start", network_count=len(target_network_names))
         detach_trace = self.coordinator._apply_deleted_attachment_phase(module_args, strategy, target_network_names)
         self._trace("delete_detach_phase_end", changed=detach_trace.get("changed"), payload_count=len(detach_trace.get("payloads", [])))
-        traces = self._deploy_detach_traces(
-            api_args=module_args,
-            wait_args=module_args,
-            strategy=strategy,
-            config=config,
-            detach_trace=detach_trace,
-            wait_network_names=target_network_names,
-        )
+        traces = self._deploy_detach_traces(module_args, strategy, detach_trace)
 
         self._trace("delete_manage_state_start", network_count=len(config))
         result = self.coordinator._run_state_machine(module_args, strategy=strategy)
@@ -541,14 +527,7 @@ class NetworkStateMachine:
                 self._trace("delete_detach_phase_start", network_count=len(target_network_names))
                 detach_trace = self.coordinator._apply_deleted_attachment_phase(target_args, strategy, target_network_names)
                 self._trace("delete_detach_phase_end", changed=detach_trace.get("changed"), payload_count=len(detach_trace.get("payloads", [])))
-                traces = self._deploy_detach_traces(
-                    api_args=target_args,
-                    wait_args=module_args,
-                    strategy=strategy,
-                    config=target_args.get("config") or [],
-                    detach_trace=detach_trace,
-                    wait_network_names=target_network_names,
-                )
+                traces = self._deploy_detach_traces(target_args, strategy, detach_trace)
 
                 sm._delete_items(items_to_delete)  # pylint: disable=protected-access
 
@@ -560,18 +539,12 @@ class NetworkStateMachine:
 
     def _deploy_detach_traces(
         self,
-        api_args: dict,
-        wait_args: dict,
+        module_args: dict,
         strategy: BaseNetworkStrategy,
-        config: list[dict],
         detach_trace: dict[str, Any],
-        wait_network_names: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return detach trace plus delete undeploy traces, then wait for readiness."""
+        """Return detach and deploy traces, waiting only for Networks with cleanup deployments."""
         traces = [detach_trace] if detach_trace else []
-        target_network_names = wait_network_names
-        if target_network_names is None:
-            target_network_names = self.coordinator._configured_network_names(config)
         delete_deploy_targets: dict[str, set[str]] = {}
         for network_name, switch_ids in (detach_trace.get("deploy_targets", {}) if detach_trace else {}).items():
             delete_deploy_targets.setdefault(network_name, set()).update(switch_ids or set())
@@ -589,21 +562,24 @@ class NetworkStateMachine:
                 )
             return traces
 
+        deployed_network_names: set[str] = set()
         for deploy_payload in deploy_payloads:
             self._trace("delete_deploy_start", deploy_payload=deploy_payload)
             traces.append(
                 self.coordinator._deploy_network_attachments(
-                    api_args,
+                    module_args,
                     strategy,
                     deploy_payload,
                     undeploy=True,
                 )
             )
+            deployed_network_names.update(deploy_payload["networkNames"])
             self._trace("delete_deploy_end", deploy_payload=deploy_payload)
 
-        if target_network_names:
+        if deployed_network_names:
+            target_network_names = sorted(deployed_network_names)
             self._trace("delete_wait_ready_start", network_names=target_network_names)
-            self.coordinator._wait_for_networks_delete_ready(wait_args, strategy, target_network_names)
+            self.coordinator._wait_for_networks_delete_ready(module_args, strategy, target_network_names)
             self._trace("delete_wait_ready_end", network_names=target_network_names)
         return traces
 

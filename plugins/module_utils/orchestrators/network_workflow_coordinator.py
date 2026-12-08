@@ -1339,11 +1339,11 @@ class NetworkWorkflowCoordinator:
         self,
         module_args: dict,
         strategy: BaseNetworkStrategy,
-        network_names: list[str] | None = None,
+        network_names: list[str],
         deadline: float | None = None,
         timeout_seconds: int | None = None,
     ) -> None:
-        """Wait until configured Networks are absent or in notApplicable state."""
+        """Wait for Networks with switch-scoped cleanup to become deletable."""
         if self.module.check_mode:
             return
         self.attachments.wait_for_networks_delete_ready(module_args, strategy, network_names, deadline, timeout_seconds)

@@ -1377,8 +1377,9 @@ def test_vrf_delete_wait_uses_scoped_vrf_query_and_attachment_gate():
     manager = VrfAttachmentManager(coordinator=coordinator)
 
     manager.wait_for_vrfs_delete_ready(
-        {"config": [{"vrf_name": "BLUE"}]},
+        {},
         _StandaloneStrategy(),
+        ["BLUE"],
     )
 
     assert coordinator.queried_attachments == [["BLUE"]]
@@ -1412,12 +1413,13 @@ def test_vrf_delete_wait_blocks_on_pending_attachment_even_when_vrf_status_is_re
 
     with pytest.raises(RuntimeError, match="last_attachment_blockers"):
         manager.wait_for_vrfs_delete_ready(
-            {"config": [{"vrf_name": "BLUE"}]},
+            {},
             _StandaloneStrategy(),
+            ["BLUE"],
         )
 
 
-def test_vrf_delete_wait_retries_pending_definition_by_vrf_name():
+def test_vrf_delete_wait_does_not_retry_name_only_without_switch_targets():
     class Module:
         params = {}
 
@@ -1446,11 +1448,12 @@ def test_vrf_delete_wait_retries_pending_definition_by_vrf_name():
 
     with pytest.raises(RuntimeError, match="Timed out waiting for VRFs"):
         manager.wait_for_vrfs_delete_ready(
-            {"config": [{"vrf_name": "BLUE"}]},
+            {},
             _StandaloneStrategy(),
+            ["BLUE"],
         )
 
-    assert deploy_payloads == [{"vrfNames": ["BLUE"]}]
+    assert deploy_payloads == []
 
 
 @pytest.mark.parametrize(
@@ -1493,13 +1496,12 @@ def test_vrf_delete_wait_retries_and_blocks_failed_or_out_of_sync_status(source,
 
     with pytest.raises(RuntimeError, match="Timed out waiting for VRFs"):
         manager.wait_for_vrfs_delete_ready(
-            {"config": [{"vrf_name": "BLUE"}]},
+            {},
             _StandaloneStrategy(),
+            ["BLUE"],
         )
 
-    expected = [{"vrfNames": ["BLUE"]}]
-    if switch_id:
-        expected[0]["switchIds"] = [switch_id]
+    expected = [{"vrfNames": ["BLUE"], "switchIds": [switch_id]}] if switch_id else []
     assert deploy_payloads == expected
 
 
@@ -1523,8 +1525,9 @@ def test_vrf_switch_resolution_skips_inventory_when_no_attachment_ips_are_reques
     assert manager.resolve_switch_ids({}, _StandaloneStrategy(), [{"vrf_name": "BLUE", "attach": [{}]}]) == {}
 
 
-def test_vrf_delete_wait_observes_pending_then_ready():
+def test_vrf_delete_wait_retries_duplicate_rows_only_once_per_poll():
     polls = []
+    deployments = []
 
     class Coordinator:
         module = _Module({})
@@ -1532,8 +1535,9 @@ def test_vrf_delete_wait_observes_pending_then_ready():
         @staticmethod
         def _current_attachment_details(_module_args, _strategy, _names):
             polls.append("poll")
-            if len(polls) == 1:
-                return [{"vrfName": "BLUE", "switchId": "S1", "attach": False, "status": "pending"}]
+            if len(polls) <= 2:
+                row = {"vrfName": "BLUE", "switchId": "S1", "attach": False, "status": "pending"}
+                return [row, dict(row)]
             return []
 
         @staticmethod
@@ -1541,13 +1545,15 @@ def test_vrf_delete_wait_observes_pending_then_ready():
             return [{"vrfName": "BLUE", "vrfStatus": "notApplicable"}]
 
     manager = VrfAttachmentManager(Coordinator())
-    manager.undeploy_retry_attempts = 0
+    manager.undeploy_retry_attempts = 2
     manager.delete_wait_delay = 0
     manager._delete_wait_deadline = lambda _count: (float("inf"), 1)
+    manager.deploy_vrf_attachments = lambda _args, _strategy, payload: deployments.append(payload)
     with patch("ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_attachment_manager.time.sleep") as sleep:
         manager.wait_for_vrfs_delete_ready({}, _StandaloneStrategy(), ["BLUE"])
-    assert polls == ["poll", "poll"]
-    sleep.assert_called_once_with(0)
+    assert polls == ["poll", "poll", "poll"]
+    assert deployments == [{"vrfNames": ["BLUE"], "switchIds": ["S1"]}] * 2
+    assert sleep.call_count == 2
 
 
 def test_vrf_gathered_output_uses_public_config_shape():
@@ -2805,9 +2811,9 @@ def test_vrf_workflow_coordinator_00070_deleted_deploys_before_delete():
         assert payload == {"vrfNames": ["ansible-msd-vrf"], "switchIds": ["SERIAL1"]}
         return {}
 
-    def wait(_args, _strategy, vrf_names=None):
+    def wait(_args, _strategy, vrf_names):
         call_order.append("wait")
-        assert vrf_names is None
+        assert vrf_names == ["ansible-msd-vrf"]
 
     def delete(_args, strategy=None):
         call_order.append("delete")
@@ -3239,70 +3245,6 @@ def test_vrf_workflow_coordinator_check_mode_deleted_skips_deploy_and_wait():
     assert call_order == ["detach", "delete"]
     assert result["changed"] is True
     assert result["check_mode_deploy_payloads"] == [{"vrfNames": ["ansible-msd-vrf"], "switchIds": ["SERIAL1"]}]
-
-
-def test_vrf_workflow_coordinator_deleted_deploys_pending_vrfs_before_delete():
-    module_args = {
-        "fabric_name": "MCFG_C",
-        "state": "deleted",
-        "config": [],
-        "timeout": 30,
-    }
-    coordinator = VrfWorkflowCoordinator(
-        module=_Module(dict(module_args)),
-        strategy=_McfgParentStrategy(),
-    )
-    call_order = []
-
-    class FakeVrf:
-        def to_config(self):
-            return {
-                "vrf_name": "ansible-nd-vrf-mcfg-merged",
-                "vrf_status": "pending",
-            }
-
-    def deploy(args, strategy, payload):
-        call_order.append("deploy")
-        assert args == module_args
-        assert strategy.fabric_name == "MCFG_C"
-        assert payload == {"vrfNames": ["ansible-nd-vrf-mcfg-merged"], "switchIds": ["SERIAL1"]}
-        return {"changed": True, "failed": False}
-
-    def wait(args, strategy, vrf_names):
-        call_order.append("wait")
-        assert args == module_args
-        assert strategy.fabric_name == "MCFG_C"
-        assert vrf_names == ["ansible-nd-vrf-mcfg-merged"]
-
-    object.__setattr__(
-        coordinator, "_current_attachment_details", lambda *_args: [{"vrfName": "ansible-nd-vrf-mcfg-merged", "switchId": "SERIAL1", "attach": True}]
-    )
-    object.__setattr__(coordinator, "_deploy_vrf_attachments", deploy)
-    object.__setattr__(coordinator, "_wait_for_vrfs_delete_ready", wait)
-
-    traces = coordinator._vrf_state_machine()._deploy_pending_vrfs_before_delete(
-        module_args,
-        _McfgParentStrategy(),
-        [FakeVrf()],
-        ["ansible-nd-vrf-mcfg-merged"],
-    )
-
-    assert call_order == ["deploy", "wait"]
-    assert traces == [{"changed": True, "failed": False}]
-
-
-def test_vrf_workflow_coordinator_delete_all_parent_cleanup_uses_shared_action_scope():
-    coordinator = VrfWorkflowCoordinator(
-        module=_Module({"fabric_name": "MCFG_C", "state": "deleted", "config": []}),
-        strategy=_McfgParentStrategy(),
-    )
-
-    config = coordinator._vrf_state_machine()._delete_all_generated_config(
-        "ansible-nd-vrf-mcfg-merged",
-        _McfgParentStrategy(),
-    )
-
-    assert config == {"vrf_name": "ansible-nd-vrf-mcfg-merged"}
 
 
 def test_vrf_workflow_coordinator_mcfg_parent_uses_manage_deploy_endpoint():

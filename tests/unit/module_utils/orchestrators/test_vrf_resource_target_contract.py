@@ -68,12 +68,9 @@ def test_delete_readiness_retries_are_resource_filtered_and_never_widen(scope, w
     manager.deploy_vrf_attachments = lambda _args, _strategy, payload: calls.append(payload)
     monkeypatch.setattr("ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_attachment_manager.time.sleep", lambda _seconds: None)
 
-    manager.wait_for_vrfs_delete_ready({"config": [{"vrf_name": "BLUE"}]}, strategy)
+    manager.wait_for_vrfs_delete_ready({}, strategy, ["BLUE"])
 
-    expected = {"vrfNames": ["BLUE"]}
-    if with_id:
-        expected["switchIds"] = ["SW1"]
-    assert calls == [expected]
+    assert calls == ([{"vrfNames": ["BLUE"], "switchIds": ["SW1"]}] if with_id else [])
 
 
 @pytest.mark.parametrize("top_level_deploy", [False, True])
@@ -265,20 +262,19 @@ def test_pending_definition_ignores_terminal_detached_switches_but_keeps_pending
         assert manager.build_deploy_payloads(config, targets) == [{"vrfNames": ["BLUE"]}]
 
 
-def test_pending_unattached_vrf_before_delete_does_not_send_placeholder():
+def test_unattached_vrf_delete_skips_cleanup_deploy_and_readiness_wait():
     from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_state_machine import VrfStateMachine
 
     coordinator = SimpleNamespace(
         module=SimpleNamespace(check_mode=False),
-        _build_pending_vrf_deploy_payloads=lambda *_args, **_kwargs: [{"vrfNames": ["BLUE"]}],
+        _build_detach_deploy_payloads=lambda _targets: [],
         _deploy_vrf_attachments=lambda *_args: pytest.fail("unattached VRF must not be deployed"),
         _wait_for_vrfs_delete_ready=lambda *_args: pytest.fail("nothing was deployed to wait for"),
     )
-    model = SimpleNamespace(to_config=lambda: {"vrf_name": "BLUE", "vrf_status": "pending"})
 
-    traces = VrfStateMachine(coordinator)._deploy_pending_vrfs_before_delete({}, SimpleNamespace(), [model], ["BLUE"])
+    traces = VrfStateMachine(coordinator)._deploy_detach_traces({}, SimpleNamespace(), {"deploy_targets": {}})
 
-    assert traces == []
+    assert traces == [{"deploy_targets": {}}]
 
 
 def _module(check_mode=False, params=None):
@@ -342,13 +338,14 @@ def test_controller_deploy_failure_is_reported_by_vrf_facade():
         coordinator._run_vrf_config_actions(module.params, coordinator.strategy, {"vrfNames": ["BLUE"], "switchIds": ["SW1"]})
 
 
-def test_vrf_delete_cleanup_allows_name_only_resource_retry():
-    assert VrfAttachmentManager.build_detach_deploy_payloads({"BLUE": set()}) == [{"vrfNames": ["BLUE"]}]
+def test_vrf_delete_cleanup_rejects_name_only_resource_retry():
+    with pytest.raises(ValueError, match="affected switch IDs"):
+        VrfAttachmentManager.build_detach_deploy_payloads({"BLUE": set()})
 
 
 @pytest.mark.parametrize("targets", [{"BLUE": {""}}, {"": {"SW1"}}])
 def test_vrf_detach_cleanup_rejects_invalid_resource_or_switch_targets(targets):
-    with pytest.raises(ValueError, match="without valid VRF names and switch IDs"):
+    with pytest.raises(ValueError, match="without VRF names and affected switch IDs"):
         VrfAttachmentManager.build_detach_deploy_payloads(targets)
 
 

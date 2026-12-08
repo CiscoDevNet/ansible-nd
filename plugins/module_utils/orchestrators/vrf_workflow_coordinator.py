@@ -1340,9 +1340,9 @@ class VrfWorkflowCoordinator:
         self,
         module_args: dict,
         strategy: BaseVrfStrategy,
-        vrf_names: list[str] | None = None,
+        vrf_names: list[str],
     ) -> None:
-        """Wait until configured VRFs are absent or in notApplicable state."""
+        """Wait for VRFs with switch-scoped cleanup to become deletable."""
         if self.module.check_mode:
             return
         self.attachments.wait_for_vrfs_delete_ready(module_args, strategy, vrf_names)
