@@ -12,11 +12,11 @@ test_tenant1_name: "{{ nd_test_tenant1_name | default(omit) }}"
 test_tenant2_name: "{{ nd_test_tenant2_name | default(omit) }}"
 test_route_map_in_name: "{{ nd_test_route_map_in_name | default('rm-in') }}"
 test_route_map_out_name: "{{ nd_test_route_map_out_name | default('rm-out') }}"
-test_switch1_id: "{{ nd_test_switch1_id | default('9LJHKH3VF1S') }}"
-test_switch2_id: "{{ nd_test_switch2_id | default('9W5HXHTY88P') }}"
+test_switch1_id: "{{ nd_test_switch1_id | default('9LJHKH3VF3S') }}"
+test_switch2_id: "{{ nd_test_switch2_id | default('9W5HXHTY00X') }}"
 # Management IP variants for testing IP-based switch_id resolution
-test_switch1_mgmt_ip: "{{ nd_test_switch1_mgmt_ip | default('192.168.10.122') }}"
-test_switch2_mgmt_ip: "{{ nd_test_switch2_mgmt_ip | default('192.168.10.124') }}"
+test_switch1_mgmt_ip: "{{ nd_test_switch1_mgmt_ip | default('192.168.10.100') }}"
+test_switch2_mgmt_ip: "{{ nd_test_switch2_mgmt_ip | default('192.168.10.101') }}"
 test_switch1_interface: "{{ nd_test_switch1_interface | default('Ethernet1/1') }}"
 test_switch2_interface: "{{ nd_test_switch2_interface | default('Ethernet1/2') }}"
 test_switch1_subif: "{{ nd_test_switch1_subif | default('Ethernet1/1') }}"
@@ -83,15 +83,3 @@ link_subif_bgp_asn_remote: "{{ nd_link_subif_bgp_asn_remote | default(10003) }}"
 link_subif_ip_local: "{{ nd_link_subif_ip_local | default('192.168.102.1') }}"
 link_subif_ip_remote: "{{ nd_link_subif_ip_remote | default('192.168.102.2') }}"
 link_subif_mtu: "{{ nd_link_subif_mtu | default(9216) }}"
-# L3Out configurations for REPLACED state tests
-# This file contains target configurations for protocol replacement tests
-# - BGP → Static replacements
-# - Static → BGP replacements
-# Organized by interface type: routed, subinterface (subif), and SVI
-#
-# IMPORTANT: These configs use TYPE-SPECIFIC L3Out names and interfaces
-# to avoid resource conflicts during sequential test execution.
-
-# ============================================================================
-# ROUTED INTERFACE TYPE - REPLACEMENT TARGETS
-# ============================================================================
