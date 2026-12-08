@@ -43,3 +43,4 @@ issues: https://github.com/CiscoDevNet/ansible-nd/issues
 build_ignore:
   - .agents
   - .ansible
+  - .codex

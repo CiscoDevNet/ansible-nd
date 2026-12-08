@@ -4,12 +4,15 @@
 
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
+from http.client import HTTPMessage
 from unittest.mock import MagicMock
 
 import pytest
 from ansible.module_utils.connection import ConnectionError
 
 from ansible_collections.cisco.nd.plugins.httpapi.nd import HttpApi
+from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
+from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
 
 
 @pytest.mark.parametrize("connected", [False, True])
@@ -39,9 +42,9 @@ def test_send_request_preserves_persistent_command_timeout(connected):
 @pytest.mark.parametrize(
     ("response", "build_version", "product_version"),
     (
-        ({"body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}}, "4.3.1.175", "4.3.1a"),
-        ({"body": {"buildVersion": "4.3.1.175"}}, "4.3.1.175", None),
-        ({"body": {}}, None, None),
+        ({"RETURN_CODE": 200, "body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}}, "4.3.1.175", "4.3.1a"),
+        ({"RETURN_CODE": 200, "body": {"buildVersion": "4.3.1.175"}}, "4.3.1.175", None),
+        ({"RETURN_CODE": 200, "body": {}}, None, None),
     ),
 )
 @pytest.mark.parametrize("legacy_first", [False, True])
@@ -66,7 +69,10 @@ def test_nd_versions_are_cached_independently_of_legacy_version(response, build_
 def test_nd_version_lookup_retries_after_connection_error():
     httpapi = HttpApi(MagicMock())
     httpapi._send_nd_request = MagicMock(
-        side_effect=[ConnectionError("about request failed"), {"body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}}],
+        side_effect=[
+            ConnectionError("about request failed"),
+            {"RETURN_CODE": 200, "body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}},
+        ],
     )
 
     with pytest.raises(ConnectionError, match="about request failed"):
@@ -75,6 +81,102 @@ def test_nd_version_lookup_retries_after_connection_error():
     assert httpapi.get_version("nd") == "4.3.1.175"
     assert httpapi.get_product_version("nd") == "4.3.1a"
     assert httpapi._send_nd_request.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "failed_response",
+    [
+        {"RETURN_CODE": 503, "body": {"productVersion": "unexpected"}},
+        {"RETURN_CODE": 200, "body": None},
+        {"RETURN_CODE": 200, "body": []},
+        {"RETURN_CODE": 200},
+    ],
+)
+def test_nd_version_lookup_retries_after_unsuccessful_response(failed_response):
+    httpapi = HttpApi(MagicMock())
+    httpapi._send_nd_request = MagicMock(
+        side_effect=[failed_response, {"RETURN_CODE": 200, "body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}}],
+    )
+
+    assert httpapi.get_product_version() is None
+    assert httpapi.get_product_version() == "4.3.1a"
+    assert httpapi.get_build_version() == "4.3.1.175"
+    assert httpapi._send_nd_request.call_count == 2
+
+
+@pytest.mark.parametrize(("option", "value"), [("host", "https://next-nd.example"), ("port", 8443), ("use_ssl", False)])
+@pytest.mark.parametrize("module_override", [False, True])
+def test_nd_version_cache_reloads_for_effective_controller_changes(option, value, module_override):
+    options = {"host": "https://nd.example", "port": 443, "use_ssl": True}
+    connection = MagicMock()
+    connection.get_option.side_effect = options.get
+    httpapi = HttpApi(connection)
+    httpapi._send_nd_request = MagicMock(
+        side_effect=[
+            {"RETURN_CODE": 200, "body": {"buildVersion": "4.2.1.10", "productVersion": "4.2.1"}},
+            {"RETURN_CODE": 503, "body": {}},
+            {"RETURN_CODE": 503, "body": {}},
+            {"RETURN_CODE": 200, "body": {"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}},
+        ],
+    )
+
+    assert httpapi.get_product_version() == "4.2.1"
+    assert httpapi.get_build_version() == "4.2.1.10"
+    httpapi.set_params({**options, "fabric": "another_fabric"})
+    assert httpapi.get_product_version() == "4.2.1"
+    httpapi._send_nd_request.assert_called_once()
+
+    if module_override:
+        httpapi.set_params({option: value})
+    else:
+        httpapi.set_params({option: None})
+        options[option] = value
+
+    assert httpapi.get_product_version() is None
+    assert httpapi.get_build_version() is None
+    assert httpapi.get_version("nd") == "4.3.1.175"
+    assert httpapi.get_product_version() == "4.3.1a"
+    assert httpapi._send_nd_request.call_count == 4
+
+
+@pytest.mark.parametrize(
+    ("status", "header", "safe_modified", "changed"),
+    [
+        (200, " FaLsE ", "false", False),
+        (204, " FaLsE ", "false", False),
+        (200, " TrUe ", "true", True),
+        (200, "example-sensitive-value", None, True),
+        (200, None, None, True),
+        (400, "true", None, False),
+    ],
+)
+def test_sensitive_request_preserves_only_validated_modify_result(status, header, safe_modified, changed):
+    connection = MagicMock()
+    connection._connected = True
+    connection.get_option.side_effect = {"host": "https://nd.example", "session_key": None}.get
+    response = MagicMock()
+    response.getcode.return_value = status
+    response.headers = HTTPMessage()
+    response.headers["Set-Cookie"] = "example-sensitive-cookie"
+    if header is not None:
+        response.headers["mOdIfIeD"] = header
+    connection.send.return_value = (response, None)
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+
+    result = httpapi.send_request("PUT", "/api/v1/test", "example-sensitive-payload", sensitive_payload=True)
+    handler = ResponseHandler()
+    handler.verb = HttpVerbEnum.PUT
+    handler.response = result
+    handler.sensitive_response = True
+    handler.commit()
+
+    assert result.get("modified") == safe_modified
+    assert ("modified" in result) is (safe_modified is not None)
+    assert handler.result["changed"] is changed
+    assert "set-cookie" not in result
+    assert "example-sensitive-" not in str(result)
+    assert "example-sensitive-" not in str(connection.queue_message.call_args_list)
 
 
 def test_sensitive_request_hides_body_and_headers_from_messages():

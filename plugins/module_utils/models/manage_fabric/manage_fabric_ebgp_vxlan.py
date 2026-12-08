@@ -137,7 +137,6 @@ class VxlanEbgpManagementModel(FabricManagementModel):
     # Opaque settings preserve writable response state when a field has no
     # public VXLAN input, belongs to routed fabrics, or is hidden in a release.
     _opaque_replacement_fields: ClassVar[set[str]] = {
-        "bfdPim",
         "borderCount",
         "breakoutSpineInterfaces",
         "designerUseRobotPassword",
@@ -151,6 +150,7 @@ class VxlanEbgpManagementModel(FabricManagementModel):
         "systemQosClassification",
     }
     replacement_preserve_fields: ClassVar[set[str]] = _opaque_replacement_fields | {
+        "bfdPim",
         "bgpAsnRange",
         "mvpnVrfRouteImportIdRange",
         "vrfLiteIpv6SubnetRange",

@@ -81,6 +81,7 @@ class HttpApi(HttpApiBase):
         self.info = {}
         self._nd_build_version: Optional[str] = None
         self._nd_product_version: Optional[str] = None
+        self._nd_version_controller = None
         self._nd_version_resolved = False
 
         # Cached auth endpoint base path, set after first successful login to new endpoint.
@@ -128,11 +129,21 @@ class HttpApi(HttpApiBase):
         return self._nd_build_version
 
     def _resolve_nd_versions(self):
-        """Fetch and cache ND product and build versions from one /about request."""
+        """Fetch and cache ND product and build versions for the effective controller."""
+        controller = tuple(
+            self.connection.get_option(option) if self.params.get(option) is None else self.params[option] for option in ("host", "port", "use_ssl")
+        )
+        if controller != self._nd_version_controller:
+            self._nd_version_controller = controller
+            self._nd_product_version = None
+            self._nd_build_version = None
+            self._nd_version_resolved = False
         if self._nd_version_resolved:
             return
         response_json = self._send_nd_request("GET", "/api/v1/infra/about", self.headers)
-        body = response_json.get("body", {})
+        body = response_json.get("body")
+        if response_json.get("RETURN_CODE") != 200 or not isinstance(body, dict):
+            return
         self._nd_product_version = body.get("productVersion")
         self._nd_build_version = body.get("buildVersion")
         # Cache successful lookups even when an older/unexpected response omits
@@ -383,7 +394,7 @@ class HttpApi(HttpApiBase):
         return self._verify_response(response, method, full_path, rdata)
 
     def _verify_sensitive_response(self, response, method, path, data):
-        """Return the successful body to the caller while discarding error content and headers."""
+        """Return successful data and allowlisted change metadata to the caller."""
         status = response.getcode() if response is not None else -1
         successful = 200 <= status < 300
         body = self._response_to_json(data, sensitive_payload=True) if data is not None and successful else None
@@ -391,13 +402,20 @@ class HttpApi(HttpApiBase):
         if successful and data is not None and body is None:
             message = "Response could not be parsed as JSON"
         self.connection.queue_message("info", "send_request() - {0} {1} returned HTTP {2}".format(method, path, status))
-        return {
+        result = {
             "DATA": body,
             "MESSAGE": message,
             "METHOD": method,
             "REQUEST_PATH": path,
             "RETURN_CODE": status,
         }
+        if successful:
+            modified = response.headers.get("Modified")
+            if isinstance(modified, str):
+                modified = modified.strip().lower()
+                if modified in ("true", "false"):
+                    result["modified"] = modified
+        return result
 
     def send_file_request(self, method, path, file=None, data=None, remote_path=None, file_key="file", file_ext=None):
         """This method handles file download and upload operations

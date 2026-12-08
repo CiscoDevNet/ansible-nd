@@ -12,6 +12,8 @@ version_added: "2.0.0"
 short_description: Manage telemetry settings on an existing Nexus Dashboard fabric
 description:
 - Manage analysis, flow collection, microburst detection, and NAS export on an existing Cisco Nexus Dashboard fabric.
+- Run the fabric-type module first to create or replace the fabric, then use this module to apply the telemetry settings.
+  A later fabric-type task with C(state=replaced) can reset telemetry settings it omits.
 - Each update carries forward the current writable fabric configuration and applies changes to the supported telemetry settings.
 - The module fails before updating if it cannot safely preserve the rest of the writable fabric configuration.
 - After an accepted update, the module reads the fabric again to confirm the requested settings and check for changes outside the managed settings block.
@@ -129,6 +131,13 @@ EXAMPLES = r"""
         traffic_analytics: disabled
         udp_categorization: disabled
 
+- name: Preview resetting managed telemetry settings on an existing fabric
+  cisco.nd.nd_fabric_telemetry_settings:
+    fabric_name: dc1
+    state: deleted
+  check_mode: true
+  register: telemetry_reset
+
 - name: Read the current telemetry settings
   cisco.nd.nd_fabric_telemetry_settings:
     fabric_name: dc1
@@ -138,21 +147,37 @@ EXAMPLES = r"""
 
 RETURN = r"""
 changed:
-  description: Whether the managed telemetry settings changed, or would change in check mode.
+  description:
+  - Whether the managed telemetry settings changed, or would change in check mode.
+  - On failure, V(true) means Nexus Dashboard accepted the update before verification failed.
   returned: always
   type: bool
 before:
   description: The managed telemetry settings read before reconciliation.
-  returned: for update states
+  returned: on success for O(state=merged), O(state=replaced), and O(state=deleted)
   type: dict
+  sample:
+    analysis_settings:
+      is_enabled: true
 after:
   description: The managed telemetry settings after reconciliation, or the planned settings in check mode.
-  returned: for update states
+  returned: on success for O(state=merged), O(state=replaced), and O(state=deleted)
   type: dict
+  sample:
+    analysis_settings:
+      is_enabled: false
 gathered:
   description: The current managed telemetry settings with the same option names as O(settings).
-  returned: when O(state=gathered)
+  returned: on success for O(state=gathered)
   type: dict
+  sample:
+    analysis_settings:
+      is_enabled: false
+msg:
+  description: An error message explaining why the requested operation failed.
+  returned: on failure
+  type: str
+  sample: ND accepted the fabric PUT, but fresh GETs did not confirm the requested settings
 """
 
 from ansible.module_utils.basic import AnsibleModule

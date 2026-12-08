@@ -191,8 +191,15 @@ def run_fabric_settings_module(settings_key: str, module_type: type[AnsibleModul
                 "after": model.owned_settings(after.settings, ansible_names=True),
             }
     except ValidationError as exc:
-        paths = sorted({".".join(map(str, error["loc"])) for error in exc.errors(include_input=False)})
-        error_message = f"Invalid fabric settings at {', '.join(paths)}"
+        details = set()
+        for error in exc.errors(include_input=False):
+            detail = ".".join(map(str, error["loc"]))
+            if error["type"] == "literal_error" and (expected := error.get("ctx", {}).get("expected")):
+                detail += f" (expected {expected})"
+            elif error["type"] == "int_type":
+                detail += " (expected an integer)"
+            details.add(detail)
+        error_message = f"Invalid fabric settings at {', '.join(sorted(details))}"
     except Exception as exc:
         error_message = str(exc)
     else:

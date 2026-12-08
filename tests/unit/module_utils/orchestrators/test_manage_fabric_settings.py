@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from unittest.mock import Mock
 
 import pytest
+from ansible.module_utils import basic
 
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.settings import (
     FabricExternalStreamingSettingsBlock,
@@ -19,6 +21,20 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.manage_fabr
 )
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.plugins.module_utils.rest.sender_nd import Sender
+from ansible_collections.cisco.nd.plugins.modules import nd_fabric_external_streaming_settings
+
+
+class _ModuleFinished(BaseException):
+    def __init__(self, result):
+        self.result = result
+
+
+class _ArgumentModule(basic.AnsibleModule):
+    def exit_json(self, **result):
+        raise _ModuleFinished(result)
+
+    def fail_json(self, **result):
+        raise _ModuleFinished({**result, "failed": True})
 
 
 @pytest.fixture
@@ -51,6 +67,172 @@ def prepare(orchestrator, requested, intent="merged", check_mode=False):
     proposed = NDConfigCollection.from_ansible_config([{"fabric_name": "fabric a", "intent": intent, "settings": model.input_settings(requested)}], model)
     orchestrator.prepare_mutations(existing=existing, proposed=proposed, check_mode=check_mode)
     return next(iter(proposed))
+
+
+@pytest.fixture
+def run_streaming_module(fabric, monkeypatch):
+    """Run public argument handling and the real state machine against a local mock."""
+    monkeypatch.setattr(nd_fabric_external_streaming_settings, "AnsibleModule", _ArgumentModule)
+    if hasattr(basic, "_ANSIBLE_PROFILE"):
+        monkeypatch.setattr(basic, "_ANSIBLE_PROFILE", "legacy")
+
+    def run(settings, version, check_mode):
+        current = deepcopy(fabric)
+        calls = []
+
+        def dispatch(sender):
+            nonlocal current
+            method, path = sender.verb.value, sender.path
+            assert path == "/api/v1/manage/fabrics/fabric%20a"
+            calls.append((method, deepcopy(sender.payload)))
+            if method == "PUT":
+                current = deepcopy(sender.payload)
+            else:
+                assert method == "GET"
+            sender.response = {"RETURN_CODE": 200, "METHOD": method, "MESSAGE": "OK", "DATA": deepcopy(current) if method == "GET" else {}}
+
+        monkeypatch.setattr(Sender, "commit", dispatch)
+        monkeypatch.setattr(Sender, "get_product_version", lambda _sender: version)
+        args = {
+            "host": "offline.invalid",
+            "username": "fixture",
+            "password": "fixture",
+            "fabric_name": current["name"],
+            "state": "merged",
+            "settings": settings,
+            "_ansible_check_mode": check_mode,
+        }
+        monkeypatch.setattr(basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
+        with pytest.raises(_ModuleFinished) as finished:
+            nd_fabric_external_streaming_settings.main()
+        return finished.value.result, calls
+
+    return run
+
+
+@pytest.mark.parametrize("version", ["4.2.1", "4.3.1"])
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize(
+    ("settings", "field"),
+    [
+        pytest.param({"email": [{"format": "private-invalid-value"}]}, "format", id="email-format"),
+        pytest.param({"email": [{"collectionFrequencyInDays": "7"}]}, "collectionFrequencyInDays", id="email-frequency-numeric-string"),
+        pytest.param({"email": [{"collectionFrequencyInDays": True}]}, "collectionFrequencyInDays", id="email-frequency-boolean"),
+        pytest.param({"email": [{"onlyIncludeActiveAlerts": 1}]}, "onlyIncludeActiveAlerts", id="email-active-flag"),
+        pytest.param({"email": [{"startDate": "2026-02-29T00:00:00Z"}]}, "startDate", id="email-date-time"),
+        pytest.param({"email": [{"receiverEmail": ["private-invalid-value"]}]}, "receiverEmail", id="email-address"),
+        pytest.param({"email": [{"collectionSettings": {"anomalies": ["minor"]}}]}, "collectionSettings", id="email-discriminator-required"),
+        pytest.param({"email": [{"collectionSettings": {"collectionType": "private-invalid-value"}}]}, "collectionSettings", id="email-discriminator-value"),
+        pytest.param(
+            {"email": [{"collectionSettings": {"collectionType": "basic", "advisories": {"security": ["critical"]}}}]},
+            "advisories",
+            id="email-basic-shape",
+        ),
+        pytest.param(
+            {"email": [{"collectionSettings": {"collectionType": "advanced", "riskAndConformanceReports": ["private-invalid-value"]}}]},
+            "riskAndConformanceReports",
+            id="email-report-choice",
+        ),
+        pytest.param({"message_bus": [{"collectionType": "private-invalid-value"}]}, "collectionType", id="message-bus-collection-type"),
+        pytest.param(
+            {"message_bus": [{"collectionSettings": {"collectionType": "advanced", "anomalies": ["warning"]}}]},
+            "anomalies",
+            id="message-bus-advanced-shape",
+        ),
+        pytest.param(
+            {"message_bus": [{"collectionSettings": {"collectionType": "advanced", "anomalies": {"activeBugs": ["private-invalid-value"]}}}]},
+            "activeBugs",
+            id="message-bus-advanced-item-choice",
+        ),
+        pytest.param(
+            {"message_bus": [{"collectionSettings": {"collectionType": "basic", "auditLogs": ["private-invalid-value"]}}]},
+            "auditLogs",
+            id="message-bus-audit-log-choice",
+        ),
+        pytest.param({"syslog": {"servers": [{"host": "private-invalid-value"}]}}, "servers", id="syslog-server-name"),
+        pytest.param(
+            {"syslog": {"collectionSettings": {"anomalies": ["private-invalid-value"]}}},
+            "anomalies",
+            id="syslog-anomaly-choice",
+        ),
+        pytest.param({"webhooks": [{"destination": 42}]}, "destination", id="webhook-destination-name"),
+        pytest.param(
+            {"webhooks": [{"collectionSettings": {"advisories": ["private-invalid-value"]}}]},
+            "advisories",
+            id="webhook-advisory-choice",
+        ),
+    ],
+)
+def test_streaming_module_rejects_invalid_authored_values_before_request(run_streaming_module, settings, field, version, check_mode):
+    result, calls = run_streaming_module(settings, version, check_mode)
+
+    assert result["failed"] is True
+    assert result["changed"] is False
+    assert field in result["msg"]
+    expected = {"format": ("'html'", "'text'"), "collectionFrequencyInDays": ("expected an integer",)}.get(field, ())
+    assert all(detail in result["msg"] for detail in expected)
+    assert "private-invalid-value" not in result["msg"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("version", ["4.2.1", "4.3.1"])
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_streaming_module_keeps_valid_authored_wire_values(run_streaming_module, version, check_mode):
+    settings = {
+        "email": [
+            {
+                "name": "posture",
+                "receiverEmail": ["fixture@example.invalid"],
+                "format": "html",
+                "startDate": "2028-02-29T16:00:00Z",
+                "collectionFrequencyInDays": 7,
+                "collectionSettings": {"collectionType": "basic", "anomalies": ["warning"], "riskAndConformanceReports": ["hardware"]},
+                "onlyIncludeActiveAlerts": False,
+            },
+            {"name": "security", "format": "text", "collectionSettings": {"collectionType": "advanced", "advisories": {"security": ["critical"]}}},
+        ],
+        "message_bus": [
+            {
+                "server": "fabric-broker",
+                "collectionType": "alertsAndEvents",
+                "collectionSettings": {
+                    "collectionType": "advanced",
+                    "anomalies": {"activeBugs": ["critical"]},
+                    "advisories": {"security": ["major"]},
+                    "statistics": ["interfaces"],
+                    "faults": ["info"],
+                    "auditLogs": ["creation"],
+                },
+            },
+            {"server": "event-broker", "collectionType": "alertsAndEvents", "collectionSettings": {"collectionType": "basic", "advisories": ["major"]}},
+        ],
+        "syslog": {"servers": ["fabric-logs"], "facility": "local7", "collectionSettings": {"anomalies": ["minor"]}},
+        "webhooks": [{"destination": "fabric-hooks", "collectionSettings": {"advisories": ["critical"]}}],
+    }
+
+    result, calls = run_streaming_module(settings, version, check_mode)
+
+    assert not result.get("failed"), result
+    assert result["changed"] is True
+    assert result["after"] == settings
+    assert [method for method, _payload in calls] == (["GET"] if check_mode else ["GET", "PUT", "GET"])
+    if not check_mode:
+        expected = {(key if key != "message_bus" else "messageBus"): value for key, value in settings.items()}
+        assert calls[1][1]["externalStreamingSettings"] == expected
+
+
+@pytest.mark.parametrize("version", ["4.2.1", "4.3.1"])
+def test_streaming_module_keeps_untouched_controller_values(run_streaming_module, fabric, version):
+    retained = {"email": [{"format": "controller-only-format"}], "syslog": {"servers": [7]}}
+    fabric["externalStreamingSettings"].update(retained)
+    supplied = {"webhooks": [{"destination": "fabric-hooks"}]}
+
+    result, calls = run_streaming_module(supplied, version, check_mode=False)
+
+    assert not result.get("failed"), result
+    assert result["changed"] is True
+    assert [method for method, _payload in calls] == ["GET", "PUT", "GET"]
+    assert calls[1][1]["externalStreamingSettings"] == {**retained, **supplied}
 
 
 @pytest.mark.parametrize("version", ["4.2.1", "4.3.1"])

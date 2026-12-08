@@ -3,7 +3,7 @@
 
 """Fabric PUT path membership derived from the release OpenAPI snapshots.
 
-Regenerate with tests/unit/module_utils/models/generate_settings_write_contract.py.
+Regenerate with generate_settings_write_contract.py in the local nd-fabric-release-audit skill.
 """
 
 from __future__ import annotations

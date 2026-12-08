@@ -1,11 +1,14 @@
 # Copyright: (c) 2026, Cisco and/or its affiliates.
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
-"""Native eBGP 4.3 defaults remain absent before their product release."""
+"""Release-gated eBGP defaults and gathered replay contracts."""
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
+from ansible.module_utils.common.arg_spec import ModuleArgumentSpecValidator
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import ValidationError
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.manage_fabric_ai_ebgp_vxlan import FabricAiEbgpVxlanModel
@@ -49,8 +52,8 @@ DEFAULTS = {
 }
 
 
-def _orchestrator(orchestrator, version):
-    rest = RestSend({"check_mode": False, "state": "merged"})
+def _orchestrator(orchestrator, version, *, state="merged"):
+    rest = RestSend({"check_mode": False, "state": state})
     rest.controller_product_version = version
     return orchestrator(rest_send=rest)
 
@@ -80,6 +83,78 @@ def test_ebgp_supplied_newer_values_including_false_defaults_are_rejected_on_4_2
     model = model_class.from_config({"fabric_name": "ebgp_defaults", "management": {"bgp_asn": "65001", field: value}})
     with pytest.raises(RuntimeError, match=rf"management\.{field}.*requires ND 4\.3\.1"):
         _orchestrator(orchestrator, "4.2.1").preflight([model])
+
+
+@pytest.mark.parametrize(("model_class", "orchestrator"), FAMILIES)
+@pytest.mark.parametrize("state", ("merged", "replaced"))
+def test_ebgp_gathered_bfd_pim_survives_create_replay(model_class, orchestrator, state):
+    """
+    # Summary
+
+    Replay the observed BFD for PIM setting into a new ND 4.3.1 fabric.
+
+    ## Test
+
+    - The result and public gathered config contain the observed value.
+    - Ansible argument validation and the create request preserve the value.
+
+    ## Classes and Methods
+
+    - FabricBaseModel.to_gathered_config()
+    - NDBaseOrchestrator.create()
+    """
+    response = {"name": "ebgp_source", "management": {"type": orchestrator.fabric_inventory_management_type, "bgpAsn": "65001", "bfdPim": True}}
+    observed = model_class.from_response(response)
+    assert observed.to_config()["management"]["bfd_pim"] is True
+    gathered = observed.to_gathered_config()
+    assert gathered["management"]["bfd_pim"] is True
+    gathered["fabric_name"] = "ebgp_copy"
+
+    validated = ModuleArgumentSpecValidator(model_class.get_argument_spec()).validate({"state": state, "config": [gathered]})
+    assert validated.error_messages == []
+    proposed = model_class.from_config(validated.validated_parameters["config"][0])
+    instance = _orchestrator(orchestrator, "4.3.1", state=state)
+    instance.preflight([proposed])
+    with patch.object(orchestrator, "_request") as request:
+        instance.create(proposed)
+
+    request.assert_called_once()
+    payload = request.call_args.kwargs["data"]
+    assert payload["name"] == "ebgp_copy"
+    assert payload["management"]["bfdPim"] is True
+
+
+@pytest.mark.parametrize(("model_class", "orchestrator"), FAMILIES)
+def test_ebgp_bfd_pim_replacement_preserves_omission_and_honors_false(model_class, orchestrator):
+    """
+    # Summary
+
+    Preserve the existing BFD for PIM exact-state omission policy.
+
+    ## Test
+
+    - Omitting the setting preserves the observed value without a diff.
+    - Explicit false changes the value on ND 4.3.1.
+
+    ## Classes and Methods
+
+    - NDBaseModel.prepare_for_replacement()
+    - NDBaseModel.get_diff()
+    """
+    config = {"fabric_name": "ebgp_source", "management": {"bgp_asn": "65001"}}
+    existing_config = {**config, "management": {**config["management"], "bfd_pim": True}}
+    existing = model_class.from_response(model_class.from_config(existing_config).to_payload())
+
+    omitted = model_class.from_config(config)
+    explicit = model_class.from_config({**config, "management": {**config["management"], "bfd_pim": False}})
+    _orchestrator(orchestrator, "4.3.1", state="replaced").preflight([omitted, explicit])
+
+    preserved = omitted.prepare_for_replacement(existing)
+    assert preserved.to_payload()["management"]["bfdPim"] is True
+    assert existing.get_diff(preserved, exclude_unset=False)
+    changed = explicit.prepare_for_replacement(existing)
+    assert changed.to_payload()["management"]["bfdPim"] is False
+    assert not existing.get_diff(changed, exclude_unset=False)
 
 
 @pytest.mark.parametrize(("model_class", "orchestrator"), FAMILIES)

@@ -10,6 +10,7 @@ from ansible.module_utils.common.arg_spec import ModuleArgumentSpecValidator
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     Field,
+    ValidationError,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.manage_fabric_ai_ebgp_vxlan import (
     FabricAiEbgpVxlanModel,
@@ -116,24 +117,25 @@ MANAGEMENT_WIRE_VALUE_CASES = (
 STREAMING_CONFIG = {
     "email": [
         {
-            "addresses": ["fabric-ops@example.invalid"],
-            "collection_settings": {"anomalies": ["critical"]},
+            "receiverEmail": ["fabric-ops@example.invalid"],
+            "collectionSettings": {"collectionType": "basic", "anomalies": ["critical"]},
         }
     ],
     "message_bus": [
         {
-            "servers": ["broker.example.invalid:9092"],
-            "authentication": {"enabled": False},
+            "server": "fabric-broker",
+            "collectionType": "usage",
         }
     ],
     "syslog": {
         "collectionSettings": {"anomalies": ["major"]},
         "facility": "local7",
-        "servers": [{"host": "192.0.2.10", "port": 514}],
+        "servers": ["fabric-logs"],
     },
     "webhooks": [
         {
-            "url": "https://example.invalid/fabric-events",
+            "destination": "fabric-hooks",
+            # Unmodeled keys are kept when replaying a legacy fabric profile.
             "headers": {"X-Audit": "round-trip"},
         }
     ],
@@ -201,6 +203,36 @@ def test_regular_fabric_argument_specs_preserve_external_streaming_mappings(
     validated = _validate(model_class.get_argument_spec(), _input_config(model_class))
 
     assert validated["external_streaming_settings"] == STREAMING_CONFIG
+
+
+@pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
+def test_regular_fabric_models_reject_invalid_authored_external_streaming(model_class):
+    config = _input_config(model_class)
+    config["external_streaming_settings"]["email"][0].update(format="private-invalid-value", collectionFrequencyInDays="7")
+    validated = _validate(model_class.get_argument_spec(), config)
+
+    with pytest.raises(ValidationError) as error:
+        model_class.from_config(validated)
+
+    locs = {detail["loc"][-3:] for detail in error.value.errors(include_input=False)}
+    assert locs == {("email", 0, "format"), ("email", 0, "collectionFrequencyInDays")}
+    assert "private-invalid-value" not in str(error.value)
+    assert "fabric-ops@example.invalid" not in str(error.value)
+
+
+@pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
+def test_regular_fabric_models_keep_untouched_controller_streaming(model_class):
+    config = _input_config(model_class)
+    config.pop("external_streaming_settings")
+    proposed = model_class.from_config(config)
+    response = proposed.to_payload()
+    retained = {"email": [{"format": "controller-only-format"}], "syslog": {"servers": [7]}}
+    response["externalStreamingSettings"].update(retained)
+
+    existing = model_class.from_response(response)
+    merged = existing.merge(proposed).to_payload()["externalStreamingSettings"]
+
+    assert {key: merged[key] for key in retained} == retained
 
 
 @pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
