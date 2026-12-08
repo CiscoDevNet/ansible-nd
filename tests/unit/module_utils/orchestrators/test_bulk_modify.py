@@ -25,13 +25,24 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.loopbac
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.svi_interface import (
     SviInterfaceModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.nd_state_reconciliation import (
+    MutationOutcome,
+    MutationResult,
+    MutationResultError,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import (
     NDBaseInterfaceOrchestrator,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.loopback_interface import LoopbackInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.svi_interface import (
     SviInterfaceOrchestrator,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
+from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
+from ansible_collections.cisco.nd.tests.unit.module_utils.mock_ansible_module import MockAnsibleModule
+from ansible_collections.cisco.nd.tests.unit.module_utils.response_generator import ResponseGenerator
+from ansible_collections.cisco.nd.tests.unit.module_utils.sender_file import Sender
 
 
 class _ModifyStub(NDBaseInterfaceOrchestrator):
@@ -311,6 +322,56 @@ def test_421_stays_on_singular_put(monkeypatch) -> None:
 
     with pytest.raises(RuntimeError, match="requires confirmed ND 4.3.1"):
         orchestrator.modify_bulk_prepared([_payload("loopback1"), _payload("loopback2")])
+
+
+@pytest.mark.parametrize(
+    "version,names",
+    [
+        pytest.param("4.2.1.10", ("loopback1", "loopback2"), id="controller-before-bulk-support"),
+        pytest.param("4.3.1.175", ("loopback1",), id="single-item-batch"),
+    ],
+)
+def test_loopback_singular_put_fallback_records_completed_updates(monkeypatch, version, names) -> None:
+    stub = _orchestrator(version)
+    rest_send = stub.rest_send
+    snapshot = stub.state_snapshot
+    orchestrator = LoopbackInterfaceOrchestrator(rest_send=rest_send, interface_state_snapshot=snapshot)
+    before = [{**snapshot.cached_interface("S1", name), "switchIp": "192.0.2.1"} for name in names]
+    config = [
+        {
+            "switch_ip": "192.0.2.1",
+            "interface_name": name,
+            "config_data": {"network_os": {"network_os_type": "nx-os", "policy": {"policy_type": "loopback", "description": "updated"}}},
+        }
+        for name in names
+    ]
+    module = MockAnsibleModule()
+    module.params = {"state": "merged", "fabric_name": "FABRIC1", "config": config}
+    requests = []
+
+    def responses():
+        for _name in names:
+            requests.append((rest_send.verb.value, rest_send.path.rsplit("/", 1)[-1]))
+            yield {"RETURN_CODE": 204, "MESSAGE": "No Content", "DATA": {}}
+
+    sender = Sender()
+    sender.ansible_module = module
+    sender.gen = ResponseGenerator(responses())
+    rest_send.sender = sender
+    rest_send.response_handler = ResponseHandler()
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "query_all", lambda _self: before)
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight", lambda _self, _models: None)
+    machine = NDStateMachine(module=module, model_orchestrator=orchestrator, defer_interface_mutation_outcomes=True)
+
+    machine.manage_state()
+    machine.finalize_mutation_outcomes()
+
+    assert requests == [("PUT", name) for name in names]
+    output = machine.output.format()
+    assert output["changed"] is True
+    assert [(item["identifier"], item["operation"], item["outcome"]) for item in output["action_results"]] == [
+        (("192.0.2.1", name), "update", "succeeded") for name in names
+    ]
 
 
 @pytest.mark.parametrize(
@@ -623,6 +684,60 @@ def test_partial_207_queues_only_exact_success(monkeypatch) -> None:
         orchestrator.modify_bulk_prepared([_payload("loopback1"), _payload("loopback2")])
 
     assert orchestrator.pending_deploys == (("loopback1", "S1"),)
+
+
+@pytest.mark.parametrize(
+    "second_rows,request_raises,expected",
+    [
+        pytest.param([{"name": "S1:loopback2", "status": "failed"}], True, MutationOutcome.FAILED, id="explicit-rejection"),
+        pytest.param([], False, MutationOutcome.UNKNOWN, id="missing"),
+        pytest.param([{"name": "S1:loopback2", "status": "warning"}], False, MutationOutcome.UNKNOWN, id="unrecognized"),
+        pytest.param(
+            [{"name": "S1~loopback2", "status": "success"}, {"name": "S1:loopback2", "status": "failed"}],
+            False,
+            MutationOutcome.UNKNOWN,
+            id="duplicate",
+        ),
+        pytest.param([{"name": "S1~loopback2", "status": "success"}], False, MutationOutcome.SUCCEEDED, id="all-acknowledged"),
+    ],
+)
+def test_tracked_bulk_modify_correlates_each_model(monkeypatch, second_rows, request_raises, expected) -> None:
+    orchestrator = _orchestrator()
+    models = [LoopbackInterfaceModel(switch_ip="192.0.2.1", interface_name=name) for name in ("loopback1", "loopback2")]
+
+    def send(self, **_kwargs):
+        response = {"RETURN_CODE": 207, "DATA": {"results": [{"name": "S1~loopback1", "status": "success"}, *second_rows]}}
+        self.rest_send.response_current = response
+        self.rest_send.add_response(response)
+        if request_raises:
+            raise RuntimeError("partial failure")
+        return response["DATA"]
+
+    monkeypatch.setattr(_ModifyStub, "_request", send)
+
+    def modify():
+        return orchestrator.modify_bulk_prepared(
+            [_payload("loopback1"), _payload("loopback2")],
+            payload_models=models,
+            capture_outcomes=True,
+        )
+
+    if expected is MutationOutcome.SUCCEEDED:
+        result = modify()
+        assert orchestrator.pending_deploys == (("loopback1", "S1"), ("loopback2", "S1"))
+    else:
+        with pytest.raises(MutationResultError) as error:
+            modify()
+        result = error.value.result
+        assert orchestrator.pending_deploys == (("loopback1", "S1"),)
+
+    assert isinstance(result, MutationResult)
+    first, second = result.outcomes
+    assert (first.identifier, second.identifier) == tuple(model.get_identifier_value() for model in models)
+    assert (first.outcome, first.after_known, first.statuses) == (MutationOutcome.SUCCEEDED, True, ("success",))
+    assert second.outcome is expected
+    assert second.after_known is (expected is not MutationOutcome.UNKNOWN)
+    assert not orchestrator.state_snapshot.has_switch("S1")
 
 
 def test_live_mixed_separator_207_is_exact_but_partial() -> None:

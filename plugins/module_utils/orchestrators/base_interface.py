@@ -20,7 +20,8 @@ import logging
 import re
 from copy import deepcopy
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from time import sleep
 from typing import Any, ClassVar
@@ -58,13 +59,22 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot 
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_member_interface import (
     get_member_policy_descriptor,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.nd_state_reconciliation import (
+    MutationOperation,
+    MutationOutcome,
+    MutationResourceOutcome,
+    MutationResult,
+    MutationResultError,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base import (
     ModelType,
     NDBaseOrchestrator,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types import (
+    MutationResponseType,
     ResponseType,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import MutationAttempt
 
 _INTERFACE_HEADER_RE = re.compile(r"(?im)^[ \t]*interface[ \t]+([^ \t\r\n]+)[ \t]*$")
 _DEPLOY_DERIVED_INTERFACE_RE = re.compile(
@@ -167,6 +177,9 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
     deploy: bool = False
     workflow_deploy_requested: bool = Field(default=False, exclude=True, repr=False)
     interface_state_snapshot: InterfaceStateSnapshot | None = Field(default=None, exclude=True, repr=False)
+    record_interface_mutation: (
+        Callable[[MutationOperation, Sequence[tuple[str, str]], MutationResult | None, Sequence[MutationAttempt], Exception | None], None] | None
+    ) = Field(default=None, exclude=True, repr=False)
 
     # Subclasses opt in to capability preflight by setting BOTH ClassVars (e.g. loopback sets
     # `interface_type = "loopback"` and `interface_mode = "managed"`). Leaving `interface_type` as ""
@@ -224,6 +237,7 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         self._pending_deploy_keys: set[tuple[str, str]] | None = set()
         self._pending_deploy_keys_for = self._pending_deploys
         self._pending_removes: list[tuple[str, str]] = []
+        self._interface_mutation_switch_ips: dict[str, str] = {}
         self._deploy_attempted: bool = False
         self._switch_interfaces_cache: dict[str, dict[str, dict]] = {}
         self._switch_interfaces_cache_revisions: dict[str, int] = {}
@@ -306,7 +320,10 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
 
         - If no switch matches the given IP in the fabric.
         """
-        return self.fabric_context.get_switch_id(switch_ip)
+        switch_id = self.fabric_context.get_switch_id(switch_ip)
+        if self.record_interface_mutation is not None:
+            self._interface_mutation_switch_ips[switch_id] = switch_ip
+        return switch_id
 
     def _switch_interfaces(self, switch_id: str) -> dict[str, dict]:
         """
@@ -810,7 +827,8 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         payload_orchestrators: Sequence[NDBaseInterfaceOrchestrator] | None = None,
         payload_models: Sequence[ModelType] | None = None,
         payload_modes: Sequence[str] | None = None,
-    ) -> ResponseType:
+        capture_outcomes: bool = False,
+    ) -> MutationResponseType:
         """Send the 4.3.1 bulk-modify transport for preflighted full PUT bodies.
 
         This low-level method does not build or validate family policy intent. A
@@ -829,6 +847,7 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         Standalone and workflow callers use this for description-only updates
         and explicitly qualified full-policy family updates; other updates
         retain their singular PUT path.
+        Tracked standalone callers request outcomes correlated to their models.
         """
         version = self.rest_send.controller_version or ""
         match = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
@@ -846,6 +865,8 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
             raise ValueError("Bulk interface modify needs a valid mode for each prepared payload.")
         if payload_models is not None and len(payload_models) != len(payloads):
             raise ValueError("Bulk interface modify needs one model for each prepared payload.")
+        if capture_outcomes and payload_models is None:
+            raise ValueError("Bulk interface modify outcomes require one model per prepared payload.")
         if payload_modes is not None and "full" in payload_modes and (payload_orchestrators is None or payload_models is None):
             raise ValueError("Full-policy bulk modify requires aligned family orchestrators and models.")
 
@@ -901,6 +922,14 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
                 or family_orchestrator.fabric_name != self.fabric_name
             ):
                 raise ValueError(f"Bulk interface modify requires shared family context for {switch_id}/{name}.")
+            if capture_outcomes and payload_models is not None:
+                model = payload_models[index]
+                if (
+                    not isinstance(model, family_orchestrator.model_class)
+                    or model.interface_name.casefold() != name.casefold()
+                    or family_orchestrator._resolve_switch_id(model.switch_ip) != switch_id
+                ):
+                    raise ValueError(f"Bulk interface modify model identity differs from payload {switch_id}/{name}.")
             current = snapshot.cached_interface(switch_id, name)
             # TODO(4.3.1) interface-modify-upserts-unpaired-vpc: Recheck
             # whether modify remains an upsert before relaxing this guard.
@@ -960,25 +989,18 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
                 if current_config != proposed_config:
                     raise ValueError(f"Bulk interface modify would omit or alter unrelated policy/config fields for {switch_id}/{name}.")
         recorded = self.rest_send.response_count
+        error = None
+        result = None
         try:
             result = self._request(
                 path=endpoint.path,
                 verb=endpoint.verb,
                 data={"interfaces": list(payloads)},
             )
-        except Exception as error:
-            if self.rest_send.response_count > recorded and self.rest_send.return_code == 207:
-                accepted, _exact = self._bulk_modify_classify_result_pairs(names, peer_switch_ids=peer_switch_ids)
-                for key in names:
-                    if key in accepted:
-                        accepted_switch_id, accepted_name = names[key]
-                        deploy_owners[key]._queue_deploy(accepted_name, accepted_switch_id)
-                if accepted:
-                    raise RuntimeError(
-                        f"Bulk interface modify failed after ND accepted {len(accepted)} of {len(names)} named updates; "
-                        "accepted targets remain queued for deployment."
-                    ) from error
-            raise
+        except Exception as request_error:
+            if self.rest_send.response_count <= recorded or self.rest_send.return_code != 207:
+                raise
+            error = request_error
         finally:
             # Even a transport failure can have committed a subset of the request.
             for switch_id in switch_ids | affected_peer_ids:
@@ -986,13 +1008,48 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
 
         if self.rest_send.return_code != 207:
             raise RuntimeError(f"Bulk interface modify expected HTTP 207, received {self.rest_send.return_code}; update outcomes are uncertain.")
-        accepted, exact = self._bulk_modify_classify_result_pairs(names, peer_switch_ids=peer_switch_ids)
+        if capture_outcomes and self.rest_send.response_count <= recorded:
+            raise RuntimeError("Bulk interface modify had no new HTTP 207 response; update outcomes are uncertain.")
+        statuses, exact = self._bulk_modify_correlate_statuses(self.rest_send.response_current.get("DATA"), names, peer_switch_ids=peer_switch_ids)
+        accepted = {key for key, status in statuses.items() if status == "success"}
         for key in names:
             if key in accepted:
                 accepted_switch_id, accepted_name = names[key]
                 deploy_owners[key]._queue_deploy(accepted_name, accepted_switch_id)
-        if not exact or accepted != set(names):
-            raise RuntimeError(f"Bulk interface modify did not report exact success for all {len(names)} updates; {len(accepted)} were accepted.")
+        message = None
+        if error is not None:
+            message = (
+                f"Bulk interface modify failed after ND accepted {len(accepted)} of {len(names)} named updates; "
+                "accepted targets remain queued for deployment."
+                if accepted
+                else str(error)
+            )
+        elif not exact or accepted != set(names):
+            message = f"Bulk interface modify did not report exact success for all {len(names)} updates; {len(accepted)} were accepted."
+
+        if capture_outcomes and payload_models is not None:
+            outcomes = []
+            outcome_by_status = {"success": MutationOutcome.SUCCEEDED, "failed": MutationOutcome.FAILED}
+            for key, model in zip(names, payload_models):
+                status = statuses.get(key)
+                outcome = outcome_by_status.get(status, MutationOutcome.UNKNOWN)
+                outcomes.append(
+                    MutationResourceOutcome(
+                        model.get_identifier_value(),
+                        outcome,
+                        after_known=outcome is not MutationOutcome.UNKNOWN,
+                        statuses=(status,) if status else (),
+                    )
+                )
+            protocol_errors = () if exact else ("Bulk interface modify response did not exactly cover the requested interfaces",)
+            mutation_result = MutationResult(tuple(outcomes), protocol_errors)
+            if message is not None:
+                raise MutationResultError(message, mutation_result) from error
+            return mutation_result
+        if error is not None and not accepted:
+            raise error
+        if message is not None:
+            raise RuntimeError(message) from error
         return result
 
     def _bulk_modify_classify_result_pairs(
@@ -1002,12 +1059,23 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         peer_switch_ids: Mapping[tuple[str, str], str] | None = None,
     ) -> tuple[set[tuple[str, str]], bool]:
         """Retain exact switch/name successes, validating vPC peer IDs when echoed."""
-        data = self.rest_send.response_current.get("DATA")
+        statuses, exact = NDBaseInterfaceOrchestrator._bulk_modify_correlate_statuses(
+            self.rest_send.response_current.get("DATA"), requested, peer_switch_ids=peer_switch_ids
+        )
+        return {key for key, status in statuses.items() if status == "success"}, exact
+
+    @staticmethod
+    def _bulk_modify_correlate_statuses(
+        data: object,
+        requested: Mapping[tuple[str, str], tuple[str, str]],
+        *,
+        peer_switch_ids: Mapping[tuple[str, str], str] | None = None,
+    ) -> tuple[dict[tuple[str, str], str | None], bool]:
+        """Correlate status rows to unique requested identities."""
         rows = data.get("results") if isinstance(data, dict) else None
         if not isinstance(rows, list):
-            return set(), False
-        seen: set[tuple[str, str]] = set()
-        accepted: set[tuple[str, str]] = set()
+            return {}, False
+        statuses: dict[tuple[str, str], str | None] = {}
         switch_ids = {switch_id for switch_id, _name in requested}
         exact = True
         for row in rows:
@@ -1052,14 +1120,14 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
             if key not in requested:
                 exact = False
                 continue
-            if key in seen:
+            if key in statuses:
                 exact = False
-                accepted.discard(key)
+                statuses[key] = None
                 continue
-            seen.add(key)
-            if str(row.get("status") or "").strip().casefold() == "success":
-                accepted.add(key)
-        return accepted, exact and seen == set(requested)
+            raw_status = row.get("status")
+            status = raw_status.strip().casefold() if isinstance(raw_status, str) else None
+            statuses[key] = status if status in ("success", "failed") else None
+        return statuses, exact and statuses.keys() == requested.keys()
 
     def _bulk_modify_classify_results(self, requested: Mapping[str, str], switch_id: str) -> tuple[set[str], bool]:
         """Compatibility wrapper for one-switch callers and result checks."""
@@ -2410,17 +2478,74 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         api_endpoint.fabric_name = self.fabric_name
         payload = {"interfaces": [{"interfaceName": name, "switchId": switch_id} for name, switch_id in pairs]}
         self._discover_pending_preview_derived_identities(pairs)
-        result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload)
-        deploy_return_code = self.rest_send.return_code
-        if deploy_return_code == 207:
-            # TODO(4.3.1) deploy-207-incomplete-success-results
-            deploy_confirmed, deploy_error = self._classify_deploy_results(result, pairs)
-            if deploy_error is not None:
-                raise RuntimeError(f"Deploy multi-status response is contradictory for {pairs}: {deploy_error}")
-            if not deploy_confirmed:
-                verification_pairs = self._preview_verification_pairs(pairs)
-                self._verify_deployed_pairs_with_preview(verification_pairs, payload)
+        recorder = self.record_interface_mutation
+        identifiers = self._interface_action_identifiers(pairs) if recorder is not None else ()
+        recorded = self.rest_send.response_count if recorder is not None else 0
+        receipt = None
+        attempts: Sequence[MutationAttempt] = ()
+        try:
+            with self.rest_send.capture_mutation_attempts(include_deploy=True) if recorder is not None else nullcontext(()) as attempts:
+                try:
+                    result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload)
+                finally:
+                    if recorder is not None:
+                        receipt = self._fresh_interface_multistatus(pairs, identifiers, recorded)
+            if self.rest_send.return_code == 207:
+                # TODO(4.3.1) deploy-207-incomplete-success-results
+                deploy_confirmed, deploy_error = self._classify_deploy_results(result, pairs)
+                if deploy_error is not None:
+                    raise RuntimeError(f"Deploy multi-status response is contradictory for {pairs}: {deploy_error}")
+                if not deploy_confirmed:
+                    verification_pairs = self._preview_verification_pairs(pairs)
+                    self._verify_deployed_pairs_with_preview(verification_pairs, payload)
+        except Exception as error:
+            if recorder is not None:
+                recorder(MutationOperation.DEPLOY, identifiers, receipt, attempts, error)
+            raise
+        if recorder is not None:
+            receipt = MutationResult(tuple(MutationResourceOutcome(identifier, MutationOutcome.SUCCEEDED) for identifier in identifiers))
+            recorder(MutationOperation.DEPLOY, identifiers, receipt, attempts, None)
         return result
+
+    def _interface_action_identifiers(self, pairs: Sequence[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+        """Use the module's model identities without a second inventory read."""
+        return tuple((self._interface_mutation_switch_ips[switch_id], name.lower()) for name, switch_id in pairs)
+
+    def _fresh_interface_multistatus(self, pairs: Sequence[tuple[str, str]], identifiers: Sequence[tuple[str, str]], recorded: int) -> MutationResult | None:
+        """Preserve only uniquely matched acknowledgement rows from this action."""
+        if self.rest_send.response_count <= recorded or self.rest_send.return_code != 207:
+            return None
+        body = self.rest_send.response_current.get("DATA")
+        rows = body.get("results") if isinstance(body, Mapping) else None
+        expected = {self._normalized_interface_pair(name, switch_id) for name, switch_id in pairs}
+        statuses: dict[tuple[str, str], list[str]] = defaultdict(list)
+        malformed = False
+        for row in rows if isinstance(rows, list) else ():
+            pair = self._normalized_interface_pair(row.get("interfaceName"), row.get("switchId")) if isinstance(row, Mapping) else None
+            if pair is None or pair not in expected:
+                malformed = True
+                continue
+            status = row.get("status")
+            statuses[pair].append(status.strip().lower() if isinstance(status, str) else "")
+        outcomes = []
+        for (name, switch_id), identifier in zip(pairs, identifiers):
+            pair = self._normalized_interface_pair(name, switch_id)
+            matched = statuses.get(pair, []) if pair is not None else []
+            outcome = MutationOutcome.UNKNOWN
+            if matched == ["success"]:
+                outcome = MutationOutcome.SUCCEEDED
+            elif matched == ["failed"]:
+                outcome = MutationOutcome.FAILED
+            outcomes.append(
+                MutationResourceOutcome(
+                    identifier,
+                    outcome,
+                    after_known=outcome is not MutationOutcome.UNKNOWN,
+                    statuses=tuple(status for status in matched if status in ("success", "failed")),
+                )
+            )
+        errors = ("Unexpected or malformed interface acknowledgement",) if malformed else ()
+        return MutationResult(tuple(outcomes), errors)
 
     def _preview_verification_pairs(self, pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
         """Return identities whose preview convergence proves the submitted deployment.
@@ -2695,6 +2820,8 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         """
         if not self._pending_removes:
             return None
+        if self.record_interface_mutation is not None:
+            return self._remove_pending_with_receipt()
         submitted = list(self._pending_removes)
         recorded = self.rest_send.response_count
         try:
@@ -2711,6 +2838,37 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
             if accepted:
                 msg += f" The controller accepted the removal of {accepted} from the same request; their deploy stays queued."
             raise RuntimeError(msg) from e
+
+    def _remove_pending_with_receipt(self) -> ResponseType:
+        """Keep every removal without exact acceptance out of the deploy scope."""
+        recorder = self.record_interface_mutation
+        assert recorder is not None
+        submitted = list(self._pending_removes)
+        identifiers = self._interface_action_identifiers(submitted)
+        recorded = self.rest_send.response_count
+        failure = None
+        result = None
+        with self.rest_send.capture_mutation_attempts() as attempts:
+            try:
+                result = self._remove_interfaces()
+            except Exception as error:  # The acknowledgement may prove a subset despite aggregate failure.
+                failure = error
+        receipt = self._fresh_interface_multistatus(submitted, identifiers, recorded)
+        if receipt is not None:
+            accepted = {pair for pair, outcome in zip(submitted, receipt.outcomes) if outcome.outcome is MutationOutcome.SUCCEEDED}
+            self._pending_removes = [pair for pair in submitted if pair not in accepted]
+        else:
+            accepted = set()
+        if failure is None and (self._pending_removes or (receipt is not None and receipt.protocol_errors)):
+            failure = RuntimeError("Controller did not return exact removal acknowledgements for the request")
+        recorder(MutationOperation.DELETE, identifiers, receipt, attempts, failure)
+        if failure is not None:
+            message = f"Bulk remove failed for interfaces {self._pending_removes}: {failure}"
+            if accepted:
+                accepted_in_order = [pair for pair in submitted if pair in accepted]
+                message += f" The controller accepted the removal of {accepted_in_order} from the same request; their deploy stays queued."
+            raise RuntimeError(message) from failure
+        return result
 
     def remove_pending_queue(self, queue_name: str) -> ResponseType | None:
         """Flush one named deferred delete queue.

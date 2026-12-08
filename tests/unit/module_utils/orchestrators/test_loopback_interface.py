@@ -27,6 +27,7 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
+from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.loopback_interface import (
     CsrLoopbackPolicyModel,
@@ -39,6 +40,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.loopbac
     XeLoopbackNetworkOSModel,
     XeLoopbackPolicyModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import BulkCreateGroupKey, BulkCreateItem, NDBaseInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.loopback_interface import LoopbackInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
@@ -3018,6 +3020,169 @@ def test_loopback_interface_01120() -> None:
     assert deployed == [("loopback30", SWITCH_A)]
     assert rest_send.path == "/api/v1/manage/fabrics/fabric_1/interfaceActions/deploy"
     assert rest_send.committed_payload == {"interfaces": [{"interfaceName": "loopback30", "switchId": SWITCH_A}]}
+
+
+@pytest.mark.parametrize(
+    "fixture_number,suffixes,interface_count,confirmed,uncertain,phase_results,wrong_cleanup_switch",
+    [
+        pytest.param(
+            "01000",
+            "abcd",
+            2,
+            [30, 31],
+            [],
+            {
+                30: {"placeholder": "succeeded", "conversion": "succeeded"},
+                31: {"placeholder": "succeeded", "conversion": "succeeded"},
+            },
+            False,
+            id="conversions-succeed",
+        ),
+        pytest.param(
+            "01020",
+            "abcde",
+            3,
+            [30],
+            [],
+            {
+                30: {"placeholder": "succeeded", "conversion": "succeeded"},
+                31: {"placeholder": "succeeded", "conversion": "unknown", "cleanup": "succeeded"},
+                32: {"placeholder": "succeeded", "conversion": "not_attempted", "cleanup": "succeeded"},
+            },
+            False,
+            id="conversion-fails-cleanup-confirmed",
+        ),
+        pytest.param(
+            "01020",
+            "abcde",
+            3,
+            [30],
+            [31],
+            {
+                30: {"placeholder": "succeeded", "conversion": "succeeded"},
+                31: {"placeholder": "succeeded", "conversion": "unknown", "cleanup": "unknown"},
+                32: {"placeholder": "succeeded", "conversion": "not_attempted", "cleanup": "succeeded"},
+            },
+            True,
+            id="receipt-from-wrong-switch-does-not-prove-cleanup",
+        ),
+        pytest.param(
+            "01040",
+            "abcd",
+            2,
+            [],
+            [31],
+            {
+                30: {"placeholder": "succeeded", "conversion": "unknown", "cleanup": "succeeded"},
+                31: {"placeholder": "succeeded", "conversion": "not_attempted", "cleanup": "failed"},
+            },
+            False,
+            id="partial-cleanup-keeps-snapshot-unknown",
+        ),
+        pytest.param(
+            "01060",
+            "abc",
+            2,
+            [],
+            [],
+            {30: {"placeholder": "succeeded", "cleanup": "succeeded"}, 31: {"placeholder": "failed"}},
+            False,
+            id="partial-placeholder-creation-rolled-back",
+        ),
+    ],
+)
+def test_state_machine_reconciles_mpls_create_and_rollback(
+    monkeypatch, fixture_number, suffixes, interface_count, confirmed, uncertain, phase_results, wrong_cleanup_switch
+) -> None:
+    """Fold the existing MPLS requests into confirmed state, with no extra read or deploy."""
+    rest_send = _mpls_rest_send(f"test_loopback_interface_{fixture_number}", suffixes, state="merged")
+    if wrong_cleanup_switch:
+        responses = [responses_loopback_interface(f"test_loopback_interface_{fixture_number}{suffix}") for suffix in suffixes]
+        last = responses[-1]
+        first_row, second_row = last["DATA"]["results"]
+        responses[-1] = {**last, "DATA": {"results": [{**first_row, "switchId": SWITCH_B}, second_row]}}
+        rest_send.sender.gen = ResponseGenerator(iter(responses))
+    instance = LoopbackInterfaceOrchestrator(rest_send=rest_send)
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "query_all", lambda _instance: [])
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight_create", lambda _instance, _items: None)
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight", lambda _instance, _items: None)
+    models = [_build_mpls_loopback_model(interface_name=f"loopback{number}") for number in range(30, 30 + interface_count)]
+    module = MockAnsibleModule()
+    module.params = {"state": "merged", "config": [model.to_config() for model in models]}
+    machine = NDStateMachine(module=module, model_orchestrator=instance, defer_interface_mutation_outcomes=True)
+
+    if fixture_number == "01000":
+        machine.manage_state()
+    else:
+        with pytest.raises(NDStateMachineError, match="mplsLoopback create failed") as exc_info:
+            machine.manage_state()
+        if wrong_cleanup_switch:
+            assert "Removed the placeholder loopback(s) ['loopback32']" in str(exc_info.value)
+            assert "Could not confirm removal of the placeholder loopback(s) ['loopback31']" in str(exc_info.value)
+    machine.finalize_mutation_outcomes()
+
+    output = machine.output.format()
+    expected_names = [f"loopback{number}" for number in confirmed]
+    assert output["changed"] is bool(confirmed or uncertain)
+    assert [item.interface_name for item in machine.sent] == expected_names
+    assert instance.pending_deploys == tuple((name, SWITCH_A) for name in expected_names)
+    assert rest_send.response_count == len(suffixes)
+    assert output["unknown_identifiers"] == [("192.168.12.151", f"loopback{number}") for number in uncertain]
+    if uncertain:
+        assert output["after_status"] == "unknown"
+        assert "after" not in output and "diff" not in output
+        for item in output["action_results"]:
+            if item["identifier"] in output["unknown_identifiers"]:
+                assert item["effect_confirmed"] is True
+                assert item["after_known"] is False
+    else:
+        assert [group["interface_name"] for group in output["after"]] == expected_names
+    assert {
+        int(record["identifier"][1].removeprefix("loopback")): {item["phase"]: item["outcome"] for item in record["correlation"]}
+        for record in output["action_results"]
+    } == phase_results
+
+
+@pytest.mark.parametrize("ambiguous_ack", ["missing", "wrong_switch", "duplicate"])
+def test_state_machine_does_not_convert_or_remove_unconfirmed_mpls_placeholders(monkeypatch, ambiguous_ack) -> None:
+    """A successful aggregate 207 must acknowledge each requested identity before conversion."""
+    switches, placeholder_post, cleanup = [responses_loopback_interface(f"test_loopback_interface_01060{suffix}") for suffix in "abc"]
+    accepted, second_row = placeholder_post["DATA"]["results"]
+    second_row = {**second_row, "status": "success"}
+    rows = [accepted]
+    if ambiguous_ack == "wrong_switch":
+        rows.append({**second_row, "switchId": SWITCH_B})
+    if ambiguous_ack == "duplicate":
+        rows.extend((second_row, second_row))
+    placeholder_post = {**placeholder_post, "DATA": {"results": rows}}
+    rest_send = _build_rest_send(ResponseGenerator(iter([switches, placeholder_post, cleanup])), state="merged")
+    instance = LoopbackInterfaceOrchestrator(rest_send=rest_send)
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "query_all", lambda _instance: [])
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight_create", lambda _instance, _items: None)
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight", lambda _instance, _items: None)
+    models = [_build_mpls_loopback_model(interface_name=f"loopback{number}") for number in (30, 31)]
+    module = MockAnsibleModule()
+    module.params = {"state": "merged", "config": [model.to_config() for model in models]}
+    machine = NDStateMachine(module=module, model_orchestrator=instance, defer_interface_mutation_outcomes=True)
+
+    with pytest.raises(NDStateMachineError, match="Placeholder create did not report an exact success for each loopback"):
+        machine.manage_state()
+    machine.finalize_mutation_outcomes()
+
+    output = machine.output.format()
+    assert rest_send.response_count == 3
+    assert rest_send.path == REMOVE_PATH
+    assert rest_send.committed_payload == _remove_body(SWITCH_A, "loopback30")
+    assert instance.pending_deploys == ()
+    assert not machine.sent
+    assert output["changed"] is False
+    assert output["after_status"] == "unknown"
+    assert "after" not in output and "diff" not in output
+    assert output["unknown_identifiers"] == [("192.168.12.151", "loopback31")]
+    accepted, unknown = output["action_results"]
+    assert accepted["correlation"] == [{"phase": "placeholder", "outcome": "succeeded"}, {"phase": "cleanup", "outcome": "succeeded"}]
+    assert unknown["correlation"] == [{"phase": "placeholder", "outcome": "unknown"}]
+    assert unknown["effect_confirmed"] is False
 
 
 # =============================================================================

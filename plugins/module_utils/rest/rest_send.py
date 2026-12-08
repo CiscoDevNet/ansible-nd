@@ -152,6 +152,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self.mutation_attempt_count = 0
         self.deployment_attempt_count = 0
         self._mutation_attempts: list[MutationAttempt] | None = None
+        self._capture_deploy_attempts = False
         self.performance_profile = None
 
         # See save_settings() and restore_settings()
@@ -363,7 +364,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
         request_path = str(self.path or "")
         deployment = self.verb != HttpVerbEnum.GET and "interfaceActions/deploy" in request_path
         mutation = self.verb != HttpVerbEnum.GET and not deployment and "interfaceActions/preview" not in request_path
-        capture = self._mutation_attempts if mutation else None
+        capture = self._mutation_attempts if mutation or (deployment and self._capture_deploy_attempts) else None
         request_number = capture[-1].request_number + 1 if capture else 1
         success = False
         attempts = 0
@@ -456,15 +457,18 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self._payload = None
 
     @contextmanager
-    def capture_mutation_attempts(self) -> Iterator[list[MutationAttempt]]:
+    def capture_mutation_attempts(self, *, include_deploy: bool = False) -> Iterator[list[MutationAttempt]]:
         """Collect individual attempts without changing terminal response history."""
         previous = self._mutation_attempts
+        previous_deploy = self._capture_deploy_attempts
         capture: list[MutationAttempt] = []
         self._mutation_attempts = capture
+        self._capture_deploy_attempts = include_deploy
         try:
             yield capture
         finally:
             self._mutation_attempts = previous
+            self._capture_deploy_attempts = previous_deploy
 
     def _mutation_attempt(self, request_number: int, attempt_number: int, handoffs_before: int | None, response: dict[str, Any] | None) -> MutationAttempt:
         if isinstance(response, dict):

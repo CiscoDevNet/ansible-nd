@@ -690,7 +690,7 @@ after:
   - The resulting interface configuration after reconciliation, structured the same as O(config).
   - In check mode, this is the configuration that would result if the module ran outside check mode.
   - For O(state=gathered), this is an empty list because no reconciliation is performed.
-  returned: always
+  returned: when the interface configuration is known or the module runs in check mode
   type: list
   elements: dict
   sample:
@@ -715,7 +715,7 @@ gathered:
   elements: dict
 diff:
   description: The per-interface difference between C(before) and C(after).
-  returned: when O(state) is not V(gathered)
+  returned: when O(state) is not V(gathered) and the interface configuration can be determined
   type: list
   elements: dict
   sample:
@@ -725,6 +725,21 @@ diff:
       network_os:
         policy:
           ip: 10.1.1.2
+after_status:
+  description: Whether the final controller intent is C(confirmed) or C(unknown).
+  returned: after an attempted write
+  type: str
+action_results:
+  description:
+  - Outcomes by switch address and interface name for configuration operations and deployment.
+  - Deployment outcome is separate from whether the controller accepted the configuration.
+  returned: after an attempted write
+  type: list
+  elements: dict
+may_have_changed:
+  description: Whether a configuration or deployment request could have taken effect without confirmation.
+  returned: after an attempted write
+  type: bool
 proposed:
   description: The configuration the module proposed to apply, before reconciliation with the controller.
   returned: when O(state) is not V(gathered) and O(output_level) is V(info) or V(debug)
@@ -807,6 +822,7 @@ def main():
         nd_state_machine = NDStateMachine(
             module=module,
             model_orchestrator=LoopbackInterfaceOrchestrator,
+            defer_interface_mutation_outcomes=True,
         )
         # Narrow type from NDBaseOrchestrator to NDBaseInterfaceOrchestrator so that
         # interface-specific attributes (deploy, remove_pending, deploy_pending) are
@@ -829,6 +845,7 @@ def main():
             nd_state_machine.model_orchestrator.remove_pending()
             nd_state_machine.model_orchestrator.deploy_pending()
 
+        nd_state_machine.finalize_mutation_outcomes()
         module.exit_json(**nd_state_machine.output.format_with_verbosity(verbosity, nd_state_machine.results))
 
     except Exception as e:  # pylint: disable=broad-except

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from ansible.module_utils.connection import ConnectionError as AnsibleConnectionError
 from ansible_collections.cisco.nd.plugins.module_utils.rest import rest_send, sender_nd
-from ansible_collections.cisco.nd.plugins.modules import nd_fabric_update_group, nd_local_user
+from ansible_collections.cisco.nd.plugins.modules import nd_fabric_update_group, nd_interface_loopback, nd_local_user
 from ansible_collections.cisco.nd.tests.unit.module_utils.mock_ansible_module import MockAnsibleModule
 
 
@@ -22,15 +22,18 @@ class _ModuleExit(SystemExit):
 
 class _CapturingModule(MockAnsibleModule):
     _socket_path = "/unused/fake-ansible-socket"
+    _verbosity = 0
 
-    def __init__(self, config, ignore_errors, *, state="merged"):
+    def __init__(self, config, ignore_errors, *, state="merged", check_mode=False, deploy=False):
         super().__init__()
+        self.check_mode = check_mode
         self.params = {
             "state": state,
             "config": config,
             "output_level": "normal",
             "ignore_errors": ignore_errors,
             "fabric_name": "fabric_1",
+            "config_actions": {"deploy": deploy},
         }
 
     def exit_json(self, **output):
@@ -40,7 +43,7 @@ class _CapturingModule(MockAnsibleModule):
         raise _ModuleExit(True, {"msg": msg, **output})
 
 
-def _run_module(monkeypatch, module, config, ignore_errors, send, *, state="merged"):
+def _run_module(monkeypatch, module, config, ignore_errors, send, *, state="merged", check_mode=False, deploy=False):
     """Run the real module, sender, response handler and state machine without a controller."""
 
     class _SimulatedConnection:
@@ -50,10 +53,13 @@ def _run_module(monkeypatch, module, config, ignore_errors, send, *, state="merg
         def set_params(self, _params):
             pass
 
+        def get_version(self, _product):
+            return "4.3.1.175"
+
         def send_request(self, verb, path, payload=None):
             return send(verb, path, json.loads(payload) if payload is not None else None)
 
-    monkeypatch.setattr(module, "AnsibleModule", lambda **_kwargs: _CapturingModule(config, ignore_errors, state=state))
+    monkeypatch.setattr(module, "AnsibleModule", lambda **_kwargs: _CapturingModule(config, ignore_errors, state=state, check_mode=check_mode, deploy=deploy))
     monkeypatch.setattr(sender_nd, "Connection", _SimulatedConnection)
     with pytest.raises(_ModuleExit) as result:
         module.main()
@@ -62,6 +68,220 @@ def _run_module(monkeypatch, module, config, ignore_errors, send, *, state="merg
 
 def _response(code, message, data):
     return {"RETURN_CODE": code, "MESSAGE": message, "DATA": data}
+
+
+@pytest.fixture
+def loopback_inventory(monkeypatch):
+    switch_ids = {"192.0.2.1": "FDO1", "192.0.2.2": "FDO2"}
+    context = SimpleNamespace(
+        fabric_name="fabric_1",
+        switch_map=switch_ids,
+        get_switch_id=switch_ids.__getitem__,
+        get_platform_type=lambda _ip: None,
+        validate_for_mutation=lambda: None,
+    )
+    orchestrator = nd_interface_loopback.LoopbackInterfaceOrchestrator
+    monkeypatch.setattr(orchestrator, "fabric_context", property(lambda _self: context))
+    monkeypatch.setattr(orchestrator, "validate_switches_capable", lambda _self, _items: None)
+    monkeypatch.setattr(nd_interface_loopback, "setup_logging", lambda _module: None)
+
+    def inventory_response(path):
+        switch_id, collection = path.split("?", 1)[0].rsplit("/", 2)[-2:]
+        assert collection == "interfaces"
+        row = {
+            "switchId": switch_id,
+            "interfaceName": "loopback201",
+            "interfaceType": "loopback",
+            "configData": {
+                "mode": "managed",
+                "networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "loopback", "description": "before", "ip": "10.1.1.1/32"}},
+            },
+        }
+        return _response(200, "OK", {"interfaces": [row]})
+
+    return inventory_response
+
+
+def _loopback_config(*switch_ips, description=None):
+    config = [{"switch_ip": switch_ip, "interface_name": "loopback201"} for switch_ip in switch_ips]
+    if description is not None:
+        for entry in config:
+            entry["config_data"] = {"network_os": {"network_os_type": "nx-os", "policy": {"policy_type": "loopback", "description": description}}}
+    return config
+
+
+def _interface_ack(interface, status="success"):
+    return {"interfaceName": interface["interfaceName"], "switchId": interface["switchId"], "status": status}
+
+
+@pytest.mark.parametrize("second_ack", ["failed", None], ids=["known-rejection", "missing-acknowledgement"])
+def test_loopback_bulk_update_reports_only_exact_outcomes(loopback_inventory, monkeypatch, second_ack):
+    writes = []
+
+    def send(verb, path, payload):
+        if verb == "GET":
+            return loopback_inventory(path)
+        writes.append((verb, path.rsplit("/", 1)[-1]))
+        first, second = payload["interfaces"]
+        assert [entry["switchId"] for entry in (first, second)] == ["FDO1", "FDO2"]
+        rows = [{"name": f"{first['switchId']}~{first['interfaceName']}", "status": "success"}]
+        if second_ack:
+            rows.append({"name": f"{second['switchId']}:{second['interfaceName']}", "status": second_ack})
+        return _response(207, "Multi-Status", {"results": rows})
+
+    config = _loopback_config("192.0.2.1", "192.0.2.2", description="after")
+    result = _run_module(monkeypatch, nd_interface_loopback, config, False, send)
+    output = result.output
+
+    assert writes == [("POST", "modify")], output.get("msg")
+    assert result.failed and output["changed"]
+    assert [action["outcome"] for action in output["action_results"]] == ["succeeded", second_ack or "unknown"]
+    if second_ack is None:
+        assert output["unknown_identifiers"] == [("192.0.2.2", "loopback201")]
+        assert "after" not in output and "diff" not in output
+    else:
+        assert output["after_status"] == "confirmed"
+        assert [row["config_data"]["network_os"]["policy"]["description"] for row in output["after"]] == ["after", "before"]
+
+
+@pytest.mark.parametrize("lose_receipt", [False, True], ids=["acknowledged", "response-lost"])
+def test_loopback_single_update_falls_back_to_put(loopback_inventory, monkeypatch, lose_receipt):
+    writes = []
+
+    def send(verb, path, payload):
+        if verb == "GET":
+            return loopback_inventory(path)
+        writes.append((verb, path.rsplit("/", 1)[-1]))
+        assert payload["switchId"] == "FDO1"
+        if lose_receipt:
+            raise AnsibleConnectionError("response lost after PUT")
+        return _response(200, "OK", {})
+
+    result = _run_module(monkeypatch, nd_interface_loopback, _loopback_config("192.0.2.1", description="after"), False, send)
+    output = result.output
+
+    assert writes == [("PUT", "loopback201")], output.get("msg")
+    assert result.failed is lose_receipt
+    assert output["changed"] is not lose_receipt
+    (action,) = output["action_results"]
+    assert action["outcome"] == ("unknown" if lose_receipt else "succeeded")
+    assert output["after_status"] == ("unknown" if lose_receipt else "confirmed")
+
+
+@pytest.mark.parametrize("remove_second", ["failed", None], ids=["explicit-rejection", "missing-acknowledgement"])
+def test_loopback_removal_failure_deploys_only_confirmed_removal(loopback_inventory, monkeypatch, remove_second):
+    writes = []
+
+    def send(verb, path, payload):
+        if verb == "GET":
+            return loopback_inventory(path)
+        action = path.rsplit("/", 1)[-1]
+        interfaces = payload["interfaces"]
+        writes.append((action, [row["switchId"] for row in interfaces]))
+        rows = [_interface_ack(interfaces[0])]
+        if action == "remove" and remove_second:
+            rows.append(_interface_ack(interfaces[1], remove_second))
+        return _response(207, "Multi-Status", {"results": rows})
+
+    config = _loopback_config("192.0.2.1", "192.0.2.2")
+    result = _run_module(monkeypatch, nd_interface_loopback, config, False, send, state="deleted", deploy=True)
+    output = result.output
+
+    assert writes == [("remove", ["FDO1", "FDO2"]), ("deploy", ["FDO1"])], output.get("msg")
+    assert result.failed and output["changed"]
+    remove_a, remove_b, deploy_a = output["action_results"]
+    assert (remove_a["operation"], remove_a["outcome"]) == ("delete", "succeeded")
+    assert (remove_b["operation"], remove_b["outcome"]) == ("delete", remove_second or "unknown")
+    assert (deploy_a["operation"], deploy_a["outcome"]) == ("deploy", "succeeded")
+    if remove_second:
+        assert output["after_status"] == "confirmed"
+        assert [row["switch_ip"] for row in output["after"]] == ["192.0.2.2"]
+    else:
+        assert output["after_status"] == "unknown"
+        assert "after" not in output and "diff" not in output
+
+
+@pytest.mark.parametrize("check_mode,deploy", [(False, False), (False, True), (True, True)], ids=["staged", "deploy-response-lost", "check-mode"])
+def test_loopback_delete_distinguishes_removal_from_deploy(loopback_inventory, monkeypatch, check_mode, deploy):
+    writes = []
+
+    def send(verb, path, payload):
+        if verb == "GET":
+            return loopback_inventory(path)
+        action = path.rsplit("/", 1)[-1]
+        writes.append(action)
+        if action == "deploy":
+            raise AnsibleConnectionError("response lost after deploy")
+        (interface,) = payload["interfaces"]
+        return _response(207, "Multi-Status", {"results": [_interface_ack(interface)]})
+
+    result = _run_module(monkeypatch, nd_interface_loopback, _loopback_config("192.0.2.1"), False, send, state="deleted", check_mode=check_mode, deploy=deploy)
+    output = result.output
+
+    assert output["changed"] and output["after"] == []
+    if check_mode:
+        assert not result.failed and not writes and "action_results" not in output
+        return
+    assert writes == (["remove", "deploy"] if deploy else ["remove"]), output.get("msg")
+    assert result.failed is deploy
+    assert output["after_status"] == "confirmed"
+    assert [(row["operation"], row["outcome"]) for row in output["action_results"]] == (
+        [("delete", "succeeded"), ("deploy", "unknown")] if deploy else [("delete", "succeeded")]
+    )
+
+
+def test_loopback_canonical_ios_xe_removal_reconciles_model_identity(loopback_inventory, monkeypatch):
+    def send(verb, path, payload):
+        if verb == "GET":
+            response = loopback_inventory(path)
+            (interface,) = response["DATA"]["interfaces"]
+            interface["interfaceName"] = "Loopback201"
+            interface["configData"]["networkOS"] = {"networkOSType": "ios-xe", "policy": {"policyType": "iosXeLoopback"}}
+            interface["operData"] = {"operationalStatus": "up"}
+            return response
+        assert path.endswith("/remove")
+        (interface,) = payload["interfaces"]
+        assert interface["interfaceName"] == "Loopback201"
+        return _response(207, "Multi-Status", {"results": [_interface_ack(interface)]})
+
+    result = _run_module(monkeypatch, nd_interface_loopback, _loopback_config("192.0.2.1"), False, send, state="deleted")
+
+    assert not result.failed, result.output.get("msg")
+    assert result.output["after"] == []
+    (removal,) = result.output["action_results"]
+    assert removal["identifier"] == ("192.0.2.1", "loopback201")
+
+
+@pytest.mark.parametrize("deploy_outcome", ["changed", "no-op", "lost-response"])
+def test_loopback_no_diff_replay_journals_deploy_but_not_preview(loopback_inventory, monkeypatch, deploy_outcome):
+    requests = []
+
+    def send(verb, path, payload):
+        if verb == "GET":
+            return loopback_inventory(path)
+        action = path.rsplit("/", 1)[-1]
+        requests.append(action)
+        (interface,) = payload["interfaces"]
+        row = _interface_ack(interface)
+        if action == "preview":
+            row["combinedConfigs"] = [{"configType": "pending", "lines": 1, "config": "description before"}]
+            return _response(207, "Multi-Status", {"configurationDiffs": [row]})
+        if deploy_outcome == "lost-response":
+            raise AnsibleConnectionError("response lost after replay deploy")
+        response = _response(207, "Multi-Status", {"results": [row]})
+        if deploy_outcome == "no-op":
+            response["modified"] = "false"
+        return response
+
+    result = _run_module(monkeypatch, nd_interface_loopback, _loopback_config("192.0.2.1"), False, send, deploy=True)
+    output = result.output
+
+    assert requests == ["preview", "deploy"], output.get("msg")
+    assert result.failed is (deploy_outcome == "lost-response")
+    assert output["changed"] is (deploy_outcome == "changed")
+    assert output["after"] == output["before"]
+    (action,) = output["action_results"]
+    assert (action["operation"], action["outcome"]) == ("deploy", "unknown" if result.failed else "succeeded")
 
 
 @pytest.fixture

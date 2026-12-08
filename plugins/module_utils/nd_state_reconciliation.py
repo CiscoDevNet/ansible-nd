@@ -20,11 +20,12 @@ if TYPE_CHECKING:
 
 
 class MutationOperation(str, Enum):
-    """A requested state transition, not an HTTP method."""
+    """A configuration or deployment operation."""
 
     CREATE = "create"
     UPDATE = "update"
     DELETE = "delete"
+    DEPLOY = "deploy"
 
 
 class MutationOutcome(str, Enum):
@@ -69,6 +70,7 @@ class MutationResourceOutcome:
     identifier: Any
     outcome: MutationOutcome
     after_known: bool
+    retry_reconciled: bool
     _statuses: tuple[Any, ...] = field(repr=False)
     _messages: tuple[Any, ...] = field(repr=False)
     _evidence: tuple[Any, ...] = field(repr=False)
@@ -79,6 +81,7 @@ class MutationResourceOutcome:
         outcome: MutationOutcome,
         *,
         after_known: bool = True,
+        retry_reconciled: bool = False,
         statuses: Iterable[Any] = (),
         messages: Iterable[Any] = (),
         evidence: Iterable[Any] = (),
@@ -86,6 +89,7 @@ class MutationResourceOutcome:
         object.__setattr__(self, "identifier", deepcopy(identifier))
         object.__setattr__(self, "outcome", outcome)
         object.__setattr__(self, "after_known", after_known)
+        object.__setattr__(self, "retry_reconciled", retry_reconciled)
         object.__setattr__(self, "_statuses", tuple(deepcopy(tuple(statuses))))
         object.__setattr__(self, "_messages", tuple(deepcopy(tuple(messages))))
         object.__setattr__(self, "_evidence", tuple(deepcopy(tuple(evidence))))
@@ -195,9 +199,9 @@ class MutationCheckpoint:
             if key in recovered_models and (not items or (len(items) == 1 and items[0].outcome is MutationOutcome.UNKNOWN)):
                 normalized.append(MutationResourceOutcome(key, MutationOutcome.SUCCEEDED))
                 continue
-            if len(items) == 1 and items[0].outcome in (MutationOutcome.SUCCEEDED, MutationOutcome.FAILED, MutationOutcome.UNKNOWN):
+            if len(items) == 1 and isinstance(items[0].outcome, MutationOutcome):
                 item = items[0]
-                if unresolved_retry and item.outcome is MutationOutcome.FAILED:
+                if unresolved_retry and item.outcome is MutationOutcome.FAILED and not item.retry_reconciled:
                     # A rejection of the final attempt does not settle an earlier attempt for this target.
                     item = MutationResourceOutcome(key, MutationOutcome.UNKNOWN, statuses=item.statuses, messages=item.messages, evidence=item.evidence)
                 normalized.append(item)
@@ -225,14 +229,14 @@ class MutationCheckpoint:
                 for effect in self.effects
             )
         unknown = bool(errors) or MutationOutcome.UNKNOWN in states or any(not item.after_known for item in normalized)
-        aggregate = MutationOutcome.UNKNOWN if unknown else (MutationOutcome.FAILED if MutationOutcome.FAILED in states else MutationOutcome.SUCCEEDED)
+        unsuccessful = states & {MutationOutcome.FAILED, MutationOutcome.UNKNOWN, MutationOutcome.NOT_ATTEMPTED}
+        aggregate = MutationOutcome.UNKNOWN if unknown else (MutationOutcome.FAILED if unsuccessful else MutationOutcome.SUCCEEDED)
         self.resource_outcomes = tuple(normalized)
         self.resolve(
             aggregate,
             changed=MutationOutcome.SUCCEEDED in states,
             may_have_changed=unknown,
-            error="; ".join(errors)
-            or ("One or more resource effects failed or are unknown" if states & {MutationOutcome.FAILED, MutationOutcome.UNKNOWN} else None),
+            error="; ".join(errors) or ("One or more resource effects could not be confirmed" if unsuccessful else None),
         )
 
     @property

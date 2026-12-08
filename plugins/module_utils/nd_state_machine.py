@@ -42,11 +42,12 @@ from ansible_collections.cisco.nd.plugins.module_utils.nd_state_reconciliation i
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base import (
     NDBaseOrchestrator,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import NDBaseInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types import MutationResponseType
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import (
     ResponseHandler,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
+from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import MutationAttempt, RestSend
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
 from ansible_collections.cisco.nd.plugins.module_utils.rest.sender_nd import Sender
 
@@ -58,11 +59,15 @@ class NDStateMachine:
     Generic State Machine for Nexus Dashboard (Bulk Support).
     """
 
+    mutation_outcomes_deferred = False
+
     def __init__(
         self,
         module: AnsibleModule,
         model_orchestrator: type[NDBaseOrchestrator] | NDBaseOrchestrator,
         config: list | None = None,
+        *,
+        defer_interface_mutation_outcomes: bool = False,
     ):
         """
         Initialize the ND State Machine.
@@ -73,6 +78,9 @@ class NDStateMachine:
         payload nesting) must run it themselves and pass the result here (or write
         it back to ``module.params["config"]``); the state machine no longer calls
         ``prepare_config_data`` so non-idempotent orchestrators are not run twice.
+
+        ``defer_interface_mutation_outcomes`` opts an interface module into tracking
+        its queued writes. The caller must finalize after removing and deploying.
         """
         self.module = module
 
@@ -106,6 +114,9 @@ class NDStateMachine:
 
         self.model_class = self.model_orchestrator.model_class
         self.state = self.module.params["state"]
+        self.mutation_outcomes_deferred = defer_interface_mutation_outcomes
+        if self.mutation_outcomes_deferred and not isinstance(self.model_orchestrator, NDBaseInterfaceOrchestrator):
+            raise NDStateMachineError("Deferred mutation outcomes require an interface orchestrator")
 
         # Cached flags
         self.check_mode = self.module.check_mode
@@ -200,9 +211,11 @@ class NDStateMachine:
                 self.confirmed = self.before.copy()
                 self.journal = MutationJournal()
                 self._update_output_from_journal()
-            elif getattr(self.model_orchestrator, "track_mutation_outcomes", False):
+            elif self._tracks_mutation_outcomes:
                 self.confirmed = self.existing
                 self.journal = MutationJournal()
+                if self.mutation_outcomes_deferred and isinstance(self.model_orchestrator, NDBaseInterfaceOrchestrator):
+                    self.model_orchestrator.record_interface_mutation = self._record_interface_mutation
 
         except Exception as e:
             raise NDStateMachineError(f"Initialization failed: {str(e)}") from e
@@ -247,7 +260,7 @@ class NDStateMachine:
             self._manage_outcome_state()
             return
 
-        if not getattr(self.model_orchestrator, "track_mutation_outcomes", False):
+        if not self._tracks_mutation_outcomes or self.mutation_outcomes_deferred:
             self._manage_standard_state()
             return
 
@@ -378,7 +391,7 @@ class NDStateMachine:
         # Effects advance per request; public output is materialized only at exit.
         self._update_output_from_journal()
 
-    def _finalize_outcome_failure(self, error: Exception) -> None:
+    def _finalize_outcome_failure(self, error: BaseException) -> None:
         """Publish partial evidence without hiding an earlier execution failure."""
         try:
             self._update_output_from_journal()
@@ -452,6 +465,45 @@ class NDStateMachine:
         diff = {"before": self.before.to_ansible_config(), "after": after.to_ansible_config()} if self.before.get_diff_collection(after) else []
         self.output.assign(diff=diff)
 
+    @property
+    def _tracks_mutation_outcomes(self) -> bool:
+        return self.mutation_outcomes_deferred or getattr(self.model_orchestrator, "track_mutation_outcomes", False)
+
+    def finalize_mutation_outcomes(self, error: BaseException | None = None) -> None:
+        """Publish deferred evidence after the module finishes its physical writes."""
+        if not self.mutation_outcomes_deferred or not self.journal.checkpoints:
+            return
+        if error is None:
+            self._update_output_from_journal()
+        else:
+            self._finalize_outcome_failure(error)
+
+    def _record_interface_mutation(
+        self,
+        operation: MutationOperation,
+        identifiers: Sequence[tuple[str, str]],
+        result: MutationResult | None,
+        attempts: Sequence[MutationAttempt],
+        error: Exception | None = None,
+    ) -> None:
+        """Record an interface request at execution time, after its queue is reconciled."""
+        effects = tuple(
+            MutationEffect(operation, identifier, self.confirmed.get(identifier) if operation is MutationOperation.DELETE else None, None)
+            for identifier in identifiers
+        )
+        checkpoint = self.journal.open(phase=operation.value, effects=effects)
+        checkpoint.attempts = tuple(attempts)
+        if result is None:
+            self._resolve_untyped_mutation(checkpoint, (), error)
+        else:
+            checkpoint.resolve_resources(result)
+        if operation is MutationOperation.DELETE:
+            self._record_mutation_effects(operation, self._confirmed_models(checkpoint))
+        elif operation is MutationOperation.DEPLOY:
+            sent = [attempt for attempt in attempts if attempt.handed_off is not False]
+            if sent and all(attempt.modified is False for attempt in sent):
+                checkpoint.changed = False
+
     def _update_output_from_journal(self) -> None:
         """Publish proven change and preserve per-resource failure evidence."""
         standard_result = not self.model_orchestrator.supports_mutation_outcomes
@@ -478,11 +530,14 @@ class NDStateMachine:
         self.output.set_changed(self.journal.changed)
         if not standard_result:
             self.output.assign(failed=self.journal.has_failed)
+        configuration_checkpoints = [checkpoint for checkpoint in self.journal.checkpoints if checkpoint.phase != MutationOperation.DEPLOY.value]
+        after_unknown = any(checkpoint.outcome is MutationOutcome.UNKNOWN for checkpoint in configuration_checkpoints)
+        unknown_identifiers = dict.fromkeys(identifier for checkpoint in configuration_checkpoints for identifier in checkpoint.unknown_identifiers)
         self.output.assign(
             action_results=action_results,
             may_have_changed=self.journal.may_have_changed,
-            reconciliation_complete=not self.journal.has_unknown,
-            unknown_identifiers=list(self.journal.unknown_identifiers),
+            reconciliation_complete=not after_unknown,
+            unknown_identifiers=list(unknown_identifiers),
             mutation_errors=[checkpoint.error for checkpoint in self.journal.checkpoints if checkpoint.error],
         )
         plan = getattr(self, "plan", None)
@@ -503,7 +558,7 @@ class NDStateMachine:
                     for item in items
                 ]
             )
-        if self.journal.has_unknown:
+        if after_unknown:
             self.output.mark_after_unknown()
         elif standard_result:
             # Keep the standard executor's diff format and let the module report task failure.
@@ -527,6 +582,13 @@ class NDStateMachine:
         failure = None
         if self.check_mode:
             accepted = list(items)
+        elif phase is MutationOperation.DELETE and self.mutation_outcomes_deferred:
+            # Queuing a deletion is not evidence of a controller write.
+            accepted = []
+            try:
+                operation(*args, **kwargs)
+            except Exception as error:
+                failure = error
         else:
             accepted, failure = self._resolve_operation(lambda: operation(*args, **kwargs), phase, items, recover_accepted)
         if record_accepted is None:
@@ -545,7 +607,7 @@ class NDStateMachine:
         recover_accepted: Callable[[], Sequence[NDBaseModel]] | None,
     ) -> tuple[list[NDBaseModel], Exception | None]:
         checkpoint = None
-        if getattr(self.model_orchestrator, "track_mutation_outcomes", False):
+        if self._tracks_mutation_outcomes:
             checkpoint = self._open_mutation_checkpoint(phase, items)
             transport = self.model_orchestrator.rest_send
 
@@ -564,7 +626,7 @@ class NDStateMachine:
                 response = error.result
 
         recovered = []
-        if failure is not None and recover_accepted is not None:
+        if failure is not None and recover_accepted is not None and not (self.mutation_outcomes_deferred and isinstance(response, MutationResult)):
             try:
                 recovered = list(recover_accepted())
             except Exception:  # pylint: disable=broad-exception-caught
@@ -725,7 +787,7 @@ class NDStateMachine:
         # resources and queue only those whose convergence is not proven.
         if items_with_no_diff:
             try:
-                if self.model_orchestrator.reconcile_no_diff(items_with_no_diff):
+                if self.model_orchestrator.reconcile_no_diff(items_with_no_diff) and (self.check_mode or not self.mutation_outcomes_deferred):
                     self.output.mark_changed()
             except Exception as e:
                 # Reconciliation is the first runtime action. Planning never applies anything to ``self.existing``
@@ -796,6 +858,7 @@ class NDStateMachine:
                 ]
 
             batch_items = [item for item, _previous, _payload, _mode in batch]
+            capture_outcomes = self.mutation_outcomes_deferred
             self._execute_operation(
                 orchestrator.modify_bulk_prepared,
                 [payload for _item, _previous, payload, _mode in batch],
@@ -804,7 +867,8 @@ class NDStateMachine:
                 payload_modes=[mode for _item, _previous, _payload, mode in batch],
                 error_msg_prefix=f"Failed to update {len(batch)} interfaces in bulk",
                 mutation=(MutationOperation.UPDATE, batch_items),
-                recover_accepted=accepted_bulk_updates,
+                recover_accepted=None if capture_outcomes else accepted_bulk_updates,
+                **({"capture_outcomes": True} if capture_outcomes else {}),
             )
 
         for item in items_to_update:
@@ -919,7 +983,7 @@ class NDStateMachine:
             raise NDStateMachineError(f"Preflight failed: {e}") from e
         if absent_items:
             try:
-                if self.model_orchestrator.reconcile_absent_deletes(absent_items):
+                if self.model_orchestrator.reconcile_absent_deletes(absent_items) and (self.check_mode or not self.mutation_outcomes_deferred):
                     self.output.mark_changed()
             except Exception as e:
                 raise NDStateMachineError(f"Failed to reconcile absent deleted resources: {e}") from e

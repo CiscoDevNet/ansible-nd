@@ -194,14 +194,19 @@ class _FakeStateMachine:
     deploy_failure: Exception | None = None
     last_instance: _FakeStateMachine | None = None
 
-    def __init__(self, module: Any, model_orchestrator: Any) -> None:
+    def __init__(self, module: Any, model_orchestrator: Any, *, defer_interface_mutation_outcomes: bool = False) -> None:
         class _Orchestrator(_RecordingOrchestrator):
             deploy_failure = self.deploy_failure
 
         self.model_orchestrator = _Orchestrator(rest_send=RestSend({"check_mode": False, "fabric_name": "fabric_1"}))
         self.model_orchestrator._queue_deploy(*ACCEPTED_PAIR)
+        self.mutation_outcomes_deferred = defer_interface_mutation_outcomes
+        self.deployment_count_at_finalization = None
         self.output = SimpleNamespace(format=lambda: {})
         type(self).last_instance = self
+
+    def finalize_mutation_outcomes(self, _error: BaseException | None = None) -> None:
+        self.deployment_count_at_finalization = len(self.model_orchestrator._deployed)
 
     def manage_state(self) -> None:
         """
@@ -254,8 +259,11 @@ def _run_main(  # pylint: disable=too-many-arguments
 
     with pytest.raises(_FailJson) as exc_info:
         module.main()
-    assert _StateMachine.last_instance is not None
-    return exc_info.value.args[0], _StateMachine.last_instance.model_orchestrator
+    machine = _StateMachine.last_instance
+    assert machine is not None
+    if module_name == "nd_interface_loopback":
+        assert machine.deployment_count_at_finalization == len(machine.model_orchestrator._deployed)
+    return exc_info.value.args[0], machine.model_orchestrator
 
 
 @pytest.mark.parametrize("module_name", INTERFACE_MODULES)
