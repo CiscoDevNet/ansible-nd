@@ -10,6 +10,7 @@ from ansible.module_utils.common.arg_spec import ModuleArgumentSpecValidator
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     Field,
+    ValidationError,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.manage_fabric_ai_ebgp_vxlan import (
     FabricAiEbgpVxlanModel,
@@ -116,24 +117,25 @@ MANAGEMENT_WIRE_VALUE_CASES = (
 STREAMING_CONFIG = {
     "email": [
         {
-            "addresses": ["fabric-ops@example.invalid"],
-            "collection_settings": {"anomalies": ["critical"]},
+            "receiverEmail": ["fabric-ops@example.invalid"],
+            "collectionSettings": {"collectionType": "basic", "anomalies": ["critical"]},
         }
     ],
     "message_bus": [
         {
-            "servers": ["broker.example.invalid:9092"],
-            "authentication": {"enabled": False},
+            "server": "fabric-broker",
+            "collectionType": "usage",
         }
     ],
     "syslog": {
         "collectionSettings": {"anomalies": ["major"]},
         "facility": "local7",
-        "servers": [{"host": "192.0.2.10", "port": 514}],
+        "servers": ["fabric-logs"],
     },
     "webhooks": [
         {
-            "url": "https://example.invalid/fabric-events",
+            "destination": "fabric-hooks",
+            # Unmodeled keys are kept when replaying a legacy fabric profile.
             "headers": {"X-Audit": "round-trip"},
         }
     ],
@@ -204,6 +206,36 @@ def test_regular_fabric_argument_specs_preserve_external_streaming_mappings(
 
 
 @pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
+def test_regular_fabric_models_reject_invalid_authored_external_streaming(model_class):
+    config = _input_config(model_class)
+    config["external_streaming_settings"]["email"][0].update(format="private-invalid-value", collectionFrequencyInDays="7")
+    validated = _validate(model_class.get_argument_spec(), config)
+
+    with pytest.raises(ValidationError) as error:
+        model_class.from_config(validated)
+
+    locs = {detail["loc"][-3:] for detail in error.value.errors(include_input=False)}
+    assert locs == {("email", 0, "format"), ("email", 0, "collectionFrequencyInDays")}
+    assert "private-invalid-value" not in str(error.value)
+    assert "fabric-ops@example.invalid" not in str(error.value)
+
+
+@pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
+def test_regular_fabric_models_keep_untouched_controller_streaming(model_class):
+    config = _input_config(model_class)
+    config.pop("external_streaming_settings")
+    proposed = model_class.from_config(config)
+    response = proposed.to_payload()
+    retained = {"email": [{"format": "controller-only-format"}], "syslog": {"servers": [7]}}
+    response["externalStreamingSettings"].update(retained)
+
+    existing = model_class.from_response(response)
+    merged = existing.merge(proposed).to_payload()["externalStreamingSettings"]
+
+    assert {key: merged[key] for key in retained} == retained
+
+
+@pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
 def test_regular_fabric_argument_specs_expose_all_telemetry_enum_choices(model_class):
     """Every ordinary fabric exposes the shared telemetry enum constraints."""
     telemetry_options = model_class.get_argument_spec()["config"]["options"]["telemetry_settings"]["options"]
@@ -214,6 +246,40 @@ def test_regular_fabric_argument_specs_expose_all_telemetry_enum_choices(model_c
             option = option[key] if "type" not in option else option["options"][key]
         assert option["type"] == "str"
         assert option["choices"] == choices
+
+
+@pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
+def test_traffic_analytics_scope_default_is_fabric_specific(model_class):
+    """The standard iBGP default reaches the public spec and wire payload."""
+    expected_scope = "interFabric" if model_class is FabricIbgpModel else "intraFabric"
+    config = _input_config(model_class)
+    config["telemetry_collection"] = True
+    model = model_class.from_config(config)
+    options = model_class.get_argument_spec(include_defaults=True)["config"]["options"]
+    scope = options["telemetry_settings"]["options"]["flow_collection"]["options"]["traffic_analytics_scope"]
+
+    assert scope["default"] == expected_scope
+    assert "traffic_analytics_scope" not in model.telemetry_settings.flow_collection.model_fields_set
+    assert model.to_payload()["telemetrySettings"]["flowCollection"]["trafficAnalyticsScope"] == expected_scope
+
+
+def test_ibgp_traffic_analytics_scope_remains_explicitly_manageable():
+    """Compare the new default while preserving explicit scopes in sparse merges."""
+    config = _input_config(FabricIbgpModel)
+    config["telemetry_settings"] = {"flow_collection": {"traffic_analytics": "disabled"}}
+    defaulted = FabricIbgpModel.from_config(config)
+    defaulted_response = FabricIbgpModel.from_response(defaulted.to_payload())
+
+    config["telemetry_settings"]["flow_collection"]["traffic_analytics_scope"] = "intraFabric"
+    explicit = FabricIbgpModel.from_config(config)
+    explicit_response = FabricIbgpModel.from_response(explicit.to_payload())
+
+    assert defaulted_response.get_diff(defaulted, exclude_unset=False)
+    assert explicit.to_payload()["telemetrySettings"]["flowCollection"]["trafficAnalyticsScope"] == "intraFabric"
+    assert not explicit_response.get_diff(defaulted, exclude_unset=False)
+    assert explicit_response.get_diff(defaulted, exclude_unset=True)
+    merged = explicit_response.merge(defaulted)
+    assert merged.to_payload()["telemetrySettings"]["flowCollection"]["trafficAnalyticsScope"] == "intraFabric"
 
 
 @pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
