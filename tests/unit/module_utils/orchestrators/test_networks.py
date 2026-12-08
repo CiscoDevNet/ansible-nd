@@ -8353,6 +8353,66 @@ def test_secondary_pvlan_public_template_fields_remain_managed(role, state, fiel
         assert payload["networkTemplateConfig"]["mcastGroup" if field == "multicast_group_address" else "vlanId"] == str(value)
 
 
+@pytest.mark.parametrize("role", ["community", "isolated"])
+@pytest.mark.parametrize("strategy_cls,network_type", [(StandaloneNetworkStrategy, "vxlanIbgp"), (MultisiteParentNetworkStrategy, "vxlan")])
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize(
+    "state,requested,expected",
+    [
+        ("merged", None, True),
+        ("merged", False, False),
+        ("replaced", None, False),
+        ("replaced", False, False),
+        ("replaced", True, True),
+        ("overridden", None, False),
+        ("staged", None, False),
+    ],
+)
+def test_secondary_pvlan_route_target_both_uses_state_intent(role, strategy_cls, network_type, check_mode, state, requested, expected):
+    state = crud_module_args({"state": state})["state"]
+    observed = _secondary_pvlan_readback(role)
+    observed["networkTemplateConfig"]["rtBothAuto"] = "true"
+    observed["l2Data"]["rtAuto"] = True
+    entry = {
+        "network_name": "SECONDARY",
+        "network_mode": "layer2",
+        "network_id": 30102,
+        "vlan_id": 2102,
+        "display_name": "STORED",
+        "vlan_network_type": role,
+        "primary_network_id": 30101,
+        "vlan_name": "NEW",
+        "deploy": False,
+    }
+    if requested is not None:
+        entry["route_target_both"] = requested
+    coordinator, sm, parsed, orchestrator = _network_mode_validation_state_machine([entry], [observed], check_mode, strategy_cls, network_type, state)
+    coordinator._resolve_proposed_networks(sm, parsed, state, orchestrator.strategy)
+    sm.manage_state()
+
+    assert sm.output.format()["changed"] is True
+    assert len(orchestrator.written_payloads) == (0 if check_mode else 1)
+    assert orchestrator.query_count == 1
+    payload = orchestrator._create_or_update_payload(sm.sent.get("SECONDARY"))
+    assert payload["networkTemplateConfig"]["rtBothAuto"] == str(expected).lower()
+    assert payload["networkTemplateConfig"]["vlanName"] == "NEW"
+    if not check_mode:
+        assert orchestrator.written_payloads == [payload]
+
+    # The template readback may spell out the disabled default or omit it.
+    for omit_default in ([False] if expected else [False, True]):
+        applied = deepcopy(payload)
+        if omit_default:
+            applied["networkTemplateConfig"].pop("rtBothAuto")
+        observed = orchestrator._normalize_query_network_item(applied)
+        coordinator, sm, parsed, orchestrator = _network_mode_validation_state_machine([entry], [observed], check_mode, strategy_cls, network_type, state)
+        coordinator._resolve_proposed_networks(sm, parsed, state, orchestrator.strategy)
+        sm.manage_state()
+        assert sm.output.format()["changed"] is False
+        assert orchestrator.written_payloads == []
+        assert orchestrator.query_count == 1
+
+
 @pytest.mark.parametrize("template_name,role", [("Other_Template", "privateSecondaryCommunity"), ("Pvlan_Secondary_Network", "normal")])
 def test_non_shipping_secondary_template_differences_are_not_ignored(template_name, role):
     current = NDNetworkOrchestrator.model_class.from_response(

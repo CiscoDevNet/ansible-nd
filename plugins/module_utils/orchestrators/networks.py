@@ -25,6 +25,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.ne
     NetworkRemoveRequestModel,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.network_data_models import (
+    SECONDARY_PVLAN_ROUTE_TARGET_BOTH_DEFAULT,
     ClassicOrRoutedL2DataModel,
     ClassicOrRoutedL3DataModel,
     DefaultL2DataModel,
@@ -480,6 +481,9 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
         resolved.update(config)
         if state != "merged":
             resolved.update(network_id=proposed.network_id, vlan_id=proposed.vlan_id)
+            # Resolve the shipping default before overlaying the saved template.
+            if self._value(resolved, "route_target_both", "routeTargetBoth") is None:
+                resolved["route_target_both"] = SECONDARY_PVLAN_ROUTE_TARGET_BOTH_DEFAULT
         prepared = self._transform_config_to_payload_model_data(resolved, self.strategy.fabric_name)
         observed_template = current.network_template_config or {}
         template_config = prepared["network_template_config"]

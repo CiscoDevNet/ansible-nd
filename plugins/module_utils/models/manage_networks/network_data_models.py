@@ -37,6 +37,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.va
     NetworkValidators,
 )
 
+SECONDARY_PVLAN_ROUTE_TARGET_BOTH_DEFAULT = False
+
 
 class MetadataCounts(NDNestedModel):
     """Pagination counts embedded in list API responses."""
@@ -812,7 +814,10 @@ class CustomNetworkModel(NetworkBaseModel):
         if self._uses_private_secondary_template:
             data.pop("networkTemplateConfig", None)
             if not kwargs.get("exclude_unset", False):
-                data.setdefault("l2Data", {}).setdefault("vlanName", "")
+                l2_data = data.setdefault("l2Data", {})
+                l2_data.setdefault("vlanName", "")
+                if l2_data.get("rtAuto") is None:
+                    l2_data["rtAuto"] = SECONDARY_PVLAN_ROUTE_TARGET_BOTH_DEFAULT
         return data
 
     def _scrub_reverse_diff_dict(self, data: dict[str, Any]) -> None:
