@@ -104,7 +104,7 @@
   cisco.nd.nd_manage_networks:
     fabric_name: "{{ target_fabric }}"
     state: gathered
-    config: "{{ nd_network_overridden_seed }}"
+    config: "{{ nd_network_standalone_over_seed_gathered_conf }}"
   register: gathered_result
   when:
     - nd_network_run_standalone | bool
