@@ -53,9 +53,17 @@ class Controller:
                 "attach": True,
                 "vlanId": 101,
                 "status": "inSync",
-                "interfaces": [{"mode": "trunk", "interfaceRange": "Ethernet1/1"}],
+                "interfaces": [{"mode": "trunk", "interfaceRange": port} for port in ("Ethernet1/1", "Ethernet1/2")],
             },
-            {"networkName": "BLUE", "switchId": "S2", "peerSwitchId": "S1", "attach": True, "vlanId": 101, "status": "inSync", "interfaces": []},
+            {
+                "networkName": "BLUE",
+                "switchId": "S2",
+                "peerSwitchId": "S1",
+                "attach": True,
+                "vlanId": 101,
+                "status": "inSync",
+                "interfaces": [{"mode": "trunk", "interfaceRange": "Ethernet1/9"}],
+            },
             {"networkName": "SHARED", "switchId": "S1", "attach": True, "vlanId": 102, "status": "inSync", "interfaces": []},
         ]
 
@@ -93,6 +101,10 @@ class Controller:
                 if existing is None:
                     self.attachments.append(deepcopy(row))
                 else:
+                    if row.get("attach") is False and existing.get("peerSwitchId"):
+                        peer = next(r for r in self.attachments if (r["networkName"], r["switchId"]) == (existing["networkName"], existing["peerSwitchId"]))
+                        peer.update(attach=False, interfaces=[])
+                        existing["interfaces"] = []
                     existing.update(deepcopy(row))
             data = {"results": [{"networkName": row["networkName"], "switchId": row["switchId"], "status": "success"} for row in body["attachments"]]}
         elif method == "POST" and uri.endswith("/networkActions/deploy"):
@@ -115,7 +127,6 @@ def invoke(monkeypatch, state, *, reject=False, check=False, omit_shared=False):
             "deploy": False,
             "attach": [
                 {"ip_address": "192.0.2.1", "interfaces": [{"mode": "trunk", "interface_range": "Ethernet1/2"}]},
-                {"ip_address": "192.0.2.2", "interfaces": []},
             ],
         }
     ]
@@ -165,7 +176,7 @@ def test_rejected_replacement_preserves_original_and_peer_before_any_write(monke
     mutations = [call for call in controller.calls if call["method"] != "GET" and not call["path"].endswith(("/query", "/validateInterfaces"))]
     assert mutations == []
     assert all(row["attach"] is True for row in controller.attachments)
-    assert controller.attachments[0]["interfaces"] == [{"mode": "trunk", "interfaceRange": "Ethernet1/1"}]
+    assert [row["interfaceRange"] for row in controller.attachments[0]["interfaces"]] == ["Ethernet1/1", "Ethernet1/2"]
 
 
 @pytest.mark.parametrize("state", ["staged", "replaced", "overridden"])
@@ -178,7 +189,13 @@ def test_valid_replacement_is_validated_before_detach_and_again_before_reattach(
     assert len(validations) == 2
     assert len(writes) == 2
     assert validations[0] < writes[0] < validations[1] < writes[1]
+    detach, reattach = (controller.calls[index]["body"]["attachments"] for index in writes)
+    assert [(row["networkName"], row["switchId"], row["attach"]) for row in detach] == [("BLUE", "S1", False)]
+    assert [(row["networkName"], row["switchId"], row["attach"]) for row in reattach] == [("BLUE", "S1", True), ("BLUE", "S2", True)]
     deploys = [call["body"] for call in controller.calls if call["path"].endswith("/networkActions/deploy")]
-    assert deploys == ([] if state == "staged" else [{"networkNames": ["BLUE"], "switchIds": ["S1"]}])
+    assert deploys == ([] if state == "staged" else [{"networkNames": ["BLUE"], "switchIds": ["S1", "S2"]}])
+    if deploys:
+        assert writes[1] < paths.index("deploy")
     assert controller.attachments[0]["interfaces"] == [{"mode": "trunk", "interfaceRange": "Ethernet1/2", "nativeVlan": False}]
+    assert [row["interfaceRange"] for row in controller.attachments[1]["interfaces"]] == ["Ethernet1/9"]
     assert all(row["attach"] is True for row in controller.attachments)

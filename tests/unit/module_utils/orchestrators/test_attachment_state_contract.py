@@ -316,6 +316,80 @@ def test_vpc_authoritative_port_clear_updates_only_explicit_attachments_without_
         assert not pre.get("payloads") and not post.get("payloads") and not controller.calls
 
 
+@pytest.mark.parametrize("state", ["replaced", "overridden", "staged"])
+@pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_vpc_partial_port_removal_restores_both_members(state, scope, check_mode):
+    current = _vpc_attachments()
+    current[("BLUE", "A")]["interfaces"].append({"mode": "trunk", "interfaceRange": "Ethernet1/2", "nativeVlan": False})
+    peer = current[("BLUE", "B")]
+    peer["vlanId"] = 2451
+    peer["instanceValues"] = {"sviEnabled": False}
+    peer["extraConfig"] = "! peer config"
+    retained_ports = current[("BLUE", "A")]["interfaces"][:1]
+    desired = {
+        ("BLUE", "A"): {
+            "networkName": "BLUE",
+            "switchId": "A",
+            "attach": True,
+            "interfaces": retained_ports,
+            "instanceValues": {"sviEnabled": True},
+            "extraConfig": "! source config",
+        },
+    }
+    controller = _NetworkOptionMergeController(current, scope, check=check_mode)
+
+    pre, post = _apply_vpc_phases(controller, state, desired, current)
+
+    assert pre["deploy_targets"] == {"BLUE": {"A", "B"}}
+    if check_mode:
+        assert controller.calls == []
+        assert controller.readback() == current
+        detach = pre["check_mode_attachment_payloads"]
+        reattach = post["check_mode_attachment_payloads"]
+    else:
+        detach, reattach = (call["data"]["attachments"] for call in controller.calls if not call["operation_type"].is_read_only())
+    assert len(detach) == 1 and detach[0]["switchId"] == "A" and detach[0]["attach"] is False
+    targets = {row["switchId"]: row for row in reattach}
+    assert set(targets) == {"A", "B"} and all(row["attach"] for row in targets.values())
+    assert targets["A"]["interfaces"] == retained_ports
+    for field in ("interfaces", "vlanId", "instanceValues", "extraConfig"):
+        assert targets["B"][field] == peer[field]
+
+    if not check_mode:
+        observed = controller.readback()
+        assert observed[("BLUE", "B")] == peer
+        assert observed[("BLUE", "A")]["attach"] is True
+        assert observed[("BLUE", "A")]["interfaces"] == retained_ports
+        controller.calls.clear()
+        pre, post = _apply_vpc_phases(controller, state, desired, observed)
+        assert not pre.get("payloads") and not post.get("payloads") and not controller.calls
+
+
+@pytest.mark.parametrize("missing", ["peer_row", "saved_interfaces"])
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_vpc_partial_port_removal_fails_before_detach_if_peer_cannot_be_restored(missing, check_mode):
+    current = _vpc_attachments()
+    current[("BLUE", "A")]["interfaces"].append({"mode": "trunk", "interfaceRange": "Ethernet1/2"})
+    if missing == "peer_row":
+        current.pop(("BLUE", "B"))
+    else:
+        current[("BLUE", "B")].pop("interfaces")
+    desired = {("BLUE", "A"): {"networkName": "BLUE", "switchId": "A", "attach": True, "interfaces": current[("BLUE", "A")]["interfaces"][:1]}}
+    controller = _NetworkOptionMergeController(current, "standalone", check=check_mode)
+
+    with pytest.raises(ValueError, match="Cannot safely detach Network 'BLUE': .*inferred vPC peer 'B'"):
+        _apply_vpc_phases(controller, "replaced", desired, current)
+    assert not controller.calls
+
+
+def test_vpc_detach_cache_invalidation_preserves_other_networks_on_the_same_members():
+    current = _vpc_attachments()
+    current[("OTHER", "B")] = {**current[("BLUE", "B")], "networkName": "OTHER"}
+    payload = {"networkName": "BLUE", "switchId": "A", "attach": False}
+    assert NetworkAttachmentManager.attachment_map_after_detach(current, [payload]) == {("OTHER", "B"): current[("OTHER", "B")]}
+
+
 @pytest.mark.parametrize("state", ["replaced", "overridden", "staged", "deleted"])
 def test_vpc_attachment_removal_still_plans_a_full_detach(state):
     current = _vpc_attachments()
