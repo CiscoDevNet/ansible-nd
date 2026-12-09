@@ -65,14 +65,15 @@ else:
     from io import StringIO  # For Python 3+
 
 
-def _request_summary(method, path, data=None, headers=None):
+def _request_summary(method, path, data=None, headers=None, size=None):
     """Describe a request for diagnostics without its body or header values, which can carry credentials."""
-    if data is None:
-        size = 0
-    elif isinstance(data, (str, bytes)):
-        size = len(to_bytes(data))
-    else:
-        size = "unknown"
+    if size is None:
+        if data is None:
+            size = 0
+        elif isinstance(data, (str, bytes)):
+            size = len(to_bytes(data))
+        else:
+            size = "unknown"
     return "{0} {1} (body: {2} bytes, headers: {3})".format(method, path, size, sorted(headers or {}))
 
 
@@ -437,7 +438,7 @@ class HttpApi(HttpApiBase):
             self.connection.queue_message(
                 "debug",
                 "send_file_request() - connection.send {0}, file: {1}, fields: {2}".format(
-                    _request_summary(method, path, headers=multiheader), filename, sorted(fields)
+                    _request_summary(method, path, headers=multiheader, size=mp_encoder.len), filename, sorted(fields)
                 ),
             )
             response, rdata = self.connection.send(path, mp_encoder.to_string(), method=method, headers=multiheader)

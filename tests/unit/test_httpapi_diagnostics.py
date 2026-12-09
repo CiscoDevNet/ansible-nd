@@ -130,10 +130,12 @@ def test_file_upload_fields_reach_nd_but_not_the_diagnostics(tmp_path, file_key)
 
     _httpapi(connection).send_file_request("POST", "/api/v1/backups/import", file=str(upload), data={"encryptionKey": CANARY}, file_key=file_key)
 
-    assert CANARY.encode() in connection.sent[0]["data"]
+    sent = connection.sent[0]["data"]
+    assert CANARY.encode() in sent
     text = _diagnostics(connection)
     _assert_no_secrets(text)
     assert "/api/v1/backups/import" in text
+    assert "(body: {0} bytes,".format(len(sent)) in text
 
 
 def test_nd_module_debug_output_keeps_the_body_out_of_httpapi_logs(monkeypatch):
