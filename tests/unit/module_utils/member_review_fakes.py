@@ -177,7 +177,7 @@ class Controller:
         return {"RETURN_CODE": code, "METHOD": verb, "REQUEST_PATH": path, "MESSAGE": "OK" if code == 200 else "not found", "DATA": deepcopy(data)}
 
 
-def run_module(monkeypatch, params, controller):
+def run_module(monkeypatch, params, controller, *, module=nd_interfaces_workflow):
     """Invoke the public module with real parsing and a non-network transport."""
     monkeypatch.delenv("ND_LOGGING_CONFIG", raising=False)
     monkeypatch.setattr(basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": params}).encode())
@@ -193,5 +193,5 @@ def run_module(monkeypatch, params, controller):
     monkeypatch.setattr(basic.AnsibleModule, "exit_json", finish)
     monkeypatch.setattr(basic.AnsibleModule, "fail_json", fail)
     with pytest.raises(ModuleResult) as captured:
-        nd_interfaces_workflow.main()
+        module.main()
     return captured.value

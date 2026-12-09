@@ -117,6 +117,14 @@ class NDBaseOrchestrator(NDRequestBase, Generic[ModelType]):
         """
         return
 
+    def preflight_upserts(self, model_instances: Sequence[ModelType]) -> None:
+        """Validate planned create and update payloads, including in check mode.
+
+        This read-only hook receives final write candidates after merge or
+        replacement. Unchanged proposals and deletions are excluded.
+        """
+        return
+
     def preflight_delete(self, model_instances: Sequence[ModelType]) -> None:
         """
         # Summary
