@@ -29,6 +29,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.l3out.l3out import
     StaticRoutingModel,
     SwitchDetailsModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.nd_config_collection import NDConfigCollection
+from ansible_collections.cisco.nd.plugins.module_utils.nd_state_plan import NDStatePlanner
 from pydantic import ValidationError  # pylint: disable=unused-import
 
 
@@ -1083,6 +1085,25 @@ def test_l3out_00920():
     instance_b = L3OutModel(**config_b)
 
     assert instance_a.get_diff(instance_b) is True
+
+
+@pytest.mark.parametrize("changed_property", ["none", "routing", "connectivity", "fabric"])
+def test_l3out_planner_detects_config_changes_with_unchanged_attachment(changed_property):
+    before_config = copy.deepcopy(SAMPLE_ANSIBLE_CONFIG)
+    before_config["attach"] = True
+    proposed_config = copy.deepcopy(before_config)
+    if changed_property == "routing":
+        proposed_config["routing_details"]["bgp"]["hold_interval"] = 240
+    elif changed_property == "connectivity":
+        proposed_config["connectivity_details"]["links"][0]["mtu"] = 1500
+    elif changed_property == "fabric":
+        proposed_config["fabric1_name"] = "another-fabric"
+
+    before = NDConfigCollection(L3OutModel, [L3OutModel(**before_config)])
+    proposed = NDConfigCollection(L3OutModel, [L3OutModel(**proposed_config)])
+    plan = NDStatePlanner.plan(state="merged", before=before, proposed=proposed)
+
+    assert plan.changed is (changed_property != "none")
 
 
 # =============================================================================

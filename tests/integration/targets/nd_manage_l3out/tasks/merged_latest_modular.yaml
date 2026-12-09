@@ -1,0 +1,30 @@
+---
+# Latest nd_manage_l3out integration tests - MODULAR DESIGN
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+#
+# This file orchestrates testing of all L3Out types with proper resource cleanup.
+# Each L3Out type test is isolated in its own file with:
+# - Link creation (type-specific)
+# - L3Out lifecycle testing (create, idempotency, update)
+# - Cleanup (detach and delete L3Out, delete links)
+#
+# This approach ensures interfaces are freed between tests despite limited resources.
+
+- name: "Test BGP Routed L3Out"
+  ansible.builtin.include_tasks: merge/bgp_routed.yaml
+
+- name: "Test BGP Subinterface L3Out"
+  ansible.builtin.include_tasks: merge/bgp_subif.yaml
+
+- name: "Test BGP SVI L3Out"
+  ansible.builtin.include_tasks: merge/bgp_svi.yaml
+
+- name: "Test Static Routed L3Out"
+  ansible.builtin.include_tasks: merge/static_routed.yaml
+
+- name: "Test Static Subinterface L3Out"
+  ansible.builtin.include_tasks: merge/static_subif.yaml
+
+- name: "Test Static SVI L3Out"
+  ansible.builtin.include_tasks: merge/static_svi.yaml

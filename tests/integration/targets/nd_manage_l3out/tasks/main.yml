@@ -1,0 +1,52 @@
+# Test code for nd_manage_l3out
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+- name: Test that we have a Nexus Dashboard host, username and password
+  ansible.builtin.fail:
+    msg: 'Please define the following variables: ansible_host, ansible_user and ansible_password.'
+  when: ansible_host is not defined or ansible_user is not defined or ansible_password is not defined
+
+- name: Set facts - nd_info with output_level
+  ansible.builtin.set_fact:
+    nd_info: &nd_info
+      output_level: '{{ api_key_output_level | default("debug") }}'
+  tags: always
+
+- name: Load L3Out test variables
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/vars/{{ item }}"
+  loop:
+    - main.yaml
+    - l3out_bgp_routed.yaml
+    - l3out_bgp_subif.yaml
+    - l3out_replaced.yaml
+    - l3out_bgp_svi.yaml
+    - l3out_static_routed.yaml
+    - l3out_static_subif.yaml
+    - l3out_static_svi.yaml
+  tags: always
+
+- name: Set additional L3Out test defaults
+  ansible.builtin.set_fact:
+    test_svi_vlan_id: "{{ test_svi_vlan_id | default(2000) }}"
+    test_switch1_subinterface_name: "{{ test_switch1_subinterface_name | default(test_switch1_interface ~ '.' ~ test_subinterface_vlan_id) }}"
+    test_switch2_subinterface_name: "{{ test_switch2_subinterface_name | default(test_switch2_interface ~ '.' ~ test_subinterface_vlan_id) }}"
+    all_test_l3out_names: "{{ all_test_l3out_names | default(['ansible-test-l3out-bgp-routed', 'ansible-test-l3out-bgp-subif', 'ansible-test-l3out-bgp-svi', 'ansible-test-l3out-static-routed', 'ansible-test-l3out-static-subif', 'ansible-test-l3out-static-svi']) }}"
+  tags: always
+
+- name: Run setup tasks
+  ansible.builtin.include_tasks: setup_latest.yaml
+  tags: always
+
+- name: Run merged state tests
+  ansible.builtin.include_tasks: merged_latest_modular.yaml
+  tags: merged
+
+- name: Run replaced state tests
+  ansible.builtin.include_tasks: replaced_latest_modular.yaml
+  tags: replaced
+
+- name: Run deleted state tests
+  ansible.builtin.include_tasks: deleted_latest_modular.yaml
+  tags: deleted

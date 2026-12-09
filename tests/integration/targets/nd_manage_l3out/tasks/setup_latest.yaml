@@ -1,0 +1,88 @@
+---
+# Pre-test setup for nd_manage_l3out
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+
+# Ensures the prerequisite VRFs and route maps exist
+
+- name: "SETUP: Gather VRFs on the first fabric"
+  cisco.nd.nd_manage_vrfs:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric1_name }}"
+    config: []
+    state: merged
+  check_mode: true
+  register: l3out_setup_vrfs
+  tags: always
+
+- name: "SETUP: Create prerequisite VRF on the first fabric"
+  cisco.nd.nd_manage_vrfs:
+    fabric_name: "{{ test_fabric1_name }}"
+    state: merged
+    config:
+      - vrf_name: "{{ test_vrf1_name }}"
+        vrf_id: "{{ test_subinterface_vlan_id }}"
+        vlan_id: "{{ test_subinterface_vlan_id }}"
+        vrf_vlan_name: "{{ test_vrf1_name }}_VLAN"
+        vrf_description: Application services VRF
+        vrf_intf_desc: SVI for application services
+        vrf_int_mtu: 9216
+        max_bgp_paths: 4
+        max_ibgp_paths: 4
+        ipv6_linklocal_enable: true
+        adv_host_routes: true
+  when: test_vrf1_name not in (l3out_setup_vrfs.before | map(attribute='vrf_name') | list)
+  tags: always
+
+- name: "SETUP: Gather VRFs on the second fabric"
+  cisco.nd.nd_manage_vrfs:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric2_name }}"
+    config: []
+    state: merged
+  check_mode: true
+  register: l3out_setup_external_vrfs
+  tags: always
+
+- name: "SETUP: Create prerequisite VRF on the second fabric"
+  cisco.nd.nd_manage_vrfs:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric2_name }}"
+    config:
+      - vrf_name: "{{ test_vrf2_name }}"
+        deploy: false
+    state: merged
+  when: test_vrf2_name not in (l3out_setup_external_vrfs.before | map(attribute='vrf_name') | list)
+  tags: always
+
+# nd_manage_route_map has no gathered state; a check-mode run is read-only and its
+# `before` reports the route maps that already exist on the fabric.
+- name: "SETUP: Gather route maps on the first fabric"
+  cisco.nd.nd_manage_route_map:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric1_name }}"
+    config:
+      - name: "{{ test_route_map_in_name }}"
+      - name: "{{ test_route_map_out_name }}"
+    state: deleted
+  check_mode: true
+  register: l3out_setup_route_maps
+  tags: always
+
+- name: "SETUP: Create prerequisite route maps on the first fabric"
+  cisco.nd.nd_manage_route_map:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric1_name }}"
+    config:
+      - name: "{{ item }}"
+        entries:
+          - sequence_number: 10
+            action: permit
+            rule_entries:
+              - rule_type: setLocalPreference
+                value: 100
+    state: merged
+  loop:
+    - "{{ test_route_map_in_name }}"
+    - "{{ test_route_map_out_name }}"
+  when: item not in (l3out_setup_route_maps.before | map(attribute='name') | list)
+  tags: always
