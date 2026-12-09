@@ -601,6 +601,7 @@ class NetworkConfigModel(NDBaseModel):
             invalid = sorted(field for field in unsupported if getattr(self, field, None) is not None)
             if invalid:
                 raise ValueError("External Networks support only L2 definitions; unsupported properties: " + ", ".join(invalid))
+            self._check_external_attachment_fields()
         if not read_only_or_delete and self.x_connect and self.network_mode in (NetworkMode.LAYER3.value, NetworkMode.LAYER2_WITH_VRF.value):
             raise ValueError("x_connect is only valid for layer2 networks")
         if not read_only_or_delete and (
@@ -623,6 +624,19 @@ class NetworkConfigModel(NDBaseModel):
             if rejected_fields:
                 raise ValueError("layer2 networks do not support L3 properties: " + ", ".join(sorted(rejected_fields)))
         return self
+
+    def _check_external_attachment_fields(self) -> None:
+        unsupported = []
+        for attach_index, attachment in enumerate(self.attach or []):
+            attach_path = f"attach[{attach_index}]"
+            if attachment.attachment_options is not None:
+                unsupported.append(f"{attach_path}.attachment_options")
+            for interface_index, interface in enumerate(attachment.interfaces or []):
+                for field in ("interface_group_name", "mapping_type", "customer_vlan"):
+                    if getattr(interface, field) is not None:
+                        unsupported.append(f"{attach_path}.interfaces[{interface_index}].{field}")
+        if unsupported:
+            raise ValueError("External Connectivity Network attachments do not support: " + ", ".join(unsupported))
 
     def _check_trm_rules(self, *, defer_omitted: bool = False) -> None:
         if defer_omitted and "trm_enable" not in self.model_fields_set:

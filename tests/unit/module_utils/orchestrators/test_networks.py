@@ -3555,6 +3555,62 @@ def test_standalone_sparse_feature_dependency_inherits_enabled_state_and_rejects
     assert orchestrator.written_payloads == []
 
 
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize(
+    "options,interface_options,fields",
+    [
+        ({"attachment_options": {"svi_enabled": False}}, {}, ("attach[0].attachment_options",)),
+        ({"attachment_options": {}}, {}, ("attach[0].attachment_options",)),
+        ({}, {"interface_group_name": "HOSTS"}, ("attach[0].interfaces[0].interface_group_name",)),
+        ({}, {"mapping_type": "none"}, ("attach[0].interfaces[0].mapping_type",)),
+        ({}, {"mapping_type": "single", "customer_vlan": 100}, ("attach[0].interfaces[0].mapping_type", "attach[0].interfaces[0].customer_vlan")),
+    ],
+)
+def test_external_network_attachment_rejects_unsupported_options_before_planning(state, check_mode, options, interface_options, fields):
+    attachment = {"ip_address": "192.0.2.10", "interfaces": [{"mode": "trunk", "interface_range": "Ethernet1/1", **interface_options}], **options}
+    config = _validated_network_config([{"network_name": "EXTERNAL_NET", "attach": [attachment]}])
+    module = _Module({"state": state, "config": config, "output_level": "normal"})
+    module.check_mode = check_mode
+    strategy = StandaloneNetworkStrategy(fabric_name="external", fabric_data={"managementType": "externalConnectivity"})
+    coordinator = NetworkWorkflowCoordinator(module=module, strategy=strategy)
+
+    with patch.object(coordinator, "_run_state_machine_with_attachments") as run:
+        with pytest.raises(AssertionError, match="External Connectivity Network attachments do not support") as exc:
+            coordinator._handle_standalone_workflow(module.params, strategy.fabric_type)
+
+    assert all(field in exc.value.args[0]["msg"] for field in fields)
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+def test_external_network_attachment_keeps_native_vlan_and_freeform_config(state):
+    attachment = {
+        "ip_address": "192.0.2.10",
+        "vlan_id": 2984,
+        "interfaces": [{"mode": "trunk", "interface_range": "Ethernet1/1", "native_vlan": True}],
+        "freeform_config": "description EXTERNAL_NET",
+    }
+    config = _validated_network_config([{"network_name": "EXTERNAL_NET", "attach": [attachment]}])
+    module = _Module({"state": state, "config": config, "output_level": "normal"})
+    strategy = StandaloneNetworkStrategy(fabric_name="external", fabric_data={"managementType": "externalConnectivity"})
+    coordinator = NetworkWorkflowCoordinator(module=module, strategy=strategy)
+    parsed = coordinator._parse_config(config, strategy.config_model_cls, state)
+
+    manager = NetworkAttachmentManager(coordinator)
+    with patch.object(manager, "resolve_switch_ids", return_value={"192.0.2.10": "SW1"}):
+        payload = manager.desired_attachment_map({"config": parsed}, strategy)[("EXTERNAL_NET", "SW1")]
+
+    assert payload == {
+        "networkName": "EXTERNAL_NET",
+        "switchId": "SW1",
+        "vlanId": 2984,
+        "interfaces": [{"mode": "trunk", "interfaceRange": "Ethernet1/1", "nativeVlan": True}],
+        "extraConfig": "description EXTERNAL_NET",
+        "attach": True,
+    }
+
+
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
 @pytest.mark.parametrize("check_mode", [False, True])
 def test_external_network_three_field_definition_defaults_to_layer2(state, check_mode):

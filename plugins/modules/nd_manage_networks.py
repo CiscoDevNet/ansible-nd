@@ -174,6 +174,9 @@ options:
             attachments for the matching Network.
           - In C(state=overridden), attachments not specified in the desired
             configuration are deattached.
+          - External and Inter-fabric Connectivity fabrics do not support C(attachment_options),
+            C(interface_group_name), or customer VLAN mapping (C(mapping_type) and C(customer_vlan)).
+            C(native_vlan) and C(freeform_config) remain supported.
           - Not supported under C(child_fabric_config).
         type: list
         elements: dict
