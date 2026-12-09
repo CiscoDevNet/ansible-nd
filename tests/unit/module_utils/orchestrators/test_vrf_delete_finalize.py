@@ -94,6 +94,7 @@ def test_vrf_module_exposes_opt_in_finalize_mode_with_unchanged_default():
 
     with (
         patch.object(nd_manage_vrfs, "AnsibleModule", Module),
+        patch.object(nd_manage_vrfs, "_load_params", return_value=None),
         patch.object(nd_manage_vrfs, "require_pydantic"),
         patch.object(nd_manage_vrfs, "VrfWorkflowCoordinator") as factory,
     ):
