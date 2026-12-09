@@ -10,18 +10,14 @@ module: nd_manage_vrfs
 version_added: "2.0.0"
 short_description: Manages VRF definitions on Cisco Nexus Dashboard.
 description:
-  - Manages VRF definitions on Cisco Nexus Dashboard across standalone
-    fabrics, Fabric groups, and Multi-cluster Fabric groups.
-  - This module manages VRF definitions, parent or standalone VRF switch
-    attachments, and optional deployment of pending VRF changes.
-  - Supported VRF definition properties include identity, custom templates,
-    VLAN/SVI, security group defaults, TRM, routing, netflow, and route targets.
-  - Automatically detects fabric type from the ND API and routes to the
-    appropriate workflow without requiring extra user input.
-  - For Fabric groups and Multi-cluster Fabric groups, supports child-fabric coordination
-    via the C(child_fabric_config) parameter inside each VRF definition.
-  - Child fabrics only permit C(state=gathered) when targeted directly;
-    all write operations must be driven through the parent fabric.
+  - Manages VRF definitions, switch attachments, and deployment on Cisco Nexus Dashboard.
+  - Supports standalone Data Center VXLAN EVPN and AI Data Center VXLAN EVPN
+    fabrics with iBGP or eBGP, Campus VXLAN EVPN fabrics, and External and
+    Inter-fabric Connectivity fabrics.
+  - Automatically detects the fabric type from Nexus Dashboard.
+  - Supports Fabric groups and Multi-cluster Fabric groups. Use C(child_fabric_config)
+    for member-specific settings. When targeting a member directly, only
+    V(gathered) is supported; make changes through the parent fabric.
 author:
   - Akshayanat C S (@achengam)
 options:
@@ -117,16 +113,9 @@ options:
         V(merged), V(replaced), V(overridden), and V(staged). These properties
         are ignored in top-level V(gathered) and V(deleted) selectors.
       - For child fabrics targeted directly, only C(state=gathered) is supported.
-      - External Connectivity and VXLAN External fabrics support VRF definitions
-        with C(vrf_name) and optional C(vrf_description) only. Standard VXLAN
-        VRF properties are not supported on either fabric type.
-      - On External Connectivity fabrics, attach and detach VRFs using C(attach)
-        with only C(ip_address) for each switch. Attachments are not supported
-        by this module on VXLAN External fabrics.
-      - On ND 4.2.1, External VRFs support name-only creation, unchanged reconciliation,
-        gathering, and deletion. Managed descriptions and in-place definition updates
-        require ND 4.3.1 or later and a detectable controller version.
-      - Unsupported External updates fail before workflow writes.
+      - On External and Inter-fabric Connectivity fabrics, specify C(vrf_name)
+        and optionally C(vrf_description). Standard VXLAN VRF definition
+        properties, such as C(vrf_id) and C(vlan_id), do not apply.
     type: list
     elements: dict
     required: true
@@ -465,12 +454,16 @@ options:
           - Parent/standalone switch attachment entries for this VRF.
           - Switches are identified by management IP address and resolved before
             attachment changes are applied.
-          - If C(attach) entries are present, the module attaches the VRF to
-            those switches.
-          - In C(state=replaced), omitting C(attach) deattaches existing
-            attachments for the matching VRF.
-          - In C(state=overridden), attachments not specified in the desired
-            configuration are deattached.
+          - On External and Inter-fabric Connectivity fabrics, specify only C(ip_address)
+            for each switch. The switch must belong to the target fabric.
+            C(attachment_options) and C(freeform_config) are not supported on these fabrics.
+          - In V(merged), omitting C(attach) preserves existing attachments.
+          - In V(replaced), list every switch that should remain attached. An empty
+            or omitted C(attach) list detaches all switches from the named VRF
+            without deleting the VRF.
+          - In V(overridden), attachments not specified in the desired configuration are detached.
+          - Disabling O(config_actions.deploy) skips optional deployment. Detaching
+            can still require cleanup deployment scoped to the VRF and affected switches.
           - Not supported under C(child_fabric_config).
         type: list
         elements: dict
