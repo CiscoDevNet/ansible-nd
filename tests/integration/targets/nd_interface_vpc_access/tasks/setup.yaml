@@ -50,7 +50,7 @@
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
     config:
-      - "{{ vpc_pair_setup }}"
+      - "{{ nd_vpc_access_pair_setup }}"
     state: merged
   when: test_manage_vpc_pairs
   tags: always
