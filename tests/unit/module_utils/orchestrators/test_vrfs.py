@@ -1447,7 +1447,6 @@ def test_external_vrf_definition_payload_and_readback_are_schema_shaped(vrf_type
         ("vrf_id", 50000),
         ("vlan_id", 2000),
         ("trm_enable", True),
-        ("attach", [{"ip_address": "192.0.2.10"}]),
     ],
 )
 def test_external_vrf_rejects_unsupported_options(option, value):
@@ -1455,6 +1454,13 @@ def test_external_vrf_rejects_unsupported_options(option, value):
     config = VrfConfigModel.from_config({"vrf_name": "EXT_BLUE", option: value}).to_config()
     with pytest.raises(ValueError, match=f"unsupported options: {option}"):
         _transform(config, fabric_data=fabric_data)
+
+
+@pytest.mark.parametrize("option,value", [("attachment_options", {}), ("freeform_config", "")])
+def test_external_connectivity_vrf_rejects_switch_local_options(option, value):
+    config = {"vrf_name": "BLUE", "attach": [{"ip_address": "192.0.2.10", option: value}]}
+    with pytest.raises(ValueError, match=f"accept only ip_address; unsupported options: {option}"):
+        _transform(config, fabric_data={"management": {"type": "externalConnectivity"}})
 
 
 def test_external_vrf_rejects_custom_template_type_and_fills_readback_identity():

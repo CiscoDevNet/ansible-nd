@@ -204,19 +204,8 @@ class NDVrfOrchestrator(NDBaseOrchestrator["NDVrfModel"]):
             return management["type"]
         return VrfType.VXLAN_IBGP.value
 
-    @staticmethod
-    def _validate_external_vrf_config(config: dict[str, Any], explicit_fields: set[str] | None = None) -> None:
-        """
-        # Summary
-
-        Reject non-default VRF options absent from the External VRF schema.
-
-        ## Raises
-
-        ### ValueError
-
-        - If the configuration requests a VXLAN-only definition or an attachment.
-        """
+    def _validate_external_vrf_config(self, config: dict[str, Any], *, explicit: bool = False) -> None:
+        """Restrict External definitions and allow bare External Connectivity bindings."""
         allowed = {
             "vrf_name",
             "vrf_description",
@@ -224,16 +213,20 @@ class NDVrfOrchestrator(NDBaseOrchestrator["NDVrfModel"]):
             "fabric_name",
             "deploy",
         }
-        if explicit_fields is not None:
-            unsupported = sorted(explicit_fields - allowed)
-        else:
-            unsupported = sorted(
-                key
-                for key, value in config.items()
-                if key not in allowed and value is not None and value != getattr(VrfConfigModel.model_fields.get(key), "default", None)
-            )
+        if self._default_vrf_type() == VrfType.EXTERNAL_CONNECTIVITY.value:
+            allowed.add("attach")
+        unsupported = sorted(
+            key
+            for key, value in config.items()
+            if key not in allowed and (explicit or (value is not None and value != getattr(VrfConfigModel.model_fields.get(key), "default", None)))
+        )
         if unsupported:
-            raise ValueError(f"External VRFs support only vrf_name and vrf_description; unsupported options: {', '.join(unsupported)}")
+            raise ValueError(f"External VRF '{config.get('vrf_name')}': unsupported options: {', '.join(unsupported)}")
+
+        for attachment in config.get("attach") or []:
+            unsupported = sorted(key for key, value in attachment.items() if key != "ip_address" and (explicit or value is not None))
+            if unsupported:
+                raise ValueError(f"External Connectivity VRF attachments accept only ip_address; unsupported options: {', '.join(unsupported)}")
 
     def _transform_child_config_to_payload_model_data(self, config: dict[str, Any], fabric_name: str) -> dict[str, Any]:
         """Transform child overrides into a fabricData-only VRF payload."""
@@ -504,7 +497,7 @@ class NDVrfOrchestrator(NDBaseOrchestrator["NDVrfModel"]):
                     result.append(self._transform_child_config_to_payload_model_data(entry, fabric_name))
                 else:
                     if external and explicit_entries is not None and isinstance(explicit_entries[index], dict):
-                        self._validate_external_vrf_config(entry, set(explicit_entries[index]))
+                        self._validate_external_vrf_config(explicit_entries[index], explicit=True)
                     result.append(self._transform_config_to_payload_model_data(entry, fabric_name))
             else:
                 result.append(entry)

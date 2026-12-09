@@ -32,6 +32,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.onemanage.on
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_actions_models import (
     VrfDeployRequestModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.enums import VrfType
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_attachment_models import (
     VrfAttachDetachRequestModel,
     VrfAttachmentInstanceValuesModel,
@@ -53,6 +54,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_config_
     deploy_enabled_by_vrf,
     deploy_scope_by_vrf,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrfs import NDVrfOrchestrator
 
 
 class VrfAttachmentManager:
@@ -107,6 +109,14 @@ class VrfAttachmentManager:
             return EpOneManageFabricsVrfAttachmentsPost
         return EpManageFabricsVrfAttachmentsPost
 
+    @staticmethod
+    def _is_external_connectivity_fabric(strategy: BaseVrfStrategy | None) -> bool:
+        """Identify fabrics where VRF attachments manage only explicit switch bindings.
+
+        External Connectivity VRFs do not infer vPC peers or manage attachment options.
+        """
+        return NDVrfOrchestrator.default_vrf_type(getattr(strategy, "fabric_data", None)) == VrfType.EXTERNAL_CONNECTIVITY.value
+
     def apply_phase(
         self,
         module_args: dict,
@@ -160,7 +170,7 @@ class VrfAttachmentManager:
                 current_count=len(current),
             )
 
-        if desired:
+        if desired and not self._is_external_connectivity_fabric(strategy):
             desired = self.coordinator._expand_desired_attachments_with_vpc_peers(
                 desired, raw_attachment_details if raw_attachment_details is not None else current.values()
             )
@@ -169,7 +179,7 @@ class VrfAttachmentManager:
         if phase == "pre":
             payloads = self.coordinator._planned_detach_payloads(state, config, current, desired)
         else:
-            payloads = self.planned_attach_payloads(current, desired, state=state)
+            payloads = self.planned_attach_payloads(current, desired, state=state, strategy=strategy)
 
         if not payloads:
             self._trace("vrf_attachment_phase_noop", phase=phase, desired_count=len(desired or {}), current_count=len(current or {}))
@@ -621,11 +631,18 @@ class VrfAttachmentManager:
         current: dict[tuple[str, str], dict[str, Any]],
         desired: dict[tuple[str, str], dict[str, Any]],
         state: str = "merged",
+        *,
+        strategy: BaseVrfStrategy | None = None,
     ) -> list[dict[str, Any]]:
         """Compute attach payloads for missing or changed desired attachments."""
         payloads: list[dict[str, Any]] = []
+        is_external_connectivity = self._is_external_connectivity_fabric(strategy or getattr(self.coordinator, "strategy", None))
         for key, desired_payload in sorted(desired.items()):
             existing = current.get(key)
+            if is_external_connectivity:
+                if existing is None or existing.get("attach") is not True:
+                    payloads.append({"vrfName": key[0], "switchId": key[1], "attach": True})
+                continue
             desired_payload = effective_attachment(
                 existing,
                 desired_payload,

@@ -118,8 +118,11 @@ options:
         are ignored in top-level V(gathered) and V(deleted) selectors.
       - For child fabrics targeted directly, only C(state=gathered) is supported.
       - External Connectivity and VXLAN External fabrics support VRF definitions
-        with C(vrf_name) and optional C(vrf_description) only. Attachments and
-        VXLAN-specific properties are not supported.
+        with C(vrf_name) and optional C(vrf_description) only. Standard VXLAN
+        VRF properties are not supported on either fabric type.
+      - On External Connectivity fabrics, attach and detach VRFs using C(attach)
+        with only C(ip_address) for each switch. Attachments are not supported
+        by this module on VXLAN External fabrics.
       - On ND 4.2.1, External VRFs support name-only creation, unchanged reconciliation,
         gathering, and deletion. Managed descriptions and in-place definition updates
         require ND 4.3.1 or later and a detectable controller version.

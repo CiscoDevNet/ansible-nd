@@ -606,7 +606,7 @@ def external_vrf_workflow(monkeypatch):
     stored = []
     requests = []
 
-    def run(*, vrf_type, version, state, config, check_mode=False):
+    def run(*, vrf_type, version, state, config, check_mode=False, bindings=None):
         accepted = ArgumentSpecValidator({"config": {"type": "list", "elements": "dict", "options": vrf_standalone_argument_spec()}}).validate(
             {"config": [{**entry, "deploy": False} for entry in config]}
         )
@@ -622,8 +622,27 @@ def external_vrf_workflow(monkeypatch):
             rest.controller_version = version
             return rest
 
-        def request(_self, **kwargs):
+        def request(orchestrator, **kwargs):
             requests.append(kwargs)
+            path = urlsplit(kwargs["path"]).path
+            if bindings is not None:
+                if path.endswith("/switches"):
+                    assert path.endswith("/fabrics/ISN/switches")
+                    return {"switches": [{"switchId": "SW1", "fabricManagementIp": "192.0.2.10"}]}
+                if path.endswith("/vrfAttachments/query"):
+                    return {"attachments": deepcopy(bindings)}
+                if path.endswith("/vrfAttachments"):
+                    assert not check_mode
+                    for binding in kwargs["data"]["attachments"]:
+                        assert set(binding) == {"vrfName", "switchId", "attach"}
+                        bindings[:] = [dict(binding, status="notApplicable")]
+                    orchestrator.rest_send.result_current = {"success": True, "changed": True}
+                    orchestrator._register_api_call(path, kwargs["verb"], kwargs["operation_type"], kwargs["data"])  # pylint: disable=protected-access
+                    return {}
+                if path.endswith("/vrfActions/deploy"):
+                    assert not check_mode
+                    assert kwargs["data"] == {"vrfNames": ["BLUE"], "switchIds": ["SW1"]}
+                    return {}
             if kwargs["verb"] == HttpVerbEnum.GET:
                 if "/networks" in kwargs["path"]:
                     return {"networks": []}
@@ -648,7 +667,8 @@ def external_vrf_workflow(monkeypatch):
 
         monkeypatch.setattr(coordinator, "_new_rest_send", rest_send)
         monkeypatch.setattr(coordinator_mod.NDVrfOrchestrator, "_request", request)
-        monkeypatch.setattr(coordinator, "_current_attachment_details_ignore_missing", lambda *_args: [])
+        if bindings is None:
+            monkeypatch.setattr(coordinator, "_current_attachment_details_ignore_missing", lambda *_args: [])
         requests.clear()
         try:
             result = coordinator._handle_standalone_workflow(args, "standalone")
@@ -658,6 +678,55 @@ def external_vrf_workflow(monkeypatch):
             assert coordinator.module.params == original
 
     return run, stored, requests
+
+
+@pytest.mark.parametrize("version", ["4.2.1.10", "4.3.1.175"])
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+def test_external_connectivity_bindings_reuse_workflow_without_definition_updates(external_vrf_workflow, version, state):
+    run, stored, requests = external_vrf_workflow
+    original = {"fabricName": "ISN", "vrfName": "BLUE", "vrfType": "externalConnectivity"}
+    stored.append(original.copy())
+    bindings = []
+
+    def verify(entry, operation_state, attach):
+        payload = {"vrfName": "BLUE", "switchId": "SW1", "attach": attach}
+        for check_mode, changed in ((True, True), (False, True), (False, False), (True, False)):
+            result = run(vrf_type="externalConnectivity", version=version, state=operation_state, config=[entry], check_mode=check_mode, bindings=bindings)
+            assert result["changed"] is changed
+            assert stored == [original]
+            assert not any(request["verb"] == HttpVerbEnum.PUT for request in requests)
+            writes = [request for request in requests if request["path"].endswith("/vrfAttachments")]
+            assert [request["data"] for request in writes] == ([{"attachments": [payload]}] if changed and not check_mode else [])
+            if check_mode and changed:
+                assert result["check_mode_attachment_payloads"] == [payload]
+            if attach and changed and not check_mode:
+                bindings[0].update(vlanId=2022, instanceValues={"loopbackId": 3}, extraConfig="owned elsewhere", peerSwitchId="SW2")
+
+    verify({"vrf_name": "BLUE", "attach": [{"ip_address": "192.0.2.10"}]}, state, True)
+    verify({"vrf_name": "BLUE", "attach": []}, "replaced", False)
+
+
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize(
+    "vrf_type,ip,match",
+    [
+        ("externalConnectivity", "192.0.2.11", "Unable to resolve attach.ip_address"),
+        ("vxlanExternal", "192.0.2.10", "unsupported options: attach"),
+    ],
+)
+def test_external_vrf_wrong_fabric_or_switch_fails_before_writes(external_vrf_workflow, check_mode, vrf_type, ip, match):
+    run, stored, requests = external_vrf_workflow
+    with pytest.raises((AssertionError, ValueError), match=match):
+        run(
+            vrf_type=vrf_type,
+            version="4.3.1.175",
+            state="merged",
+            config=[{"vrf_name": "BLUE", "attach": [{"ip_address": ip}]}],
+            check_mode=check_mode,
+            bindings=[],
+        )
+    assert not stored
+    assert all(request["verb"] == HttpVerbEnum.GET for request in requests)
 
 
 @pytest.mark.parametrize("vrf_type", ["externalConnectivity", "vxlanExternal"])
