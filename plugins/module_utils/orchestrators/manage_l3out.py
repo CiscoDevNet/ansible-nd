@@ -85,14 +85,16 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
     def model_post_init(self, __context) -> None:
         """Initialize mutable private attributes after model construction."""
         self._fabric_contexts: Dict[str, FabricContext] = {}
-        # Last attachment state accepted by a successful attachment action in
-        # this invocation.  The module consumes this evidence when deciding
-        # whether its post-state attachment pass still has work to do.
+        # Last attachment state confirmed during this invocation. Successful
+        # definition writes reset attachment to false; successful attachment
+        # actions replace that reset with their accepted state. The module
+        # consumes this evidence when deciding whether its post-state
+        # attachment pass still has work to do.
         self._attachment_effects = {}
 
     @property
     def attachment_effects(self) -> Dict[str, bool]:
-        """Attachment transitions accepted by ND in this invocation."""
+        """Attachment states confirmed by ND during this invocation."""
         return dict(self._attachment_effects)
 
     @property
@@ -286,6 +288,12 @@ class L3OutOrchestrator(NDBaseOrchestrator[L3OutModel]):
                     data=model_instance.to_payload(),
                     operation_type=OperationType.UPDATE,
                 )
+
+            # ND resets attachment after every accepted definition write,
+            # including same-protocol routing-only PUTs. Record that
+            # authoritative effect so the module can avoid redundant detaches
+            # and reattach an explicitly desired attached L3Out exactly once.
+            self._attachment_effects[model_instance.name] = False
 
             # Preserve the observed attachment state when the caller omitted
             # attach.  An explicit false deliberately leaves the object

@@ -98,6 +98,19 @@ l3out_bgp_updated:
           ipv4_route_map_in: rm-in
           ipv4_route_map_out: rm-out
 
+l3out_bgp_routing_updated: >-
+  {{ l3out_bgp_updated
+     | combine(
+         {
+           'routing_details': {
+             'routing_protocol': 'bgp',
+             'bgp': l3out_bgp_updated.routing_details.bgp
+                    | combine({'hold_interval': 300})
+           }
+         },
+         recursive=true
+       ) }}
+
 l3out_static:
   name: "{{ test_l3out_static_name }}"
   fabric1_name: "{{ test_fabric1_name }}"

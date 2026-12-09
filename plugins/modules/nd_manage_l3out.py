@@ -64,6 +64,9 @@ options:
         description:
         - Whether to attach or detach the L3Out after create/update.
         - When C(true), the L3Out will be attached (deployed) to the fabrics.
+        - Nexus Dashboard resets attachment after a definition update, so an
+          updated L3Out is reattached when this option is C(true), even when it
+          was attached before the update.
         - When C(false), the L3Out will be detached from the fabrics.
         - When not specified, no attachment action is performed.
         - Only applicable when O(state) is C(merged) or C(replaced).
@@ -930,8 +933,15 @@ def _validate_config_for_state(module: AnsibleModule) -> None:
 
 def _attachment_requests(nd_state_machine: NDStateMachine) -> list:
     """Return only attachment transitions not already satisfied/accepted."""
-    observed = {item.name: item.attach for item in nd_state_machine.before if item.attach is not None}
-    observed.update(getattr(nd_state_machine.model_orchestrator, "attachment_effects", {}))
+    observed = {
+        item.name: item.attach
+        for item in nd_state_machine.before
+        if item.attach is not None
+    }
+    effects = getattr(nd_state_machine.model_orchestrator, "attachment_effects", {})
+    written = {
+        item.get_identifier_value() for item in getattr(nd_state_machine, "sent", ())
+    }
 
     requests = []
     for item in nd_state_machine.proposed:
@@ -939,7 +949,15 @@ def _attachment_requests(nd_state_machine: NDStateMachine) -> list:
             continue
         # A newly created L3Out is detached by default.  This makes an
         # explicit attach=false idempotent without posting a redundant action.
-        current = observed.get(item.name, False)
+        # ND also resets attachment after every accepted definition update.
+        # In-run attachment effects take precedence because connectivity and
+        # protocol-replacement workflows may already have restored attachment.
+        if item.name in effects:
+            current = effects[item.name]
+        elif item.get_identifier_value() in written:
+            current = False
+        else:
+            current = observed.get(item.name, False)
         if current != item.attach:
             requests.append({"name": item.name, "attach": item.attach})
     return requests
@@ -961,7 +979,19 @@ def _handle_attachments(nd_state_machine: NDStateMachine, check_mode: bool) -> d
         never be downgraded to warnings or retried as ambiguous mutations.
     """
     result = {"attachment_changed": False, "attachment_results": []}
+    # Compute requests before projecting definition-write effects. The state
+    # machine can share model objects between proposed and existing; mutating
+    # existing first would also overwrite the explicit desired attach value.
     attachments = _attachment_requests(nd_state_machine)
+    effects = getattr(nd_state_machine.model_orchestrator, "attachment_effects", {})
+    if effects:
+        # Project controller-confirmed reset/transition evidence before the
+        # next action. If reattachment fails, failure output must not claim the
+        # desired attached state that the definition PUT already invalidated.
+        _apply_attachment_state(
+            nd_state_machine,
+            [{"name": name, "attach": attach} for name, attach in effects.items()],
+        )
 
     if not attachments:
         return result

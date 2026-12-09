@@ -1379,8 +1379,10 @@ def test_l3out_connectivity_update_detaches_and_restores(monkeypatch) -> None:
     assert calls[2] == ("attach", [{"name": "l3out-lifecycle", "attach": True}])
 
 
-def test_l3out_same_protocol_routing_update_stays_attached(monkeypatch) -> None:
-    """A same-protocol routing-only PUT does not flap attachment."""
+def test_l3out_same_protocol_routing_update_records_attachment_reset(
+    monkeypatch,
+) -> None:
+    """A same-protocol routing-only PUT records ND's attachment reset."""
     previous = _lifecycle_model()
     proposed = _lifecycle_model()
     proposed.routing_details.bgp.fabric1_details.local_asn = "65009"
@@ -1400,6 +1402,7 @@ def test_l3out_same_protocol_routing_update_stays_attached(monkeypatch) -> None:
     instance.update(proposed, previous_model=previous)
 
     assert [kind for kind, _payload in calls] == ["put"]
+    assert instance.attachment_effects == {"l3out-lifecycle": False}
 
 
 def test_l3out_protocol_change_uses_delete_create(monkeypatch) -> None:
