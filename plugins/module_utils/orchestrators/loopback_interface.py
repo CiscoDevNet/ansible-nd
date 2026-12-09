@@ -343,7 +343,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             if model_instance.policy_type == LoopbackPolicyTypeEnum.MPLS_LOOPBACK.value:
                 outcomes = {} if self.record_interface_mutation is not None else None
                 results = self._create_mpls_loopbacks([model_instance], outcomes)
-                return results if outcomes is None else self._mpls_create_result([model_instance], outcomes)
+                return results if outcomes is None else self._create_result([model_instance], outcomes)
             switch_id = self._resolve_switch_id(model_instance.switch_ip)
             api_endpoint = self._configure_endpoint(self.create_endpoint(), switch_sn=switch_id)
             payload = model_instance.to_payload()
@@ -355,7 +355,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
         except Exception as e:
             message = f"Create failed for {model_instance.get_identifier_value()}: {e}"
             if outcomes is not None:
-                raise MutationResultError(message, self._mpls_create_result([model_instance], outcomes)) from e
+                raise MutationResultError(message, self._create_result([model_instance], outcomes)) from e
             raise RuntimeError(message) from e
 
     def update(self, model_instance: LoopbackInterfaceModel, **kwargs) -> ResponseType:
@@ -408,7 +408,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
         Create multiple loopback interfaces in bulk. Interfaces other than `mplsLoopback` are grouped by `(switch_id, policy_type)` and
         sent first, one POST per group with the group's interfaces in the `interfaces` array. `mplsLoopback` interfaces follow, created
         in two requests each (`_create_mpls_loopbacks`). Queues deploys for all successfully created interfaces for later bulk execution
-        via `deploy_pending`.
+        via `deploy_pending`. With outcome tracking enabled, an HTTP 207 must exactly acknowledge each create before its deploy is queued.
 
         ## Raises
 
@@ -420,7 +420,8 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
         - If an `mplsLoopback` conversion fails (see `_create_mpls_loopbacks_on_switch`).
         """
         mpls_value = LoopbackPolicyTypeEnum.MPLS_LOOPBACK.value
-        outcomes = None
+        outcomes: dict[IdentifierKey, MutationResourceOutcome] | None = {} if self.record_interface_mutation is not None else None
+        protocol_errors: list[str] = []
         try:
             # TODO(4.3.1) mpls-loopback-create-requires-mpls-handoff
             # mplsLoopback cannot be created with the bulk POST on ND 4.3.1; see _create_mpls_loopbacks_on_switch.
@@ -428,24 +429,69 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             mpls = [model_instance for model_instance in model_instances if model_instance.policy_type == mpls_value]
             results: list[Any] = []
             for group_key, items in self.bulk_create_groups(direct).items():
-                results.append(self._post_bulk_create_group(group_key, items))
-            if mpls and self.record_interface_mutation is not None:
-                outcomes = {}
-                for model in direct:
-                    identifier = model.get_identifier_value()
-                    outcomes[identifier] = MutationResourceOutcome(identifier, MutationOutcome.SUCCEEDED)
+                if outcomes is None:
+                    results.append(self._post_bulk_create_group(group_key, items))
+                else:
+                    results.append(self._post_tracked_create_group(group_key, items, outcomes, protocol_errors))
             results.extend(self._create_mpls_loopbacks(mpls, outcomes))
-            return results if outcomes is None else self._mpls_create_result(model_instances, outcomes)
+            return results if outcomes is None or not mpls else self._create_result(model_instances, outcomes)
         except Exception as e:
             message = f"Bulk create failed: {e}"
             if outcomes is not None:
-                raise MutationResultError(message, self._mpls_create_result(model_instances, outcomes)) from e
+                raise MutationResultError(message, self._create_result(model_instances, outcomes, protocol_errors)) from e
             raise RuntimeError(message) from e
 
+    def _post_tracked_create_group(
+        self,
+        group_key: BulkCreateGroupKey,
+        items: list[BulkCreateItem],
+        outcomes: dict[IdentifierKey, MutationResourceOutcome],
+        protocol_errors: list[str],
+    ) -> ResponseType:
+        """Queue only accepted Loopback creates and retain evidence for a failed batch."""
+        names = [item.interface_name for item in items]
+        identifiers = self._interface_action_identifiers([(name, group_key.switch_id) for name in names])
+        recorded = self.rest_send.response_count
+        dispatches = self.rest_send.mutation_dispatch_count
+        receipt = self._send_bulk_create_group(group_key, items)
+        error = receipt.error
+
+        if receipt.verb == "accepted" and self.rest_send.response_count > recorded and self.rest_send.return_code == 207:
+            statuses, invalid_rows = self._loopback_multistatus(recorded, group_key.switch_id, names, "name")
+            fallback = MutationOutcome.UNKNOWN
+            if invalid_rows:
+                protocol_errors.append("Bulk create returned a malformed or unexpected Loopback acknowledgement")
+            if error is None and (invalid_rows or any(statuses.get(name) is not MutationOutcome.SUCCEEDED for name in names)):
+                error = RuntimeError("Bulk create did not return an exact success acknowledgement for every Loopback")
+        else:
+            # Preserve the existing inventory recovery for flat controller errors.
+            statuses = dict.fromkeys(receipt.accepted, MutationOutcome.SUCCEEDED)
+            fallback = MutationOutcome.UNKNOWN if self.rest_send.mutation_dispatch_count > dispatches else MutationOutcome.NOT_ATTEMPTED
+
+        accepted = []
+        for name, identifier in zip(names, identifiers):
+            status = statuses.get(name, fallback)
+            outcomes[identifier] = MutationResourceOutcome(identifier, status, after_known=status is not MutationOutcome.UNKNOWN)
+            if status is MutationOutcome.SUCCEEDED:
+                accepted.append(name)
+                self._queue_deploy(name, group_key.switch_id)
+        if error is not None:
+            if accepted:
+                raise RuntimeError(f"{error}. The controller {receipt.verb} {accepted} from the same request; their deploy stays queued.") from error
+            raise error
+        return receipt.result
+
     @staticmethod
-    def _mpls_create_result(model_instances: Sequence[LoopbackInterfaceModel], outcomes: dict[IdentifierKey, MutationResourceOutcome]) -> MutationResult:
+    def _create_result(
+        model_instances: Sequence[LoopbackInterfaceModel],
+        outcomes: dict[IdentifierKey, MutationResourceOutcome],
+        protocol_errors: Sequence[str] = (),
+    ) -> MutationResult:
         identifiers = [model.get_identifier_value() for model in model_instances]
-        return MutationResult(tuple(outcomes[key] if key in outcomes else MutationResourceOutcome(key, MutationOutcome.NOT_ATTEMPTED) for key in identifiers))
+        return MutationResult(
+            tuple(outcomes[key] if key in outcomes else MutationResourceOutcome(key, MutationOutcome.NOT_ATTEMPTED) for key in identifiers),
+            tuple(protocol_errors),
+        )
 
     def _mpls_placeholder_item(self, model_instance: LoopbackInterfaceModel, switch_id: str) -> BulkCreateItem:
         """
@@ -600,7 +646,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             outcomes is not None and outcome.verb == "accepted" and self.rest_send.response_count > recorded and self.rest_send.return_code == 207
         )
         if tracked_multistatus:
-            statuses = self._mpls_multistatus(recorded, switch_id, names, "name")
+            statuses, _ = self._loopback_multistatus(recorded, switch_id, names, "name")
             created = [name for name in names if statuses.get(name) is MutationOutcome.SUCCEEDED]
             if len(created) != len(names) and error is None:
                 error = RuntimeError(f"Placeholder create did not report an exact success for each loopback ({len(created)} of {len(names)} confirmed)")
@@ -635,27 +681,33 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             record(name, "conversion", MutationOutcome.SUCCEEDED, MutationOutcome.SUCCEEDED)
         return results
 
-    def _mpls_multistatus(self, recorded: int, switch_id: str, names: list[str], name_field: str) -> dict[str, MutationOutcome]:
-        """Correlate a fresh 207 to the exact requested interface identity."""
+    def _loopback_multistatus(
+        self, recorded: int, switch_id: str, names: list[str], name_field: str
+    ) -> tuple[dict[str, MutationOutcome], bool]:
+        """Correlate a fresh 207 and flag malformed or foreign acknowledgement rows."""
         if self.rest_send.response_count <= recorded or self.rest_send.return_code != 207:
-            return {}
+            return {}, False
         data = self.rest_send.response_current.get("DATA")
         rows = data.get("results") if isinstance(data, dict) else None
         if not isinstance(rows, list):
-            return {}
+            return {}, True
         requested = {name.casefold(): name for name in names}
         statuses: dict[str, MutationOutcome] = {}
+        invalid_rows = False
         recognized = {"success": MutationOutcome.SUCCEEDED, "failed": MutationOutcome.FAILED}
         for row in rows:
             if not isinstance(row, dict):
+                invalid_rows = True
                 continue
             name = row.get(name_field)
-            # Placeholder POST is switch-scoped and may omit switchId. Removal is fabric-scoped.
+            # Create POST is switch-scoped and may omit switchId. Removal is fabric-scoped.
             serial = row.get("switchId", switch_id if name_field == "name" else None)
             if not isinstance(name, str) or not isinstance(serial, str) or serial.casefold() != switch_id.casefold():
+                invalid_rows = True
                 continue
             identifier = requested.get(name.strip().casefold())
             if identifier is None:
+                invalid_rows = True
                 continue
             status = row.get("status")
             statuses[identifier] = (
@@ -663,7 +715,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
                 if identifier not in statuses and isinstance(status, str)
                 else MutationOutcome.UNKNOWN
             )
-        return statuses
+        return statuses, invalid_rows
 
     def _remove_placeholders(self, switch_id: str, names: list[str]) -> tuple[list[str], Exception | None]:
         """
@@ -732,7 +784,8 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
         if cleanup_statuses is None:
             removed = [name for name in unconverted if name not in left_behind]
         else:
-            cleanup_statuses.update(self._mpls_multistatus(recorded, switch_id, unconverted, "interfaceName"))
+            statuses, _ = self._loopback_multistatus(recorded, switch_id, unconverted, "interfaceName")
+            cleanup_statuses.update(statuses)
             removed = [name for name in unconverted if cleanup_statuses.get(name) is MutationOutcome.SUCCEEDED]
             left_behind = [name for name in unconverted if cleanup_statuses.get(name) is not MutationOutcome.SUCCEEDED]
         msg = f"mplsLoopback create failed on switchId {switch_id}: {error}."

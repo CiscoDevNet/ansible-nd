@@ -284,6 +284,47 @@ def test_loopback_no_diff_replay_journals_deploy_but_not_preview(loopback_invent
     assert (action["operation"], action["outcome"]) == ("deploy", "unknown" if result.failed else "succeeded")
 
 
+@pytest.mark.parametrize(
+    "first_modified,changed,uncertain",
+    [(None, False, True), ("true", True, False), ("false", False, False)],
+    ids=["unconfirmed", "confirmed-change", "confirmed-no-change"],
+)
+def test_loopback_deploy_retry_no_op_preserves_earlier_attempt_evidence(loopback_inventory, monkeypatch, first_modified, changed, uncertain):
+    requests = []
+    sleeps = []
+    monkeypatch.setattr(rest_send, "sleep", sleeps.append)
+
+    def send(verb, path, payload):
+        if verb == "GET":
+            return loopback_inventory(path)
+        action = path.rsplit("/", 1)[-1]
+        requests.append(action)
+        (interface,) = payload["interfaces"]
+        row = _interface_ack(interface)
+        if action == "preview":
+            row["combinedConfigs"] = [{"configType": "pending", "lines": 1, "config": "description before"}]
+            return _response(207, "Multi-Status", {"configurationDiffs": [row]})
+        assert action == "deploy"
+        if requests.count("deploy") == 1:
+            response = _response(503, "Service Unavailable", {})
+            if first_modified is not None:
+                response["modified"] = first_modified
+            return response
+        return {**_response(207, "Multi-Status", {"results": [row]}), "modified": "false"}
+
+    result = _run_module(monkeypatch, nd_interface_loopback, _loopback_config("192.0.2.1"), False, send, deploy=True)
+    output = result.output
+
+    assert not result.failed, output.get("msg")
+    assert requests == ["preview", "deploy", "deploy"]
+    assert sleeps == [5]
+    assert output["changed"] is changed
+    assert output["may_have_changed"] is uncertain
+    assert output["after"] == output["before"]
+    (action,) = output["action_results"]
+    assert (action["operation"], action["outcome"]) == ("deploy", "succeeded")
+
+
 @pytest.fixture
 def fabric_context(monkeypatch):
     ip_to_id = {"192.0.2.1": "FDO1", "192.0.2.2": "FDO2"}

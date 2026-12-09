@@ -501,8 +501,11 @@ class NDStateMachine:
             self._record_mutation_effects(operation, self._confirmed_models(checkpoint))
         elif operation is MutationOperation.DEPLOY:
             sent = [attempt for attempt in attempts if attempt.handed_off is not False]
-            if sent and all(attempt.modified is False for attempt in sent):
-                checkpoint.changed = False
+            if sent and sent[-1].modified is False:
+                # The final no-op settles only that attempt. An earlier send can
+                # still provide evidence of change or leave its effect unresolved.
+                checkpoint.changed = checkpoint.confirmed_attempt_change
+                checkpoint.may_have_changed = checkpoint.may_have_changed or any(attempt.modified is None for attempt in sent[:-1])
 
     def _update_output_from_journal(self) -> None:
         """Publish proven change and preserve per-resource failure evidence."""

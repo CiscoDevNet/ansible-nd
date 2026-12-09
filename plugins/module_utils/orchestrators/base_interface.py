@@ -2497,7 +2497,17 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
                     raise RuntimeError(f"Deploy multi-status response is contradictory for {pairs}: {deploy_error}")
                 if not deploy_confirmed:
                     verification_pairs = self._preview_verification_pairs(pairs)
-                    self._verify_deployed_pairs_with_preview(verification_pairs, payload)
+                    preview = self._preview_interfaces(payload)
+                    pending_pairs, preview_error = self._pending_preview_pairs(preview, verification_pairs)
+                    if pending_pairs:
+                        preview_error = "preview contains pending configuration"
+                        if receipt is not None:
+                            receipt = self._with_pending_deploy_outcomes(receipt, pairs, pending_pairs)
+                    if preview_error is not None:
+                        raise RuntimeError(
+                            "Deploy response did not prove exact per-interface success and post-deploy preview "
+                            f"did not prove convergence for {verification_pairs}: {preview_error}"
+                        )
         except Exception as error:
             if recorder is not None:
                 recorder(MutationOperation.DEPLOY, identifiers, receipt, attempts, error)
@@ -2546,6 +2556,26 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
             )
         errors = ("Unexpected or malformed interface acknowledgement",) if malformed else ()
         return MutationResult(tuple(outcomes), errors)
+
+    def _with_pending_deploy_outcomes(
+        self, receipt: MutationResult, pairs: list[tuple[str, str]], pending_pairs: set[tuple[str, str]]
+    ) -> MutationResult:
+        """Keep the deploy receipt and report targets still pending in a valid preview."""
+        pending_targets = set(self._pending_deploy_pairs(pairs, pending_pairs))
+        outcomes = tuple(
+            MutationResourceOutcome(
+                outcome.identifier,
+                MutationOutcome.UNKNOWN,
+                after_known=False,
+                statuses=outcome.statuses,
+                messages=(*outcome.messages, "Post-deploy preview shows pending configuration"),
+                evidence=outcome.evidence,
+            )
+            if pair in pending_targets
+            else outcome
+            for pair, outcome in zip(pairs, receipt.outcomes)
+        )
+        return MutationResult(outcomes, receipt.protocol_errors)
 
     def _preview_verification_pairs(self, pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
         """Return identities whose preview convergence proves the submitted deployment.
@@ -2665,42 +2695,6 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         if saw_derived_identity:
             return False, None
         return observed_submitted == expected, None
-
-    def _verify_deployed_pairs_with_preview(self, pairs: list[tuple[str, str]], payload: dict[str, list[dict[str, str]]]) -> None:
-        """Fail closed unless preview proves every pair has no pending configuration."""
-
-        preview = self._preview_interfaces(payload)
-        error = self._preview_verification_error(preview, pairs)
-        if error is not None:
-            raise RuntimeError(
-                "Deploy response did not prove exact per-interface success and post-deploy preview " f"did not prove convergence for {pairs}: {error}"
-            )
-
-    @classmethod
-    def _preview_verification_error(cls, result: ResponseType, pairs: list[tuple[str, str]]) -> str | None:
-        """Return ``None`` only for exact successful preview rows with zero pending lines."""
-
-        preview_state, error = cls._classify_preview(result, pairs)
-        if error is not None:
-            return error
-        if preview_state == "pending":
-            return "preview contains pending configuration"
-        return None
-
-    @classmethod
-    def _classify_preview(cls, result: ResponseType, pairs: list[tuple[str, str]]) -> tuple[str, str | None]:
-        """Classify exact preview evidence as ``converged``, ``pending``, or contradictory.
-
-        A structurally valid row with a positive pending-line count proves that
-        deployment is required. Malformed rows, failed statuses, duplicate or
-        unexpected identities, and invalid pending counts are contradictory
-        evidence and must never be converted into a mutating deploy request.
-        """
-
-        pending_pairs, error = cls._pending_preview_pairs(result, pairs)
-        if error is not None:
-            return "contradictory", error
-        return ("pending" if pending_pairs else "converged"), None
 
     @classmethod
     def _pending_preview_pairs(cls, result: ResponseType, pairs: list[tuple[str, str]]) -> tuple[set[tuple[str, str]], str | None]:

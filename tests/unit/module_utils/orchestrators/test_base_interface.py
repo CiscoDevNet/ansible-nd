@@ -2350,6 +2350,42 @@ def test_tracked_deploy_lost_response_does_not_replay_failed_request() -> None:
     assert rest_send.deployment_attempt_count == record.call_count == 1
 
 
+@pytest.mark.parametrize(
+    "pending_name,first_outcome",
+    [("loopback10", MutationOutcome.UNKNOWN), ("loopback20", MutationOutcome.SUCCEEDED)],
+)
+def test_tracked_deploy_reconciles_partial_acknowledgement_with_pending_preview(pending_name, first_outcome) -> None:
+    """Pending preview evidence overrides only the affected deployment outcome."""
+    switch_id = _SWITCH_IDS["192.168.12.151"]
+    names = ("loopback10", "loopback20")
+    deploy = _deploy_multistatus({"results": [{"interfaceName": names[0], "switchId": switch_id, "status": "success"}]})
+    preview = _preview_multistatus([_preview_row(name, switch_id, pending_lines=int(name == pending_name)) for name in names])
+    rest_send = _build_rest_send(ResponseGenerator(iter([deploy, preview])))
+    record = Mock()
+    instance = _StubInterfaceOrchestrator(rest_send=rest_send, deploy=True, record_interface_mutation=record)
+    instance._fabric_context = SimpleNamespace(get_switch_id=_SWITCH_IDS.__getitem__)
+    instance._resolve_switch_id("192.168.12.151")
+    pairs = [(name, switch_id) for name in names]
+    instance.queue_deploy_targets(pairs)
+
+    with pytest.raises(RuntimeError, match="preview contains pending configuration"):
+        instance.deploy_pending()
+
+    record.assert_called_once()
+    operation, identifiers, receipt, attempts, error = record.call_args.args
+    assert operation is MutationOperation.DEPLOY
+    assert identifiers == tuple(("192.168.12.151", name) for name in names)
+    assert [row.outcome for row in receipt.outcomes] == [first_outcome, MutationOutcome.UNKNOWN]
+    assert receipt.outcomes[0].statuses == ("success",)
+    assert receipt.outcomes[names.index(pending_name)].messages == ("Post-deploy preview shows pending configuration",)
+    assert receipt.outcomes[names.index(pending_name)].after_known is False
+    assert [attempt.return_code for attempt in attempts] == [207]
+    assert "preview contains pending configuration" in str(error)
+    assert instance.pending_deploys == tuple(pairs)
+    assert rest_send.response_count == 2
+    assert rest_send.deployment_attempt_count == 1
+
+
 def test_tracked_replay_records_deploy_and_not_read_only_preview() -> None:
     """Replay's pending preview queues work without claiming a write occurred."""
     name, switch_id = "loopback10", "FDO12345ABC"

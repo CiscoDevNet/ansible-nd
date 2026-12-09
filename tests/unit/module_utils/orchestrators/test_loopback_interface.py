@@ -3186,6 +3186,71 @@ def test_state_machine_does_not_convert_or_remove_unconfirmed_mpls_placeholders(
 
 
 # =============================================================================
+# Test: Tracked plain Loopback create acknowledgements
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "receipt_rows, expected_outcome, expected_known",
+    [
+        pytest.param([], "unknown", False, id="missing"),
+        pytest.param([{"name": "loopback31", "switchId": SWITCH_B, "status": "success"}], "unknown", False, id="wrong-switch"),
+        pytest.param([{"name": "loopback31", "status": "success"}] * 2, "unknown", False, id="duplicate"),
+        pytest.param([{"name": "loopback31", "status": "failed"}], "failed", True, id="rejected"),
+        pytest.param(
+            [{"name": "Loopback31", "status": "success"}, {"name": "loopback99", "status": "success"}],
+            "succeeded",
+            False,
+            id="foreign-extra",
+        ),
+    ],
+)
+def test_tracked_create_keeps_only_exact_acknowledgements(monkeypatch, receipt_rows, expected_outcome, expected_known) -> None:
+    """An incomplete create preserves proven changes and leaves later requests unattempted."""
+    switches = responses_loopback_interface("test_loopback_interface_01000a")
+    switches["DATA"]["switches"].append({"fabricManagementIp": "192.168.12.152", "switchId": SWITCH_B})
+    create_response = responses_loopback_interface("test_loopback_interface_01000b")
+    first_group = {
+        **create_response,
+        "REQUEST_PATH": create_response["REQUEST_PATH"].replace(SWITCH_A, SWITCH_B),
+        "DATA": {"results": [{"name": "loopback30", "status": "success"}]},
+    }
+    second_group = {**create_response, "DATA": {"results": [{"name": "Loopback30", "status": "success"}, *receipt_rows]}}
+    rest_send = _build_rest_send(ResponseGenerator(iter([switches, first_group, second_group])), state="merged")
+    instance = LoopbackInterfaceOrchestrator(rest_send=rest_send)
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "query_all", lambda _instance: [])
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight_create", lambda _instance, _items: None)
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight", lambda _instance, _items: None)
+    models = [
+        _build_loopback_model(switch_ip="192.168.12.152", interface_name="loopback30"),
+        _build_loopback_model(interface_name="loopback30"),
+        _build_loopback_model(interface_name="loopback31"),
+        _build_ipfm_loopback_model(),
+    ]
+    module = MockAnsibleModule()
+    module.params = {"state": "merged", "config": [model.to_config() for model in models]}
+    machine = NDStateMachine(module=module, model_orchestrator=instance, defer_interface_mutation_outcomes=True)
+
+    with pytest.raises(NDStateMachineError, match="Bulk create failed"):
+        machine.manage_state()
+    machine.finalize_mutation_outcomes()
+
+    output = machine.output.format()
+    expected_pending = [("loopback30", SWITCH_B), ("loopback30", SWITCH_A)]
+    if expected_outcome == "succeeded":
+        expected_pending.append(("loopback31", SWITCH_A))
+    assert rest_send.response_count == 3
+    assert instance.pending_deploys == tuple(expected_pending)
+    assert [item.interface_name for item in machine.sent] == [name for name, _switch_id in expected_pending]
+    assert output["changed"] is True
+    assert output["after_status"] == ("confirmed" if expected_known else "unknown")
+    assert ("after" in output) is expected_known
+    if not expected_known:
+        assert "diff" not in output
+    assert [result["outcome"] for result in output["action_results"]] == ["succeeded", "succeeded", expected_outcome, "not_attempted"]
+
+
+# =============================================================================
 # Test: MPLS Handoff preflight (issue #595)
 # =============================================================================
 
