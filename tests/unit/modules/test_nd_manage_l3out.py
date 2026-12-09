@@ -17,7 +17,7 @@ from ansible_collections.cisco.nd.plugins.modules.nd_manage_l3out import (
 )
 
 
-def _state(before, proposed, effects=None, action=None):
+def _state(before, proposed, effects=None, action=None, sent=None):
     orchestrator = SimpleNamespace(
         attachment_effects=effects or {},
         set_attachments=action or (lambda requests: {"results": requests}),
@@ -26,16 +26,18 @@ def _state(before, proposed, effects=None, action=None):
         before=[L3OutModel(**item) for item in before],
         existing=[L3OutModel(**item) for item in before],
         proposed=[L3OutModel(**item) for item in proposed],
+        sent=[L3OutModel(**item) for item in (sent or [])],
         model_orchestrator=orchestrator,
     )
 
 
-def test_attachment_requests_use_observed_and_in_run_state() -> None:
+def test_attachment_requests_use_writes_observed_and_in_run_state() -> None:
     state = _state(
         before=[
             {"name": "same", "attach": True},
             {"name": "detach", "attach": True},
             {"name": "restored", "attach": True},
+            {"name": "written-false", "attach": True},
         ],
         proposed=[
             {"name": "same", "attach": True},
@@ -43,14 +45,57 @@ def test_attachment_requests_use_observed_and_in_run_state() -> None:
             {"name": "new-false", "attach": False},
             {"name": "new-true", "attach": True},
             {"name": "restored", "attach": True},
+            {"name": "written-false", "attach": False},
         ],
         effects={"restored": True},
+        sent=[
+            {"name": "same", "attach": True},
+            {"name": "restored", "attach": True},
+            {"name": "written-false", "attach": False},
+        ],
     )
 
     assert _attachment_requests(state) == [
+        {"name": "same", "attach": True},
         {"name": "detach", "attach": False},
         {"name": "new-true", "attach": True},
     ]
+
+
+def test_attachment_check_mode_replans_attach_after_definition_update() -> None:
+    state = _state(
+        before=[{"name": "one", "attach": True}],
+        proposed=[{"name": "one", "attach": True}],
+        sent=[{"name": "one", "attach": True}],
+    )
+
+    assert _handle_attachments(state, check_mode=True) == {
+        "attachment_changed": True,
+        "attachment_results": [{"name": "one", "attach": True}],
+    }
+    assert state.existing[0].attach is True
+
+
+def test_attachment_request_survives_shared_proposed_and_existing_models() -> None:
+    calls = []
+    state = _state(
+        before=[{"name": "one", "attach": True}],
+        proposed=[{"name": "one", "attach": True}],
+        effects={"one": False},
+        action=lambda requests: calls.append(requests)
+        or {"results": [{"name": "one", "status": "success"}]},
+    )
+    # NDStateMachine may expose the same model objects through proposed and
+    # existing after a definition write. Reset projection must not erase the
+    # caller's explicit attach=true before requests are planned.
+    state.existing = state.proposed
+
+    assert _handle_attachments(state, check_mode=False) == {
+        "attachment_changed": True,
+        "attachment_results": [{"name": "one", "status": "success"}],
+    }
+    assert calls == [[{"name": "one", "attach": True}]]
+    assert state.existing[0].attach is True
 
 
 def test_attachment_failure_is_fatal() -> None:
@@ -65,6 +110,24 @@ def test_attachment_failure_is_fatal() -> None:
 
     with pytest.raises(RuntimeError, match="attachment rejected"):
         _handle_attachments(state, check_mode=False)
+
+
+def test_attachment_failure_preserves_confirmed_definition_reset() -> None:
+    def fail(_requests):
+        raise RuntimeError("attachment rejected")
+
+    state = _state(
+        before=[{"name": "one", "attach": True}],
+        proposed=[{"name": "one", "attach": True}],
+        sent=[{"name": "one", "attach": True}],
+        effects={"one": False},
+        action=fail,
+    )
+
+    with pytest.raises(RuntimeError, match="attachment rejected"):
+        _handle_attachments(state, check_mode=False)
+
+    assert state.existing[0].attach is False
 
 
 def test_attachment_check_mode_reports_only_real_transition() -> None:

@@ -52,12 +52,56 @@
         | first).attach
       - nm_attach_bgp_idem.attachment_results is not defined
 
+- name: "ATTACHED UPDATE: Plan same-protocol routing-only definition change"
+  cisco.nd.nd_manage_l3out: &update_attached_l3out_bgp
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_bgp_routing_updated | combine({'attach': true}) }}"
+    state: replaced
+  check_mode: true
+  register: cm_update_attached_bgp
+
+- name: "ATTACHED UPDATE: Apply same-protocol routing-only definition change"
+  cisco.nd.nd_manage_l3out: *update_attached_l3out_bgp
+  register: nm_update_attached_bgp
+
+- name: "ATTACHED UPDATE: Verify one post-write attachment action"
+  ansible.builtin.assert:
+    that:
+      - cm_update_attached_bgp is changed
+      - cm_update_attached_bgp.attachment_changed
+      - nm_update_attached_bgp is changed
+      - nm_update_attached_bgp.attachment_changed
+      - >-
+        (nm_update_attached_bgp.after
+        | selectattr('name', 'equalto', test_l3out_bgp_name)
+        | first).attach
+      - nm_update_attached_bgp.attachment_results | length == 1
+      - nm_update_attached_bgp.attachment_results.0.name == test_l3out_bgp_name
+      - nm_update_attached_bgp.attachment_results.0.status == "success"
+
+- name: "ATTACHED UPDATE IDEMPOTENT: Re-apply routing-only definition"
+  cisco.nd.nd_manage_l3out: *update_attached_l3out_bgp
+  register: nm_update_attached_bgp_idem
+
+- name: "ATTACHED UPDATE IDEMPOTENT: Verify no write or attachment replay"
+  ansible.builtin.assert:
+    that:
+      - nm_update_attached_bgp_idem is not changed
+      - nm_update_attached_bgp_idem.attachment_changed is not defined
+      - >-
+        (nm_update_attached_bgp_idem.after
+        | selectattr('name', 'equalto', test_l3out_bgp_name)
+        | first).attach
+      - nm_update_attached_bgp_idem.attachment_results is not defined
+
 - name: "DETACH: Apply BGP L3Out detachment"
   cisco.nd.nd_manage_l3out: &detach_l3out_bgp
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
     config:
-      - "{{ l3out_bgp_updated | combine({'attach': false}) }}"
+      - "{{ l3out_bgp_routing_updated | combine({'attach': false}) }}"
     state: merged
   register: nm_detach_bgp
 
