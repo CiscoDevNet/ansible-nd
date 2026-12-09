@@ -432,9 +432,9 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
                 if outcomes is None:
                     results.append(self._post_bulk_create_group(group_key, items))
                 else:
-                    results.append(self._post_tracked_create_group(group_key, items, outcomes, protocol_errors))
+                    self._post_tracked_create_group(group_key, items, outcomes, protocol_errors)
             results.extend(self._create_mpls_loopbacks(mpls, outcomes))
-            return results if outcomes is None or not mpls else self._create_result(model_instances, outcomes)
+            return results if outcomes is None else self._create_result(model_instances, outcomes)
         except Exception as e:
             message = f"Bulk create failed: {e}"
             if outcomes is not None:
@@ -447,13 +447,17 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
         items: list[BulkCreateItem],
         outcomes: dict[IdentifierKey, MutationResourceOutcome],
         protocol_errors: list[str],
-    ) -> ResponseType:
-        """Queue only accepted Loopback creates and retain evidence for a failed batch."""
+    ) -> None:
+        """Record the accepted creates and change evidence for this group."""
         names = [item.interface_name for item in items]
         identifiers = self._interface_action_identifiers([(name, group_key.switch_id) for name in names])
         recorded = self.rest_send.response_count
         dispatches = self.rest_send.mutation_dispatch_count
+        attempt_offset = self.rest_send.captured_mutation_attempt_count
         receipt = self._send_bulk_create_group(group_key, items)
+        attempts = [attempt for attempt in self.rest_send.mutation_attempts_since(attempt_offset) if attempt.handed_off is not False]
+        no_op = receipt.error is None and bool(attempts) and attempts[-1].modified is False
+        unresolved_retry = any(attempt.modified is not False for attempt in attempts[:-1])
         error = receipt.error
 
         if receipt.verb == "accepted" and self.rest_send.response_count > recorded and self.rest_send.return_code == 207:
@@ -471,7 +475,13 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
         accepted = []
         for name, identifier in zip(names, identifiers):
             status = statuses.get(name, fallback)
-            outcomes[identifier] = MutationResourceOutcome(identifier, status, after_known=status is not MutationOutcome.UNKNOWN)
+            outcomes[identifier] = MutationResourceOutcome(
+                identifier,
+                status,
+                after_known=status is not MutationOutcome.UNKNOWN and not (no_op and unresolved_retry),
+                retry_reconciled=not unresolved_retry,
+                changed=False if no_op else None,
+            )
             if status is MutationOutcome.SUCCEEDED:
                 accepted.append(name)
                 self._queue_deploy(name, group_key.switch_id)
@@ -479,7 +489,6 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             if accepted:
                 raise RuntimeError(f"{error}. The controller {receipt.verb} {accepted} from the same request; their deploy stays queued.") from error
             raise error
-        return receipt.result
 
     @staticmethod
     def _create_result(

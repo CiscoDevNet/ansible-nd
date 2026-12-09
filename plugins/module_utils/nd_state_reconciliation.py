@@ -65,11 +65,12 @@ class MutationEffect:
 
 @dataclass(frozen=True, init=False)
 class MutationResourceOutcome:
-    """API-independent result correlated to one requested resource identifier."""
+    """Correlated outcome with separate acknowledgement and change evidence."""
 
     identifier: Any
     outcome: MutationOutcome
     after_known: bool
+    changed: bool
     retry_reconciled: bool
     _statuses: tuple[Any, ...] = field(repr=False)
     _messages: tuple[Any, ...] = field(repr=False)
@@ -81,6 +82,7 @@ class MutationResourceOutcome:
         outcome: MutationOutcome,
         *,
         after_known: bool = True,
+        changed: bool | None = None,
         retry_reconciled: bool = False,
         statuses: Iterable[Any] = (),
         messages: Iterable[Any] = (),
@@ -89,6 +91,7 @@ class MutationResourceOutcome:
         object.__setattr__(self, "identifier", deepcopy(identifier))
         object.__setattr__(self, "outcome", outcome)
         object.__setattr__(self, "after_known", after_known)
+        object.__setattr__(self, "changed", outcome is MutationOutcome.SUCCEEDED if changed is None else changed)
         object.__setattr__(self, "retry_reconciled", retry_reconciled)
         object.__setattr__(self, "_statuses", tuple(deepcopy(tuple(statuses))))
         object.__setattr__(self, "_messages", tuple(deepcopy(tuple(messages))))
@@ -116,10 +119,12 @@ class MutationResult:
 
     outcomes: tuple[MutationResourceOutcome, ...] = ()
     protocol_errors: tuple[str, ...] = ()
+    confirmed_models: tuple[NDBaseModel, ...] = field(default=(), repr=False)
 
     def __post_init__(self):
         object.__setattr__(self, "outcomes", tuple(deepcopy(self.outcomes)))
         object.__setattr__(self, "protocol_errors", tuple(self.protocol_errors))
+        object.__setattr__(self, "confirmed_models", tuple(deepcopy(self.confirmed_models)))
 
 
 class MutationResultError(RuntimeError):
@@ -217,13 +222,14 @@ class MutationCheckpoint:
                 )
             )
         states = {item.outcome for item in normalized}
-        if recovered_models:
-            # Keep the accepted model supplied by the recovery hook for a confirmed, complete effect.
-            confirmed = {item.identifier for item in normalized if item.outcome is MutationOutcome.SUCCEEDED and item.after_known}
+        confirmed_models = recovered_models | {item.get_identifier_value(): item for item in result.confirmed_models}
+        if confirmed_models:
+            # A known effect can differ from the plan, for example after a settings no-op.
+            confirmed = {item.identifier for item in normalized if item.outcome is MutationOutcome.SUCCEEDED and item.after_known and item.changed}
             self.effects = tuple(
                 (
-                    MutationEffect(effect.operation, effect.identifier, effect.before, recovered_models[effect.identifier])
-                    if effect.identifier in confirmed and effect.identifier in recovered_models and effect.operation is not MutationOperation.DELETE
+                    MutationEffect(effect.operation, effect.identifier, effect.before, confirmed_models[effect.identifier])
+                    if effect.identifier in confirmed and effect.identifier in confirmed_models and effect.operation is not MutationOperation.DELETE
                     else effect
                 )
                 for effect in self.effects
@@ -234,7 +240,7 @@ class MutationCheckpoint:
         self.resource_outcomes = tuple(normalized)
         self.resolve(
             aggregate,
-            changed=MutationOutcome.SUCCEEDED in states,
+            changed=any(item.changed for item in normalized),
             may_have_changed=unknown,
             error="; ".join(errors) or ("One or more resource effects could not be confirmed" if unsuccessful else None),
         )
@@ -243,7 +249,7 @@ class MutationCheckpoint:
     def confirmed_effects(self) -> tuple[MutationEffect, ...]:
         """Return proven successes, independently of the aggregate request outcome."""
         if self.resource_outcomes:
-            keys = {item.identifier for item in self.resource_outcomes if item.outcome is MutationOutcome.SUCCEEDED and item.after_known}
+            keys = {item.identifier for item in self.resource_outcomes if item.outcome is MutationOutcome.SUCCEEDED and item.after_known and item.changed}
             return tuple(effect for effect in self.effects if effect.identifier in keys)
         return self.effects if self.outcome is MutationOutcome.SUCCEEDED and self.changed else ()
 

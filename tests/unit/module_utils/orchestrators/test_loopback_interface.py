@@ -3191,21 +3191,23 @@ def test_state_machine_does_not_convert_or_remove_unconfirmed_mpls_placeholders(
 
 
 @pytest.mark.parametrize(
-    "receipt_rows, expected_outcome, expected_known",
+    "receipt_rows, expected_outcome, expected_known, retry_first_group",
     [
-        pytest.param([], "unknown", False, id="missing"),
-        pytest.param([{"name": "loopback31", "switchId": SWITCH_B, "status": "success"}], "unknown", False, id="wrong-switch"),
-        pytest.param([{"name": "loopback31", "status": "success"}] * 2, "unknown", False, id="duplicate"),
-        pytest.param([{"name": "loopback31", "status": "failed"}], "failed", True, id="rejected"),
+        pytest.param([], "unknown", False, False, id="missing"),
+        pytest.param([{"name": "loopback31", "switchId": SWITCH_B, "status": "success"}], "unknown", False, False, id="wrong-switch"),
+        pytest.param([{"name": "loopback31", "status": "success"}] * 2, "unknown", False, False, id="duplicate"),
+        pytest.param([{"name": "loopback31", "status": "failed"}], "failed", True, False, id="rejected"),
+        pytest.param([{"name": "loopback31", "status": "failed"}], "failed", True, True, id="rejected-after-other-group-retry"),
         pytest.param(
             [{"name": "Loopback31", "status": "success"}, {"name": "loopback99", "status": "success"}],
             "succeeded",
+            False,
             False,
             id="foreign-extra",
         ),
     ],
 )
-def test_tracked_create_keeps_only_exact_acknowledgements(monkeypatch, receipt_rows, expected_outcome, expected_known) -> None:
+def test_tracked_create_keeps_only_exact_acknowledgements(monkeypatch, receipt_rows, expected_outcome, expected_known, retry_first_group) -> None:
     """An incomplete create preserves proven changes and leaves later requests unattempted."""
     switches = responses_loopback_interface("test_loopback_interface_01000a")
     switches["DATA"]["switches"].append({"fabricManagementIp": "192.168.12.152", "switchId": SWITCH_B})
@@ -3216,7 +3218,12 @@ def test_tracked_create_keeps_only_exact_acknowledgements(monkeypatch, receipt_r
         "DATA": {"results": [{"name": "loopback30", "status": "success"}]},
     }
     second_group = {**create_response, "DATA": {"results": [{"name": "Loopback30", "status": "success"}, *receipt_rows]}}
-    rest_send = _build_rest_send(ResponseGenerator(iter([switches, first_group, second_group])), state="merged")
+    responses = [switches]
+    if retry_first_group:
+        responses.append({**first_group, "RETURN_CODE": 503, "MESSAGE": "Service Unavailable", "DATA": {}})
+    responses.extend((first_group, second_group))
+    rest_send = _build_rest_send(ResponseGenerator(iter(responses)), state="merged")
+    rest_send.timeout = 10
     instance = LoopbackInterfaceOrchestrator(rest_send=rest_send)
     monkeypatch.setattr(LoopbackInterfaceOrchestrator, "query_all", lambda _instance: [])
     monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight_create", lambda _instance, _items: None)
@@ -3240,6 +3247,7 @@ def test_tracked_create_keeps_only_exact_acknowledgements(monkeypatch, receipt_r
     if expected_outcome == "succeeded":
         expected_pending.append(("loopback31", SWITCH_A))
     assert rest_send.response_count == 3
+    assert [attempt.return_code for attempt in machine.journal.checkpoints[0].attempts] == ([503, 207, 207] if retry_first_group else [207, 207])
     assert instance.pending_deploys == tuple(expected_pending)
     assert [item.interface_name for item in machine.sent] == [name for name, _switch_id in expected_pending]
     assert output["changed"] is True
@@ -3248,6 +3256,58 @@ def test_tracked_create_keeps_only_exact_acknowledgements(monkeypatch, receipt_r
     if not expected_known:
         assert "diff" not in output
     assert [result["outcome"] for result in output["action_results"]] == ["succeeded", "succeeded", expected_outcome, "not_attempted"]
+
+
+@pytest.mark.parametrize(
+    "first_modified, retry_response, changed",
+    [
+        pytest.param({}, None, True, id="later-no-op"),
+        pytest.param({"modified": "false"}, None, False, id="all-no-op"),
+        pytest.param({}, {}, True, id="later-ambiguous-retry"),
+        pytest.param({"modified": "false"}, {"modified": "true"}, True, id="retry-confirmed-change"),
+    ],
+)
+def test_staged_create_keeps_change_evidence_per_group(monkeypatch, first_modified, retry_response, changed) -> None:
+    """A group reporting no change cannot erase evidence from other groups or attempts."""
+    switches = responses_loopback_interface("test_loopback_interface_01000a")
+    switches["DATA"]["switches"].append({"fabricManagementIp": "192.168.12.152", "switchId": SWITCH_B})
+    receipt = {
+        **responses_loopback_interface("test_loopback_interface_01000b"),
+        "DATA": {"results": [{"name": "loopback30", "status": "success"}]},
+    }
+    second_group = {**receipt, "REQUEST_PATH": receipt["REQUEST_PATH"].replace(SWITCH_A, SWITCH_B)}
+    responses = [switches, {**receipt, **first_modified}]
+    if retry_response is not None:
+        responses.append({**second_group, "RETURN_CODE": 503, "MESSAGE": "Service Unavailable", "DATA": {}, **retry_response})
+    responses.append({**second_group, "modified": "false"})
+
+    rest_send = _build_rest_send(ResponseGenerator(iter(responses)), state="merged")
+    rest_send.timeout = 10
+    instance = LoopbackInterfaceOrchestrator(rest_send=rest_send, deploy=False)
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "query_all", lambda _instance: [])
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight_create", lambda _instance, _items: None)
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "preflight", lambda _instance, _items: None)
+    models = [_build_loopback_model(switch_ip=f"192.168.12.{octet}", interface_name="loopback30") for octet in (151, 152)]
+    module = MockAnsibleModule()
+    module.params = {"state": "merged", "config": [model.to_config() for model in models]}
+    machine = NDStateMachine(module=module, model_orchestrator=instance, defer_interface_mutation_outcomes=True)
+
+    machine.manage_state()
+    machine.finalize_mutation_outcomes()
+
+    output = machine.output.format()
+    first_changed = not first_modified
+    unknown = retry_response is not None
+    assert output["changed"] is changed
+    assert output["may_have_changed"] is unknown
+    assert output["unknown_identifiers"] == ([models[1].get_identifier_value()] if unknown else [])
+    assert output["after_status"] == ("unknown" if unknown else "confirmed")
+    assert [model.get_identifier_value() for model in machine.sent] == ([models[0].get_identifier_value()] if first_changed else [])
+    assert [row["effect_confirmed"] for row in output["action_results"]] == [first_changed, False]
+    if unknown:
+        assert "after" not in output and "diff" not in output
+    else:
+        assert [row["switch_ip"] for row in output["after"]] == ([models[0].switch_ip] if first_changed else [])
 
 
 # =============================================================================

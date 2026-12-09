@@ -522,7 +522,7 @@ class NDStateMachine:
                     "identifier": effect.identifier,
                     "operation": effect.operation.value,
                     "outcome": status.value,
-                    "effect_confirmed": effect.identifier in confirmed_identifiers or (not after_known and status is MutationOutcome.SUCCEEDED),
+                    "effect_confirmed": effect.identifier in confirmed_identifiers or (outcome is not None and not after_known and outcome.changed),
                     "statuses": list(outcome.statuses) if outcome else [],
                     "messages": list(outcome.messages) if outcome else [checkpoint.error] if checkpoint.error else [],
                     "correlation": list(outcome.evidence) if outcome else [],

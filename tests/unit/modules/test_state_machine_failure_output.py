@@ -516,6 +516,116 @@ def _fabric_group_record(name, switch_ids):
     }
 
 
+@pytest.mark.parametrize(
+    "membership_action,membership_changed",
+    [("attachGroup", True), ("detachGroup", True), ("attachGroup", False)],
+    ids=["attach", "detach", "all-noop"],
+)
+def test_fabric_update_group_settings_noop_preserves_confirmed_membership(fabric_context, monkeypatch, membership_action, membership_changed):
+    adding = membership_action == "attachGroup"
+    group = _fabric_group_record("group-a", ["FDO1"] if adding else ["FDO1", "FDO2"])
+    requests = []
+
+    def send(verb, path, payload):
+        target = path.rsplit("/", 1)[-1]
+        requests.append((verb, target))
+        if (verb, target) == ("GET", "updateGroups"):
+            return _response(200, "OK", {"updateGroups": [deepcopy(group)]})
+        if (verb, target) == ("GET", "group-a"):
+            return _response(200, "OK", deepcopy(group))
+        if (verb, target) == ("POST", membership_action):
+            key = "attachUpdateGroups" if adding else "detachUpdateGroups"
+            assert payload[key][0]["switchIds"] == ["FDO2"]
+            response = _response(207, "Multi-Status", {key: [{"updateGroupName": "group-a", "status": "success"}]})
+            if not membership_changed:
+                return {**response, "modified": "false"}
+            if adding:
+                group["updateGroupSwitches"].append("FDO2")
+            else:
+                group["updateGroupSwitches"].remove("FDO2")
+            return response
+        assert (verb, target) == ("PUT", "group-a")
+        assert payload["execution"] == "serial"
+        return {**_response(200, "OK", {}), "modified": "false"}
+
+    switches = ["192.0.2.1", "192.0.2.2"] if adding else ["192.0.2.1"]
+    config = [{"update_group_name": "group-a", "update_group_switches": switches, "execution": "serial"}]
+    state = "merged" if adding else "replaced"
+    result = _run_module(monkeypatch, nd_fabric_update_group, config, False, send, state=state)
+
+    assert requests == [("GET", "updateGroups"), ("GET", "group-a"), ("POST", membership_action), ("PUT", "group-a")]
+    assert not result.failed, result.output.get("msg")
+    assert result.output["changed"] is membership_changed
+    assert result.output["after_status"] == "confirmed"
+    assert result.output["may_have_changed"] is False
+    (after,) = result.output["after"]
+    assert after["update_group_switches"] == (switches if membership_changed else ["192.0.2.1"])
+    assert after["execution"] == "parallel"
+    assert result.output["action_results"][0]["effect_confirmed"] is membership_changed
+
+
+@pytest.mark.parametrize("retry_settings", [False, True], ids=["noop", "unconfirmed-retry"])
+def test_fabric_update_group_bulk_create_keeps_acks_across_later_settings_noop(fabric_context, monkeypatch, retry_settings):
+    groups = {}
+    requests = []
+    sleeps = []
+    monkeypatch.setattr(rest_send, "sleep", sleeps.append)
+
+    def send(verb, path, payload):
+        target = path.rsplit("/", 1)[-1]
+        requests.append((verb, target))
+        if (verb, target) == ("GET", "updateGroups"):
+            return _response(200, "OK", {"updateGroups": []})
+        if (verb, target) == ("POST", "attachGroup"):
+            for item in payload["attachUpdateGroups"]:
+                name = item["updateGroupName"]
+                groups[name] = _fabric_group_record(name, item["switchIds"])
+            return _response(207, "Multi-Status", {"attachUpdateGroups": [{"updateGroupName": name, "status": "success"} for name in groups]})
+        if verb == "GET":
+            return _response(200, "OK", deepcopy(groups[target]))
+        assert target in groups and verb == "PUT"
+        assert payload["execution"] == "serial"
+        if target == "group-a":
+            groups[target]["execution"] = "serial"
+            return _response(200, "OK", {})
+        if retry_settings and requests.count(("PUT", "group-b")) == 1:
+            return _response(503, "Service Unavailable", {})
+        return {**_response(200, "OK", {}), "modified": "false"}
+
+    config = [
+        {"update_group_name": "group-a", "update_group_switches": ["192.0.2.1"], "execution": "serial"},
+        {"update_group_name": "group-b", "update_group_switches": ["192.0.2.2"], "execution": "serial"},
+    ]
+    result = _run_module(monkeypatch, nd_fabric_update_group, config, False, send)
+
+    assert requests == [
+        ("GET", "updateGroups"),
+        ("POST", "attachGroup"),
+        ("GET", "group-a"),
+        ("PUT", "group-a"),
+        ("GET", "group-b"),
+        ("PUT", "group-b"),
+        *([("PUT", "group-b")] if retry_settings else []),
+    ]
+    assert sleeps == ([5] if retry_settings else [])
+    assert not result.failed, result.output.get("msg")
+    assert result.output["changed"] is True
+    assert all(item["effect_confirmed"] for item in result.output["action_results"])
+    if retry_settings:
+        assert result.output["after_status"] == "unknown"
+        assert result.output["may_have_changed"] is True
+        assert result.output["unknown_identifiers"] == ["group-b"]
+        assert "after" not in result.output
+        return
+    assert result.output["after_status"] == "confirmed"
+    assert result.output["may_have_changed"] is False
+    after = {item["update_group_name"]: item for item in result.output["after"]}
+    assert [(item["update_group_switches"], item["execution"]) for item in after.values()] == [
+        (["192.0.2.1"], "serial"),
+        (["192.0.2.2"], "parallel"),
+    ]
+
+
 @pytest.mark.parametrize("state,first_action", [("merged", "attachGroup"), ("deleted", "detachGroup")])
 @pytest.mark.parametrize("acknowledgement", ["empty", "foreign", "duplicate", "rejected"])
 def test_fabric_update_group_requires_exact_membership_receipt(fabric_context, monkeypatch, state, first_action, acknowledgement):

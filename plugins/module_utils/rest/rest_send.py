@@ -470,6 +470,15 @@ class RestSend:  # pylint: disable=too-many-public-methods
             self._mutation_attempts = previous
             self._capture_deploy_attempts = previous_deploy
 
+    @property
+    def captured_mutation_attempt_count(self) -> int:
+        """Mark the start of a request in the active mutation capture."""
+        return len(self._mutation_attempts or ())
+
+    def mutation_attempts_since(self, offset: int) -> tuple[MutationAttempt, ...]:
+        """Read the attempts recorded since a marker in the current capture."""
+        return tuple(self._mutation_attempts[offset:]) if self._mutation_attempts is not None else ()
+
     def _mutation_attempt(self, request_number: int, attempt_number: int, handoffs_before: int | None, response: dict[str, Any] | None) -> MutationAttempt:
         if isinstance(response, dict):
             return_code = response.get("RETURN_CODE")
