@@ -351,7 +351,7 @@ options:
         description: Underlay IPv4 multicast address. Requires IPv4 or IPv6 TRM. Not applicable on parent fabrics.
         type: str
       overlay_mcast_group:
-        description: Overlay multicast group (224.0.0.0/4 range). Requires C(trm_enable=true). Not applicable on parent fabrics.
+        description: Overlay IPv4 multicast group/prefix in CIDR notation within 224.0.0.0/4. Requires C(trm_enable=true). Not applicable on parent fabrics.
         type: str
       v6_overlay_mcast_group:
         description: Overlay IPv6 multicast group/prefix in CIDR notation. Requires C(ipv6_trm=true); NX-OS only.
@@ -598,7 +598,7 @@ options:
             description: Underlay IPv4 multicast address. Required for IPv4 or IPv6 TRM.
             type: str
           overlay_mcast_group:
-            description: Overlay multicast group (224.0.0.0/4 range). Requires C(trm_enable=true).
+            description: Overlay IPv4 multicast group/prefix in CIDR notation within 224.0.0.0/4. Requires C(trm_enable=true).
             type: str
           v6_overlay_mcast_group:
             description: Overlay IPv6 multicast group/prefix in CIDR notation. Requires C(ipv6_trm=true); NX-OS only.
@@ -714,7 +714,7 @@ EXAMPLES = r"""
         rp_address: 10.254.254.1
         rp_loopback_id: 100
         underlay_mcast_ip: 239.1.1.1
-        overlay_mcast_group: 239.1.1.2
+        overlay_mcast_group: 239.1.1.0/24
 
 # Standalone fabric - create user-defined VRF
 - name: Create user-defined VRF
