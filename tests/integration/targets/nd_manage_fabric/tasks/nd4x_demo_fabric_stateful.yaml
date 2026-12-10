@@ -418,6 +418,13 @@
       - not nd4x_fabric_delete.second_run_result.changed | bool
       - nd4x_fabric_delete.nd_query_results | length == 1
 
+- name: Define the config-actions baseline expectation
+  ansible.builtin.set_fact:
+    # Build a list so older Ansible versions preserve the numeric value.
+    nd4x_action_baseline_expectations: >-
+      {{ [{'jsonpath': nd4x_fabric_case.action_field_jsonpath,
+           'equals': nd4x_fabric_case.action_baseline_value}] }}
+
 - name: "CONFIG ACTIONS SETUP: Create the baseline {{ nd4x_fabric_case.label }} fabric"
   cisco.nd.nd4x_module_test:
     module: "{{ nd4x_fabric_case.module }}"
@@ -447,16 +454,11 @@
         path: "/api/v1/manage/fabrics/{{ nd4x_fabric_case.config_actions_name }}"
         method: get
         expected_status: 200
-        expect:
-          - jsonpath: "{{ nd4x_fabric_case.action_field_jsonpath }}"
-            equals: "{{ nd4x_fabric_case.action_baseline_value }}"
+        expect: "{{ nd4x_action_baseline_expectations }}"
 
 - name: Run direct invalid config-actions regression cases
   ansible.builtin.include_tasks:
     file: "{{ nd4x_fabric_case.config_actions_tasks }}"
-    apply:
-      tags: "{{ nd4x_fabric_case.harness_tags }}"
-  tags: "{{ nd4x_fabric_case.harness_tags }}"
   vars:
     nd4x_action_invalid_config:
       - >-
@@ -495,9 +497,7 @@
         path: "/api/v1/manage/fabrics/{{ nd4x_fabric_case.config_actions_name }}"
         method: get
         expected_status: 200
-        expect:
-          - jsonpath: "{{ nd4x_fabric_case.action_field_jsonpath }}"
-            equals: "{{ nd4x_fabric_case.action_baseline_value }}"
+        expect: "{{ nd4x_action_baseline_expectations }}"
 
 - name: "MULTI FABRIC: Create multiple {{ nd4x_fabric_case.label }} fabrics in one harness call"
   cisco.nd.nd4x_module_test:
