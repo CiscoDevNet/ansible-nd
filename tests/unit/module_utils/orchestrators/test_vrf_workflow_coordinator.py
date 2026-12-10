@@ -1360,7 +1360,8 @@ def test_vrf_replaced_existing_unattached_vpc_expands_peer_from_raw_rows():
 
 
 @pytest.mark.parametrize("check_mode", [False, True])
-def test_vrf_replaced_updates_only_the_named_attached_vpc_member(check_mode):
+@pytest.mark.parametrize("deploy", [False, True])
+def test_vrf_replaced_sends_saved_vpc_peer_without_adding_a_deploy_target(check_mode, deploy):
     details = _unattached_vpc_attachment_rows()
     for index, row in enumerate(details, 1):
         row.update(attach=True, instanceValues={"routeTargetImport": [f"65000:{index}"]}, extraConfig=f"! switch {index}")
@@ -1371,15 +1372,138 @@ def test_vrf_replaced_updates_only_the_named_attached_vpc_member(check_mode):
     )
 
     VrfStateMachine(coordinator).run(
-        {"state": "replaced", "config": [{"vrf_name": "BLUE", "deploy": False, "attach": [{"switch_id": "SERIAL1"}]}]},
+        {"state": "replaced", "config": [{"vrf_name": "BLUE", "deploy": deploy, "attach": [{"switch_id": "SERIAL1"}]}]},
         _StandaloneStrategy(),
     )
 
     (post,) = coordinator.posted_payloads
-    assert post["payloads"] == [{"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True, "instanceValues": {}, "extraConfig": ""}]
-    assert post["deploy_targets"] == {}
+    assert post["payloads"] == [
+        {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True, "instanceValues": {}, "extraConfig": ""},
+        {"vrfName": "BLUE", "switchId": "SERIAL2", "attach": True, "instanceValues": {"routeTargetImport": ["65000:2"]}, "extraConfig": "! switch 2"},
+    ]
+    assert post["deploy_targets"] == ({"BLUE": {"SERIAL1"}} if deploy else {})
     assert ("initial_query", ["BLUE"]) in coordinator.calls
     assert ("post_query", ["BLUE"]) not in coordinator.calls
+
+
+def _saved_vpc_vrf_rows():
+    source, peer = _unattached_vpc_attachment_rows()
+    source.update(attach=True, vlanId=2001, extraConfig="! source", instanceValues={"loopbackId": 1, "loopbackIpv4Address": "198.18.0.1"})
+    peer.update(attach=True, vlanId=2001, extraConfig="! peer", instanceValues={"loopbackId": 2, "loopbackIpv4Address": "198.18.0.2"})
+    return source, peer
+
+
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("change_both", [False, True])
+@pytest.mark.parametrize("peer_pending", [False, True])
+def test_vrf_vpc_update_sends_both_rows_in_one_post_and_repeat_is_unchanged(check_mode, change_both, peer_pending, monkeypatch):
+    source, peer = _saved_vpc_vrf_rows()
+    peer["status"] = "pending" if peer_pending else "inSync"
+    peer["instanceValues"].update(routeTargetImport=["65000:2"], smartSwitch=False, hypershieldConnectivityStatus="notApplicable")
+    peer["extensionValues"] = [{"interfaceName": "Ethernet1/9", "dot1qId": 2001, "neighborAsn": "65009", "autoPeerConfig": False}]
+    saved_options = {key: value for key, value in peer["instanceValues"].items() if key not in {"smartSwitch", "hypershieldConnectivityStatus"}}
+    expected_extension = {key: value for key, value in peer["extensionValues"][0].items() if key != "autoPeerConfig"}
+    strategy = StandaloneVrfStrategy(fabric_name="fab1", fabric_data={"managementType": "vxlanIbgp"})
+    module_args = {"state": "replaced", "config": [{"vrf_name": "BLUE"}]}
+    coordinator = VrfWorkflowCoordinator(module=_Module(module_args, check_mode=check_mode), strategy=strategy)
+    current = VrfAttachmentManager.attachment_map_from_details([source, peer])
+    desired = {
+        ("BLUE", "SERIAL1"): {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True, "extraConfig": "! desired source"},
+    }
+    if change_both:
+        desired[("BLUE", "SERIAL2")] = {"vrfName": "BLUE", "switchId": "SERIAL2", "attach": True, "extraConfig": "! desired peer"}
+    requests = []
+
+    class Controller:
+        @staticmethod
+        def _make_endpoint(endpoint_cls):
+            endpoint = endpoint_cls()
+            endpoint.fabric_name = "fab1"
+            return endpoint
+
+        @staticmethod
+        def _request(**kwargs):
+            requests.append(kwargs)
+            batch = kwargs["data"]["attachments"]
+            written = {row["switchId"] for row in batch}
+            for row in batch:
+                existing = current[(row["vrfName"], row["switchId"])]
+                if existing["peerSwitchId"] not in written:
+                    current[(row["vrfName"], existing["peerSwitchId"])].update(instanceValues={}, extraConfig="")
+                existing.update(deepcopy(row))
+            return {"results": [{"vrfName": "BLUE", "switchId": serial, "status": "success"} for serial in written]}
+
+    monkeypatch.setattr(coordinator, "_new_vrf_orchestrator", lambda *_args: (Controller(), None))
+    monkeypatch.setattr(coordinator, "_finalize_api_trace", lambda _results, targets: {"changed": True, "deploy_targets": targets})
+    original = deepcopy(current)
+    trace = coordinator._apply_attachment_phase(module_args, strategy, phase="post", desired=desired, current=current)
+
+    assert trace["changed"]
+    assert trace["deploy_targets"] == {"BLUE": {"SERIAL1", "SERIAL2"} if change_both else {"SERIAL1"}}
+    assert trace.get("peer_replay_deploy_exclusions", {}) == ({} if change_both or peer_pending else {"BLUE": {"SERIAL2"}})
+    if check_mode:
+        assert not requests and current == original
+        batch = trace["check_mode_attachment_payloads"]
+    else:
+        (request,) = requests
+        assert request["path"] == "/api/v1/manage/fabrics/fab1/vrfAttachments"
+        batch = request["data"]["attachments"]
+    assert [row["switchId"] for row in batch] == ["SERIAL1", "SERIAL2"]
+    assert batch[0]["extraConfig"] == "! desired source"
+    if change_both:
+        assert batch[1]["extraConfig"] == "! desired peer" and batch[1]["instanceValues"] == {}
+    else:
+        assert batch[1] == {
+            "vrfName": "BLUE",
+            "switchId": "SERIAL2",
+            "attach": True,
+            "vlanId": 2001,
+            "instanceValues": saved_options,
+            "extraConfig": "! peer",
+            "extensionValues": [expected_extension],
+        }
+    if not check_mode:
+        assert coordinator._apply_attachment_phase(module_args, strategy, phase="post", desired=desired, current=current) == {}
+        assert len(requests) == 1
+
+
+@pytest.mark.parametrize("problem", ["missing", "wrong_peer", "self_peer", "unsupported_value", "invalid_value", "incomplete_loopback"])
+def test_vrf_vpc_existing_update_refuses_unsafe_saved_peer_before_post(problem):
+    source, peer = _saved_vpc_vrf_rows()
+    rows = [source, peer]
+    if problem == "missing":
+        rows.pop()
+    elif problem == "wrong_peer":
+        peer["peerSwitchId"] = "OTHER"
+    elif problem == "self_peer":
+        source["peerSwitchId"] = "SERIAL1"
+    elif problem == "unsupported_value":
+        peer["instanceValues"]["enableVrfVpnRouteLeaking"] = True
+    elif problem == "invalid_value":
+        peer["instanceValues"]["loopbackIpv4Address"] = "not-an-address"
+    else:
+        peer["instanceValues"].pop("loopbackIpv4Address")
+    coordinator = _StagedVrfAttachmentCoordinator()
+    manager = VrfAttachmentManager(coordinator)
+    desired = {("BLUE", "SERIAL1"): {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True, "extraConfig": "! desired"}}
+    with pytest.raises(ValueError, match=f"Cannot safely update VRF 'BLUE' on 'SERIAL1': vPC peer '{source['peerSwitchId']}'"):
+        manager.apply_phase(
+            {"state": "replaced", "config": [{"vrf_name": "BLUE"}]},
+            _StandaloneStrategy(),
+            phase="post",
+            desired=desired,
+            current=manager.attachment_map_from_details(rows),
+            attachment_details=rows,
+        )
+    assert not coordinator.posts
+
+
+def test_vrf_vpc_preservation_does_not_replay_an_observed_unattached_peer():
+    source, peer = _saved_vpc_vrf_rows()
+    peer["attach"] = False
+    update = {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True, "extraConfig": "! desired"}
+    current = VrfAttachmentManager.attachment_map_from_details([source, peer])
+    assert not VrfAttachmentManager._saved_peers_for_vpc_updates([update], current, [source, peer])
 
 
 def test_vrf_replaced_mixed_existing_and_new_vpc_expands_all_peers():

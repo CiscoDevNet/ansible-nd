@@ -11,6 +11,7 @@ import time
 
 from typing import Any
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import ValidationError
 from ansible_collections.cisco.nd.plugins.module_utils.enums import OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_fabrics_vrf_attachments import (
     EpManageFabricsVrfAttachmentsPost,
@@ -170,7 +171,8 @@ class VrfAttachmentManager:
                 current_count=len(current),
             )
 
-        if desired and not self._is_external_connectivity_fabric(strategy):
+        is_external_connectivity = self._is_external_connectivity_fabric(strategy)
+        if desired and not is_external_connectivity:
             desired = self.coordinator._expand_desired_attachments_with_vpc_peers(
                 desired, raw_attachment_details if raw_attachment_details is not None else current.values()
             )
@@ -192,6 +194,16 @@ class VrfAttachmentManager:
             if phase == "pre" or deploy_enabled.get(vrf_name, True):
                 self.coordinator._record_deploy_target(deploy_targets, vrf_name, payload.get("switchId"))
 
+        peer_replay_deploy_exclusions: dict[str, set[str]] = {}
+        if phase == "post" and not is_external_connectivity:
+            # TODO(4.3.1) vrf-vpc-update-resets-omitted-peer: ND clears the settings of an attached peer omitted from this POST.
+            saved_peers = self._saved_peers_for_vpc_updates(payloads, current, raw_attachment_details)
+            for peer in saved_peers:
+                key = (peer["vrfName"], peer["switchId"])
+                if not self.attachment_has_pending_delete_work(current[key]):
+                    self.record_deploy_target(peer_replay_deploy_exclusions, *key)
+            payloads += saved_peers
+
         trace = self.coordinator._post_vrf_attachments(
             module_args,
             strategy,
@@ -204,6 +216,8 @@ class VrfAttachmentManager:
         trace["payloads"] = payloads
         trace["desired"] = desired
         trace["attachment_details"] = raw_attachment_details
+        if peer_replay_deploy_exclusions:
+            trace["peer_replay_deploy_exclusions"] = peer_replay_deploy_exclusions
         return trace
 
     def attachment_map_after_detach(
@@ -662,6 +676,64 @@ class VrfAttachmentManager:
         return payloads
 
     @staticmethod
+    def _saved_peers_for_vpc_updates(
+        payloads: list[dict[str, Any]],
+        current: dict[tuple[str, str], dict[str, Any]],
+        attachment_details: list[dict[str, Any]] | None,
+    ) -> list[dict[str, Any]]:
+        """Carry an unchanged, attached peer in the update without adding a deploy target."""
+        updates = {(row["vrfName"], row["switchId"]) for row in payloads}
+        saved_peers = []
+        unattached = None
+        for vrf_name, switch_id in sorted(updates):
+            peer_id = current.get((vrf_name, switch_id), {}).get("peerSwitchId")
+            if not peer_id:
+                continue
+            peer_key = (vrf_name, peer_id)
+            peer = current.get(peer_key)
+            error = f"Cannot safely update VRF '{vrf_name}' on '{switch_id}': vPC peer '{peer_id}'"
+            if peer_id == switch_id:
+                raise ValueError(f"{error} identifies the same switch")
+            if peer is None:
+                if unattached is None:
+                    unattached = {(row.get("vrfName"), row.get("switchId")) for row in attachment_details or [] if row.get("attach") is False}
+                if peer_key not in unattached:
+                    raise ValueError(f"{error} is missing from attachment readback")
+                continue
+            if peer_key not in updates:
+                if peer.get("peerSwitchId") != switch_id:
+                    raise ValueError(f"{error} does not identify the source as its peer")
+                try:
+                    saved_peers.append(VrfAttachmentManager._saved_vpc_peer_payload(peer))
+                except (ValidationError, ValueError):
+                    raise ValueError(f"{error} has saved settings that cannot be replayed unchanged") from None
+        return saved_peers
+
+    @staticmethod
+    def _saved_vpc_peer_payload(peer: dict[str, Any]) -> dict[str, Any]:
+        """Copy only writable fields and reject any loss of saved configuration."""
+        fields = ("vrfName", "switchId", "attach", "vlanId", "instanceValues", "extraConfig", "extensionValues")
+        saved = {key: peer[key] for key in fields if peer.get(key) is not None}
+        if isinstance(saved.get("instanceValues"), dict):
+            saved["instanceValues"] = {
+                key: value
+                for key, value in saved["instanceValues"].items()
+                if value is not None and key not in {"smartSwitch", "hypershieldConnectivityStatus"}
+            }
+        if isinstance(saved.get("extensionValues"), list):
+            saved["extensionValues"] = [
+                {key: value for key, value in row.items() if value is not None and key != "autoPeerConfig"} if isinstance(row, dict) else row
+                for row in saved["extensionValues"]
+            ]
+        payload = VrfAttachmentModel(**saved).to_payload(exclude_unset=True)
+        if payload != saved:
+            raise ValueError("Saved VRF attachment changes during serialization")
+        options = payload.get("instanceValues", {})
+        if (options.get("loopbackId") is not None) != bool(options.get("loopbackIpv4Address") or options.get("loopbackIpv6Address")):
+            raise ValueError("Saved VRF attachment has incomplete loopback settings")
+        return payload
+
+    @staticmethod
     def attachment_matches(
         existing: dict[str, Any],
         desired: dict[str, Any],
@@ -720,7 +792,7 @@ class VrfAttachmentManager:
         response = orchestrator._request(
             path=endpoint.path,
             verb=endpoint.verb,
-            data=request.to_payload(),
+            data=request.to_payload(exclude_unset=True),
             operation_type=operation_type,
         )
         self._raise_on_attachment_failures(response)

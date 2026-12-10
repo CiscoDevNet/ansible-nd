@@ -302,7 +302,15 @@ class VrfStateMachine:
                 pending_targets = self.coordinator._build_pending_vrf_deploy_targets(result, config, module_args, strategy, existing_names, **changed_kwargs)
                 # Detaches have their own mandatory resource-filtered deploy.
                 # Do not repeat those switches in the optional resource deploy.
-                pending_targets = {name: set(switch_ids).difference(pre_targets.get(name, set())) for name, switch_ids in pending_targets.items()}
+                peer_exclusions = post_attach.get("peer_replay_deploy_exclusions", {})
+                pending_targets = {
+                    name: set(switch_ids).difference(
+                        pre_targets.get(name, ()),
+                        # A definition write can independently require deployment on both peers.
+                        () if name in (changed_vrf_names or ()) else peer_exclusions.get(name, ()),
+                    )
+                    for name, switch_ids in pending_targets.items()
+                }
                 deploy_payloads = self.coordinator._build_deploy_payloads(config, post_targets, pending_targets)
             else:
                 deploy_payloads = self.coordinator._build_deploy_payloads(config, post_targets)
