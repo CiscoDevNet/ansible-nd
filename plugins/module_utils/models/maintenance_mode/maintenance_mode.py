@@ -142,6 +142,17 @@ class MaintenanceModeModel(NDBaseModel):
                 return False
         return True
 
+    def to_gathered_batches(self) -> list[dict[str, Any]]:
+        """Export the fabric-wide snapshot as one configuration dictionary per supported intended mode.
+
+        The `merged` path uses the same snapshot model to compare modes for the requested switches.
+        """
+        by_mode: dict[str, list[dict[str, str]]] = {"normal": [], "maintenance": []}
+        for switch_ip, mode in sorted((self.switch_modes or {}).items()):
+            if mode in by_mode:
+                by_mode[mode].append({"switch_ip": switch_ip})
+        return [{"mode": mode, "switches": switches} for mode, switches in by_mode.items() if switches]
+
     # --- Argument Spec ---
 
     @classmethod
@@ -150,8 +161,8 @@ class MaintenanceModeModel(NDBaseModel):
         # Summary
 
         Return the Ansible argspec for the `config` and `state` parameters. `config` is a dict
-        (matching the underlying ND API body shape); `state` is restricted to `merged`. A future
-        `gathered` state will be added when Gaspard's framework support lands.
+        (matching the underlying ND API body shape) and is required for `merged`.
+        `state` supports `merged` and `gathered`.
 
         ## Raises
 
@@ -161,7 +172,7 @@ class MaintenanceModeModel(NDBaseModel):
             fabric_name=dict(type="str", required=True),
             config=dict(
                 type="dict",
-                required=True,
+                required=False,
                 options=dict(
                     mode=dict(type="str", required=True, choices=["maintenance", "normal"]),
                     deploy=dict(type="bool", default=False),
@@ -177,5 +188,5 @@ class MaintenanceModeModel(NDBaseModel):
                     ),
                 ),
             ),
-            state=dict(type="str", default="merged", choices=["merged"]),
+            state=dict(type="str", default="merged", choices=["merged", "gathered"]),
         )

@@ -17,12 +17,12 @@ description:
 - Manage the system mode of one or more switches in a fabric on Cisco Nexus Dashboard.
 - Wraps the C(POST /api/v1/manage/fabrics/{fabric_name}/switchActions/changeSystemMode) endpoint, which sets a single
   C(mode) (C(normal) or C(maintenance)) for a batch of switches in one request.
-- For idempotency the module reads every switch's current C(intendedSystemMode) from a single bulk
+- For idempotency in O(state=merged), the module reads every switch's current C(intendedSystemMode) from a single bulk
   C(GET /api/v1/manage/fabrics/{fabric_name}/switches) and only POSTs the subset of switches whose intent differs from the requested mode.
-- If any requested switch is currently in C(migration) mode, the module fails before any change is made and asks the
+- For O(state=merged), if any requested switch is currently in C(migration) mode, the module fails before any change is made and asks the
   operator to clear the migration state via the ND UI's "Recalculate and Deploy" workflow.
-- This module currently supports O(state=merged) only. A future O(state=gathered) will report current per-switch system
-  mode as runnable playbook configuration once the underlying framework support lands.
+- Use O(state=gathered) to read intended switch modes across the fabric. Each mode group has the format of O(config)
+  for O(state=merged). The usual write prerequisites apply when reapplying a group.
 author:
 - Allen Robel (@allenrobel)
 options:
@@ -35,8 +35,9 @@ options:
     description:
     - The system mode change to apply.
     - The structure mirrors the ND C(changeSystemMode) API body plus its query parameters.
+    - Required for O(state=merged). Omit for O(state=gathered).
     type: dict
-    required: true
+    required: false
     suboptions:
       mode:
         description:
@@ -81,9 +82,10 @@ options:
     description:
     - The desired state of the network resources on the Cisco Nexus Dashboard.
     - Use O(state=merged) to apply the requested mode to the switches that currently differ.
+    - Use O(state=gathered) to read the current intended switch modes for the fabric.
     type: str
     default: merged
-    choices: [ merged ]
+    choices: [ merged, gathered ]
 extends_documentation_fragment:
 - cisco.nd.modules
 - cisco.nd.check_mode
@@ -92,6 +94,7 @@ notes:
 - The module reads C(additionalData.intendedSystemMode) per switch for idempotency. The wire's C(additionalData.systemMode)
   aggregator returns C(inconsistent) between an intent change and a deploy, so comparing against it would cause spurious
   re-POSTs on every playbook run.
+- O(state=gathered) can report a mode staged with Deploy Later before it is applied to the switch.
 - A request that includes any unknown C(switch_ip) is rejected wholesale by ND (no partial application). The module
   validates all C(switch_ip) values against the fabric inventory client-side before issuing the POST.
 - When O(config.deploy=true) and O(config.blocking=true), ND holds the HTTP response open for the duration of the deploy
@@ -143,6 +146,12 @@ EXAMPLES = r"""
           switches:
             - switch_ip: 192.168.12.151
             - switch_ip: 192.168.12.155
+
+- name: Gather intended switch modes for a fabric
+  cisco.nd.nd_maintenance_mode:
+    fabric_name: SITE1
+    state: gathered
+  register: maintenance_modes
 """
 
 RETURN = r"""
@@ -173,9 +182,9 @@ def main():
     immediately after argspec validation. The orchestrator's `query_all` and `update` see the original dict via
     `rest_send.params["config"][0]`.
 
-    Only `state: merged` is supported. The collection has retired `state: query`; once `state: gathered` lands in
-    `NDStateMachine`, this module will gain it with no other surface changes — `query_all` already produces a per-switch
-    snapshot.
+    The collection has retired `state: query`.
+    For `gathered`, the state machine reads one fabric snapshot. The module
+    formats its per-switch intents into one configuration dictionary per mode.
 
     ## Raises
 
@@ -187,7 +196,17 @@ def main():
     module = AnsibleModule(
         argument_spec=argument_spec,
         supports_check_mode=True,
+        required_if=[("state", "merged", ["config"])],
     )
+    state = module.params.get("state")
+    config = module.params.get("config")
+
+    if state == "merged" and config is None:
+        module.fail_json(msg="A config dictionary is required when state is merged.")
+
+    if state == "gathered" and module.params.get("config") is not None:
+        module.fail_json(msg="Omit config when state is gathered. This state reads the entire fabric.")
+
     require_pydantic(module)
     setup_logging(module)
     module_log = logging.getLogger("nd.nd_maintenance_mode")
@@ -210,7 +229,11 @@ def main():
         nd_state_machine.manage_state()
         module_log.debug("manage_state end")
 
-        module.exit_json(**nd_state_machine.output.format())
+        result = nd_state_machine.output.format()
+        if state == "gathered":
+            snapshot = next(iter(nd_state_machine.existing), None)
+            result["gathered"] = snapshot.to_gathered_batches() if snapshot is not None else []
+        module.exit_json(**result)
 
     except Exception as e:  # pylint: disable=broad-except
         fail_from_exception(module, module_log, nd_state_machine, e)
