@@ -649,6 +649,7 @@ class ManageBreakoutInterfacesOrchestrator(NDBaseOrchestrator[BreakoutInterfaceM
             errors.insert(0, request_error)
         return outcomes, errors
 
+    # Added defensively after one reported HTTP 207 with empty results from interfaceActions/remove; possibly transient.
     @staticmethod
     def _can_retry_unbreakout(response, outcomes):
         """Retry completed empty receipts or complete, identified item failures.
