@@ -7,7 +7,7 @@ the legacy integration suite.
 
 ## Harness coverage
 
-The opt-in harness uses a shared target-local workflow parameterized by each
+The harness uses a shared target-local workflow parameterized by each
 module's native fixture and configuration shape. Every family runs merged
 create/update, replaced create/minimal replacement, delete, idempotency,
 post-apply REST assertions, and config-actions validation. The iBGP, eBGP, and
@@ -114,7 +114,25 @@ mode from the selected tags; no inventory or credential edits are required.
 
 ## Live results
 
-Run recorded on 2026-11-10 with Nexus Dashboard 4.2.1, Python 3.11.18,
+### Full suite on ansible-core 2.18.17
+
+Both runs used commit `ba527c99` and ran `ansible-test network-integration nd_manage_fabric`
+without tag filters. Each run covered the legacy suite and all six harness
+families, including cleanup.
+
+| Nexus Dashboard | Completed (IST) | Result | Recap |
+|---|---|---|---|
+| 4.2.1 | 2026-12-11 | PASS | `ok=614 changed=119 unreachable=0 failed=0 skipped=62 rescued=2 ignored=41` |
+| 4.3.1 | 2026-12-10 | PASS | `ok=616 changed=121 unreachable=0 failed=0 skipped=60 rescued=2 ignored=39` |
+
+The two rescued failures in each run are the intentional Campus cleanup
+checks in the legacy suite and the harness. The AI eBGP assertions verify
+that `bgpAllowAsInNum` is `1` on ND 4.2.1 and absent from the REST response on
+ND 4.3.1 after both merge and replacement.
+
+### Earlier tagged runs on ansible-core 2.19.14
+
+Runs recorded on 2026-11-10 with Nexus Dashboard 4.2.1, Python 3.11.18,
 `ansible-test` 2.19.14, and the private inventory.
 
 | Family | Result | Recap | Notes |
