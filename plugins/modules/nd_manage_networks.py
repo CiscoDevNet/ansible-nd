@@ -10,20 +10,18 @@ module: nd_manage_networks
 version_added: "2.0.0"
 short_description: Manages Network definitions on Cisco Nexus Dashboard.
 description:
-  - Manages Network definitions on Cisco Nexus Dashboard across standalone
-    fabrics, Fabric groups, and Multi-cluster Fabric groups.
-  - This module manages Network definitions, parent or standalone Network switch
-    attachments, and optional deployment of pending Network changes.
+  - Manages Network definitions, switch attachments, and deployment on Cisco Nexus Dashboard.
+  - Supported standalone fabrics include Data Center VXLAN EVPN and AI Data Center VXLAN EVPN
+    fabrics with iBGP or eBGP, Campus VXLAN EVPN fabrics, and External and
+    Inter-fabric Connectivity fabrics.
+  - Automatically detects the fabric type from Nexus Dashboard.
+  - Supports Fabric groups and Multi-cluster Fabric groups. Use C(child_fabric_config)
+    for member-specific settings. When targeting a member directly, only
+    V(gathered) is supported; make changes through the parent fabric.
   - Supported Network definition properties include identity, VLAN, gateway,
     PVLAN, TRM, and netflow. Playbooks cannot select Network template names or
     supply template configuration. Supported PVLAN modes select ND shipping
     templates internally.
-  - Automatically detects fabric type from the ND API and routes to the
-    appropriate workflow without requiring extra user input.
-  - For Fabric groups and Multi-cluster Fabric groups, supports child-fabric
-    coordination via C(child_fabric_config) inside each Network definition.
-  - Child fabrics only permit C(state=gathered) when targeted directly; all
-    write operations must be driven through the parent fabric.
 author:
   - Akshayanat C S (@achengam)
 options:
