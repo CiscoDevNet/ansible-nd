@@ -25,6 +25,7 @@ __metaclass__ = type  # pylint: disable=invalid-name
 
 import inspect
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
@@ -927,3 +928,147 @@ def test_maintenance_mode_00540() -> None:
     assert "switchActions/changeSystemMode" in rest_send.path
     assert rest_send.committed_payload == {"mode": "maintenance", "switchIds": ["9UOJ3E8A6O9"]}
     assert state_machine.output.format()["changed"] is True
+
+
+# =============================================================================
+# Tests: Gathered
+# =============================================================================
+
+
+@pytest.mark.parametrize("pagination", ["counts", "links", "no-metadata"])
+def test_maintenance_mode_00600(pagination: str) -> None:
+    """Gather intended switch modes across both pages using only GET requests."""
+
+    def responses():
+        yield responses_maintenance_mode("summary_ok")
+        inventory = responses_maintenance_mode("test_maintenance_mode_00520b")
+        switches = inventory["DATA"]["switches"]
+        total = len(switches)
+        for index, switch in enumerate(switches):
+            remaining = total - index - 1
+            data = {"switches": [switch]}
+            if pagination == "counts":
+                data["meta"] = {"counts": {"total": total, "remaining": remaining}}
+            elif pagination == "links" and remaining:
+                data["meta"] = {"links": {"next": f"https://nd.example/api/v1/manage/fabrics/SITE1/switches?offset={index + 1}"}}
+            yield {**inventory, "DATA": data}
+        if pagination != "counts":
+            yield {**inventory, "DATA": {"switches": []}}
+
+    rest_send = _build_rest_send(ResponseGenerator(responses()))
+    rest_send.params["state"] = "gathered"
+    state_machine = NDStateMachine(
+        module=SimpleNamespace(params=rest_send.params, check_mode=False),
+        model_orchestrator=MaintenanceModeOrchestrator(rest_send=rest_send),
+    )
+
+    state_machine.manage_state()
+
+    assert state_machine.output.format()["changed"] is False
+    snapshot = next(iter(state_machine.existing))
+    assert snapshot.switch_modes == {
+        "192.168.12.131": "normal",
+        "192.168.12.151": "maintenance",
+    }
+    offsets = ["0", "1"] if pagination == "counts" else ["0", "1", "2"]
+    assert state_machine.results.verb == [HttpVerbEnum.GET.value] * len(offsets)
+    urls = [urlsplit(path) for path in state_machine.results.path]
+    assert all(url.path == "/api/v1/manage/fabrics/SITE1/switches" and not url.netloc for url in urls)
+    assert [parse_qs(url.query)["offset"] for url in urls] == [[offset] for offset in offsets]
+
+
+def test_maintenance_mode_00610() -> None:
+    """Reject a switch ID repeated on a later gathered inventory page."""
+
+    def responses():
+        yield responses_maintenance_mode("summary_ok")
+        switch = {
+            "switchId": "SW1",
+            "fabricManagementIp": "192.0.2.10",
+            "additionalData": {"intendedSystemMode": "normal"},
+        }
+        for remaining in (1, 0):
+            yield {
+                "RETURN_CODE": 200,
+                "METHOD": "GET",
+                "MESSAGE": "OK",
+                "DATA": {
+                    "switches": [switch],
+                    "meta": {"counts": {"total": 2, "remaining": remaining}},
+                },
+            }
+
+    rest_send = _build_rest_send(ResponseGenerator(responses()))
+    rest_send.params["state"] = "gathered"
+    orchestrator = MaintenanceModeOrchestrator(rest_send=rest_send)
+
+    with pytest.raises(RuntimeError, match="repeated switch ID"):
+        orchestrator.query_all()
+
+
+def test_maintenance_mode_00620() -> None:
+    """Reject an empty page after the controller advertises more inventory."""
+
+    def responses():
+        yield responses_maintenance_mode("summary_ok")
+        yield {
+            "RETURN_CODE": 200,
+            "METHOD": "GET",
+            "MESSAGE": "OK",
+            "DATA": {
+                "switches": [
+                    {
+                        "switchId": "SW1",
+                        "fabricManagementIp": "192.0.2.10",
+                        "additionalData": {"intendedSystemMode": "normal"},
+                    },
+                ],
+                "meta": {"links": {"next": "/api/v1/manage/fabrics/SITE1/switches?offset=1"}},
+            },
+        }
+        yield {
+            "RETURN_CODE": 200,
+            "METHOD": "GET",
+            "MESSAGE": "OK",
+            "DATA": {"switches": []},
+        }
+
+    rest_send = _build_rest_send(ResponseGenerator(responses()))
+    rest_send.params["state"] = "gathered"
+    orchestrator = MaintenanceModeOrchestrator(rest_send=rest_send)
+
+    with pytest.raises(RuntimeError, match="empty page after advertising a next page"):
+        orchestrator.query_all()
+
+
+@pytest.mark.parametrize("next_query", ["offset=0", "offset=2", "max=500", "offset=1&offset=1"])
+def test_maintenance_mode_00630(next_query: str) -> None:
+    """Reject a contradictory next link before requesting another page."""
+
+    def responses():
+        yield responses_maintenance_mode("summary_ok")
+        inventory = responses_maintenance_mode("test_maintenance_mode_00520b")
+        first, second = inventory["DATA"]["switches"]
+        yield {
+            **inventory,
+            "DATA": {
+                "switches": [first],
+                "meta": {"links": {"next": f"/api/v1/manage/fabrics/SITE1/switches?{next_query}"}},
+            },
+        }
+        yield {
+            **inventory,
+            "DATA": {
+                "switches": [second],
+                "meta": {"counts": {"total": 2, "remaining": 0}},
+            },
+        }
+
+    rest_send = _build_rest_send(ResponseGenerator(responses()))
+    rest_send.params["state"] = "gathered"
+    orchestrator = MaintenanceModeOrchestrator(rest_send=rest_send)
+
+    with pytest.raises(RuntimeError, match="next-page link must specify offset 1 exactly once"):
+        orchestrator.query_all()
+
+    assert parse_qs(urlsplit(rest_send.path).query)["offset"] == ["0"]

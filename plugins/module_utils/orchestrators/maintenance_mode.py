@@ -13,24 +13,26 @@ CRUD-shaped driver:
 
 - The Ansible-facing `config` is a dict, wrapped into a 1-item list by `nd_maintenance_mode.main()`
   so the state machine sees a singleton collection.
-- `query_all()` issues **one** bulk GET of the fabric's switches and reads each row's
+- For `merged`, `query_all()` issues **one** bulk GET of the fabric's switches and reads each row's
   `additionalData.intendedSystemMode`/`discoveredSystemMode`. It builds a snapshot dict that
   becomes `output.before` and caches both the per-IP mode map and the per-IP switchId map on the
   orchestrator instance. It hard-fails if any requested switch is currently in `migration` mode
   (a stuck/failed deployment state that the user must clear in the ND UI before the module can
-  operate).
+  change modes).
+- For `gathered`, `query_all()` reads the paginated switch inventory into one snapshot of intended modes.
 - `update()` reads the cached maps to filter to switches whose intent differs from the desired
   mode, sets query params from the model, and POSTs. It does not re-query.
 - `create()` aliases `update()`. `delete()` is not supported (state `deleted` is not advertised).
 
-Uses `FabricContext` for fabric existence / freeze / locality pre-checks and switch IP-to-serial
-resolution.
+Uses `FabricContext` for fabric existence / freeze / locality pre-checks. The freeze check applies
+to writes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any, ClassVar
+from urllib.parse import parse_qs, urlsplit
 
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.base import NDEndpointBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_fabrics_switch_actions import (
@@ -53,6 +55,8 @@ _MIGRATION_REMEDIATION = (
 # tolerated. ND's switchAction APIs occasionally include informational rows; treating "not
 # success" as failure would surface those as spurious errors.
 _FAILURE_STATUSES = frozenset({"failed", "failure", "error"})
+_SWITCH_PAGE_SIZE = 500
+_SWITCH_MAX_PAGES = 1000
 
 
 class MaintenanceModeOrchestrator(NDBaseInterfaceOrchestrator[MaintenanceModeModel]):
@@ -61,12 +65,14 @@ class MaintenanceModeOrchestrator(NDBaseInterfaceOrchestrator[MaintenanceModeMod
 
     Orchestrator for the `changeSystemMode` switch action.
 
-    Builds a snapshot of per-switch `intendedSystemMode` in `query_all()` via a single bulk GET
+    For `merged`, builds a snapshot of per-switch `intendedSystemMode` in `query_all()` via a single bulk GET
     of the fabric's switches (which `NDStateMachine` calls during init), then `update()` POSTs the
     desired mode for only the switches whose current intent differs from the request, reusing the
     IP→switchId map captured by `query_all()`. The 207 response body is inspected per-item; any
     `status: failed` entry triggers a `RuntimeError` with an aggregate message naming the failing
     switches by IP.
+
+    For `gathered`, reads the paginated fabric inventory into one snapshot of intended modes.
 
     Inherits from `NDBaseInterfaceOrchestrator` for `FabricContext` plumbing and pre-flight
     validation. The deploy/remove queuing methods on that base are unused here. The IP→switchId
@@ -80,8 +86,9 @@ class MaintenanceModeOrchestrator(NDBaseInterfaceOrchestrator[MaintenanceModeMod
 
     - Via `validate_prerequisites` if the fabric does not exist, is not local, or is in deployment-freeze mode
       for a state that mutates configuration.
-    - Via `query_all` if a user-supplied `switch_ip` is not found in the fabric.
-    - Via `query_all` if any switch is currently in `migration` mode.
+    - Via `query_all` in `merged` if a user-supplied `switch_ip` is not found in the fabric.
+    - Via `query_all` in `merged` if any requested switch is currently in `migration` mode.
+    - Via `query_all` in `gathered` if the switch inventory cannot be read completely.
     - Via `update` if the POST changeSystemMode request fails or the 207 body contains per-switch failures.
 
     ### NotImplementedError
@@ -166,15 +173,17 @@ class MaintenanceModeOrchestrator(NDBaseInterfaceOrchestrator[MaintenanceModeMod
         """
         # Summary
 
-        Build a snapshot of the user's requested switches with **one** bulk GET of the fabric's
+        For `gathered`, read all switch inventory pages into one snapshot of the fabric's intended modes.
+
+        For `merged`, build a snapshot of the user's requested switches with **one** bulk GET of the fabric's
         switches (`/api/v1/manage/fabrics/{fabric_name}/switches`). Each row's `additionalData`
         carries `intendedSystemMode` and `discoveredSystemMode`, so a single round-trip replaces
         the per-switch GET fan-out and avoids touching `FabricContext.get_switch_id` (which would
         issue its own list GET).
 
-        If any user-supplied `switch_ip` is not present in the fabric, hard-fail with a
-        FabricContext-style message. If any user switch is in `migration` mode, hard-fail with
-        the remediation message before returning. This runs unconditionally during `NDStateMachine`
+        For `merged`, if any user-supplied `switch_ip` is not present in the fabric, hard-fail with a
+        FabricContext-style message. If any requested switch is in `migration` mode, hard-fail with
+        the remediation message before returning. These checks run during `NDStateMachine`
         init, so the migration check fires even in `check_mode`.
 
         Returns a 1-element list (the singleton snapshot) so `NDConfigCollection.from_api_response`
@@ -185,12 +194,16 @@ class MaintenanceModeOrchestrator(NDBaseInterfaceOrchestrator[MaintenanceModeMod
         ### RuntimeError
 
         - If the fabric pre-flight check fails.
-        - If any user `switch_ip` is not found in the fabric.
-        - If any user switch is currently in `migration` mode.
-        - If the bulk switches GET fails.
+        - For `merged`, if any user `switch_ip` is not found in the fabric.
+        - For `merged`, if any requested switch is currently in `migration` mode.
+        - If a bulk switches GET fails.
+        - If gathered pagination cannot complete.
         """
         try:
             self.validate_prerequisites()
+            if self.is_read_only_operation:
+                return self._query_gathered_snapshot()
+
             user_switches = self._user_switches()
             if not user_switches:
                 # Empty config (e.g. during argspec failure cases) — return an empty snapshot.
@@ -234,6 +247,92 @@ class MaintenanceModeOrchestrator(NDBaseInterfaceOrchestrator[MaintenanceModeMod
             raise
         except Exception as e:
             raise RuntimeError(f"query_all failed: {e}") from e
+
+    def _query_gathered_snapshot(self) -> ResponseType:
+        """Read all switch pages and build a singleton snapshot of intended modes."""
+        endpoint = self.query_all_endpoint(fabric_name=self.fabric_name)
+        endpoint.lucene_params.max = _SWITCH_PAGE_SIZE
+        endpoint.lucene_params.sort = "switchId:asc"
+        switch_modes: dict[str, str] = {}
+        seen_switch_ids: set[str] = set()
+        seen_switch_ips: set[str] = set()
+        expected_total = None
+        previous_page_advertised_next = False
+        offset = 0
+
+        for _page_number in range(_SWITCH_MAX_PAGES):
+            endpoint.lucene_params.offset = offset
+            response = self._request(path=endpoint.path, verb=endpoint.verb)
+            if not isinstance(response, dict) or not isinstance(response.get("switches"), list):
+                raise RuntimeError("Fabric switch inventory must contain a switches list.")
+
+            page = response["switches"]
+            next_offset = offset + len(page)
+            metadata = response.get("meta", {})
+            if not isinstance(metadata, dict):
+                raise RuntimeError("Fabric switch inventory metadata must be an object.")
+            links = metadata.get("links", {})
+            if not isinstance(links, dict):
+                raise RuntimeError("Fabric switch inventory links must be an object.")
+            next_link = links.get("next")
+            if next_link is not None and not isinstance(next_link, str):
+                raise RuntimeError("Fabric switch inventory next-page link must be a string.")
+            if next_link:
+                offsets = parse_qs(urlsplit(next_link).query, keep_blank_values=True).get("offset", [])
+                if len(offsets) != 1 or not offsets[0].isdecimal() or int(offsets[0]) != next_offset:
+                    raise RuntimeError(f"Fabric switch inventory next-page link must specify offset {next_offset} exactly once.")
+
+            if not page and previous_page_advertised_next:
+                raise RuntimeError("Fabric switch inventory returned an empty page after advertising a next page.")
+
+            counts = metadata.get("counts")
+            if counts is not None:
+                if not isinstance(counts, dict):
+                    raise RuntimeError("Fabric switch inventory counts must be an object.")
+                total, remaining = counts.get("total"), counts.get("remaining")
+                if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in (total, remaining)):
+                    raise RuntimeError("Fabric switch inventory counts must be non-negative integers.")
+                if total != next_offset + remaining or expected_total not in (
+                    None,
+                    total,
+                ):
+                    raise RuntimeError("Fabric switch inventory counts changed or contradict the received pages.")
+                expected_total = total
+
+            for row in page:
+                if not isinstance(row, dict):
+                    raise RuntimeError("Fabric switch inventory contains an invalid switch record.")
+                switch_id = row.get("switchId")
+                if not isinstance(switch_id, str) or not switch_id or switch_id in seen_switch_ids:
+                    raise RuntimeError("Fabric switch inventory contains a missing or repeated switch ID.")
+                seen_switch_ids.add(switch_id)
+
+                ip = row.get("fabricManagementIp")
+                if not isinstance(ip, str) or not ip:
+                    continue
+                if ip in seen_switch_ips:
+                    raise RuntimeError("Fabric switch inventory contains a repeated management IP.")
+                seen_switch_ips.add(ip)
+
+                additional = row.get("additionalData")
+                if additional is None:
+                    continue
+                if not isinstance(additional, dict):
+                    raise RuntimeError("Fabric switch inventory contains invalid additional data.")
+                mode = additional.get("intendedSystemMode")
+                if isinstance(mode, str):
+                    switch_modes[ip] = mode
+
+            if next_offset == expected_total or (expected_total is None and not page):
+                if next_link:
+                    raise RuntimeError("Fabric switch inventory links contradict complete pagination.")
+                return [{"switch_modes": switch_modes}]
+            if not page or (expected_total is not None and next_offset > expected_total):
+                raise RuntimeError("Fabric switch inventory pagination could not be completed.")
+            offset = next_offset
+            previous_page_advertised_next = bool(next_link)
+
+        raise RuntimeError("Fabric switch inventory pagination exceeded its page limit.")
 
     def query_one(self, model_instance: MaintenanceModeModel, **kwargs) -> ResponseType:
         """
