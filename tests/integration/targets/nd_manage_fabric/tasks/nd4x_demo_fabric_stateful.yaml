@@ -67,6 +67,7 @@
         expected_status: 200
         expect: >-
           {{ nd4x_fabric_case.merged_expectations
+             + (nd4x_fabric_case.write_expectations | default([]))
              + nd4x_fabric_legacy_field_expectations[
                  nd4x_fabric_case.field_expectation_key].merged }}
   register: nd4x_fabric_merged_update
@@ -167,6 +168,7 @@
         expected_status: 200
         expect: >-
           {{ nd4x_fabric_case.replace_expectations
+             + (nd4x_fabric_case.write_expectations | default([]))
              + nd4x_fabric_legacy_field_expectations[
                  nd4x_fabric_case.field_expectation_key].replaced }}
   register: nd4x_fabric_replaced_update

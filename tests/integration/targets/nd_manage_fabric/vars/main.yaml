@@ -1111,8 +1111,6 @@ nd4x_fabric_cases:
         equals: false
       - jsonpath: $.current.management.bgpAsMode
         equals: multiAS
-      - jsonpath: $.current.management.bgpAllowAsInNum
-        equals: 1
       - jsonpath: $.current.management.bgpMaxPath
         equals: 4
       - jsonpath: $.current.management.autoConfigureEbgpEvpnPeering
@@ -1121,6 +1119,13 @@ nd4x_fabric_cases:
         equals: false
       - jsonpath: $.current.management.banner
         equals: "^ ND4X AI eBGP merge-preservation probe ^"
+    # ND 4.3.1 omits this field from AI eBGP read-back after both writes.
+    write_expectations: >-
+      {{ [{'jsonpath': '$.current.management.bgpAllowAsInNum',
+           'exists': false}]
+         if nd4x_fabric_version.current.platformVersion is version('4.3.1', '==')
+         else [{'jsonpath': '$.current.management.bgpAllowAsInNum',
+                'equals': 1}] }}
     replace_seed_overrides:
       management:
         fabric_mtu: 9000
@@ -1149,8 +1154,6 @@ nd4x_fabric_cases:
         equals: "65004"
       - jsonpath: $.current.management.bgpAsMode
         equals: multiAS
-      - jsonpath: $.current.management.bgpAllowAsInNum
-        equals: 1
       - jsonpath: $.current.management.bgpMaxPath
         equals: 4
       - jsonpath: $.current.management.autoConfigureEbgpEvpnPeering
