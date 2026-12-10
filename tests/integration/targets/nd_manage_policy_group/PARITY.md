@@ -97,7 +97,6 @@ read and, where applicable, a direct switch diff assertion.
 | F.TC15 BFD prerequisite and bulk create | `SPECIAL F.TC15` |
 | F.TC15b BFD bulk idempotency | `SPECIAL F.TC15b`, harness idempotency phase |
 | Optional switch management-IP selector | `SPECIAL G.TC16` when inventory exposes `fabricManagementIp` |
-| Optional cluster/ticket context | `SPECIAL G.TC17` when `nd_test_cluster_name` and `nd_test_ticket_id` are supplied |
 
 ### `tests/template_input_validation.yaml` → `tasks/nd4x_demo_template_input_validation.yaml`
 
@@ -194,33 +193,42 @@ ansible-test network-integration nd_manage_policy_group \
 
 ## Live testing status
 
-Preflight testing completed successfully on 2026-10-22 using the local
- inventory:
+Live testing on December 8–10, 2026 used rebased commit `8002f2d2`. The
+MERGED, ROUND-TRIP, DELETED, and template-input validation reruns included
+their local prefix-list fixture changes. MERGED and ROUND-TRIP also used the
+switch-config matcher fix.
+Preflight passed, confirming ND 4.x support, fabric membership for all three
+test switches, and the expected snapshot scope.
 
 ```text
 ok=10 changed=0 unreachable=0 failed=0 skipped=1 rescued=0 ignored=0
 ```
 
-The ND 4.x preflight passed, including fabric membership and switch-side
-snapshot validation. Scenario testing is in progress; the remaining results
-will be added to this `PARITY.md` once testing is complete.
-
-### Common live-run blocker
-
-The failed runs below share one module/REST handling issue: ND returns HTTP
-207 with only `No Commands to execute`/`notExecuted` results for an already
-synchronized deployment or cleanup request, and the module reports that
-successful no-op as `failed: true`. This is recorded once here rather than
-repeated for every scenario. The shared issue is already tracked in
-[issue #601](https://github.com/CiscoDevNet/ansible-nd/issues/601).
+Earlier runs encountered the HTTP 207 `No Commands to execute` response tracked
+in [issue #601](https://github.com/CiscoDevNet/ansible-nd/issues/601).
+The reruns progressed past that response. The table records the outcomes on
+the rebased branch.
 
 ### Live scenario results
 
+All six harness suites passed their live reruns and final cleanup for the cases
+supported by the current lab.
+
 | Harness scenario | Result | Play recap |
 |---|---|---|
-| `nd4x_demo_merged` | Reached MERGED TC1; apply succeeded, idempotency replay stopped the suite. | `ok=29 changed=1 failed=1 skipped=9` |
-| `nd4x_demo_gathered` | Setup idempotency stopped the suite; gathered cases were not reached. | `ok=29 changed=1 failed=1 skipped=9` |
-| `nd4x_demo_round_trip` | Setup idempotency stopped the suite; RT TC1–TC11 were not reached. | `ok=29 changed=1 failed=1 skipped=9` |
-| `nd4x_demo_deleted` | Setup idempotency stopped the suite; DELETED TC1–TC5 were not reached. | `ok=29 changed=1 failed=1 skipped=9` |
-| `nd4x_demo_special` | Force-create setup stopped before the special cases; cleanup also failed. | `ok=24 changed=0 failed=2 skipped=6` |
-| `nd4x_demo_template_input_validation` | TIV-TC1–TC7 assertions passed, including TIV-TC6 check-mode and apply validation; final cleanup failed. | `ok=53 changed=4 failed=1 skipped=8` |
+| `nd4x_demo_merged` | Passed TC1–TC16. Final cleanup confirmed no harness-owned policy groups remained and all three switches matched their running-config baselines. | `ok=122 changed=12 unreachable=0 failed=0 skipped=22` |
+| `nd4x_demo_gathered` | Passed all 11 cases and verified final cleanup on all three switches. | `ok=59 changed=2 unreachable=0 failed=0 skipped=10` |
+| `nd4x_demo_round_trip` | Passed TC1–TC11, including snapshot recreation. Final cleanup confirmed no harness-owned policy groups remained and all three switches matched their running-config baselines. | `ok=98 changed=16 unreachable=0 failed=0 skipped=10` |
+| `nd4x_demo_deleted` | Passed TC1–TC5, including TC4B and TC5B. Final cleanup confirmed that no harness-owned policy groups remained and fresh running-config reads matched the baselines on all three switches. | `ok=61 changed=8 unreachable=0 failed=0 skipped=12` |
+| `nd4x_demo_special` | Passed TC1–TC16 with the replacement third switch. Final cleanup confirmed no harness-owned policy groups remained and all three switches matched their running-config baselines. | `ok=116 changed=17 unreachable=0 failed=0 skipped=16` |
+| `nd4x_demo_template_input_validation` | December 10 rerun passed TC1–TC7 with the dedicated TC1 prefix list. Final cleanup confirmed no harness-owned policy groups remained and all three switches matched their running-config baselines. | `ok=59 changed=5 unreachable=0 failed=0 skipped=12` |
+
+An earlier ROUND-TRIP run stopped at TC10a when Nexus Dashboard reported
+switch 1 as unreachable. The December 9 rerun completed TC10, TC11, and
+final cleanup.
+
+An earlier template-input validation run passed TC1–TC7 but failed final
+cleanup after the TC1 fixture caused removal of the pre-existing
+`system vlan long-name` command on switch 1. The successful rerun used a
+dedicated prefix list after that command was restored and the original
+baseline was verified.

@@ -1,10 +1,35 @@
 ---
 - name: Run nd_manage_policy_group deleted-state harness scenarios
+  vars:
+    nd4x_deleted_tc1_prefix_list: ND4X-PG-DELETED-TC1
+    nd4x_deleted_tc1_description: "ND4X-PG-DELETED-freeform delete"
+    nd4x_deleted_tc4_prefix_list: ND4X-PG-DELETED-TC4
+    nd4x_deleted_tc4_prefix: 192.0.2.8/32
+    nd4x_deleted_tc4_line: "ip prefix-list {{ nd4x_deleted_tc4_prefix_list }} seq 5 permit {{ nd4x_deleted_tc4_prefix }}"
+    nd4x_deleted_tc5_prefix_list: ND4X-PG-DELETED-TC5
   block:
     - name: "DELETED SETUP: Remove harness-owned policy groups"
       ansible.builtin.include_tasks: nd4x_demo_cleanup.yaml
       vars:
         nd4x_cleanup_capture_baseline: true
+
+    - name: "DELETED SETUP: Verify reserved prefix lists are unused on switch 1"
+      ansible.builtin.assert:
+        that:
+          - nd4x_policy_group_cleanup_baseline_switch_configs[0] | reject('equalto', '') | list | length > 1
+          - >-
+            nd4x_policy_group_cleanup_baseline_switch_configs[0]
+            | select('search', '(?i)running config unavailable')
+            | list | length == 0
+          - >-
+            nd4x_policy_group_cleanup_baseline_switch_configs[0]
+            | select('search', ('(?i)' ~ (item | regex_escape)))
+            | list | length == 0
+        fail_msg: "DELETED requires a valid switch 1 baseline with no references to {{ item }}."
+      loop:
+        - "{{ nd4x_deleted_tc1_prefix_list }}"
+        - "{{ nd4x_deleted_tc4_prefix_list }}"
+        - "{{ nd4x_deleted_tc5_prefix_list }}"
 
     - name: "DELETED SETUP - Create switch_freeform policy group"
       cisco.nd.nd4x_module_test:
@@ -13,11 +38,11 @@
         common_args: "{{ nd4x_policy_group_deploy_args }}"
         config:
           - name: switch_freeform
-            description: "ND4X-PG-DELETED-system vlan long-name"
+            description: "{{ nd4x_deleted_tc1_description }}"
             priority: 110
             switch_ids: ["{{ test_switch_serial_1 }}"]
             template_inputs:
-              CONF: "system vlan long-name"
+              CONF: "ip prefix-list {{ nd4x_deleted_tc1_prefix_list }} seq 5 permit 192.0.2.6/32"
         expected:
           check_mode: {changed: true, failed: false}
           apply: {changed: true, failed: false}
@@ -32,7 +57,7 @@
         common_args: "{{ nd4x_policy_group_deploy_args }}"
         config:
           - name: switch_freeform
-            description: "ND4X-PG-DELETED-system vlan long-name"
+            description: "{{ nd4x_deleted_tc1_description }}"
         expected:
           check_mode: {changed: true, failed: false}
           apply: {changed: true, failed: false}
@@ -52,7 +77,7 @@
         common_args: "{{ nd4x_policy_group_common_args }}"
         config:
           - name: switch_freeform
-            description: "ND4X-PG-DELETED-system vlan long-name"
+            description: "{{ nd4x_deleted_tc1_description }}"
         expected:
           check_mode: {changed: false, failed: false}
           apply: {changed: false, failed: false}
@@ -97,10 +122,19 @@
         state: merged
         common_args: "{{ nd4x_policy_group_deploy_args }}"
         config:
-          - name: feature_enable
+          - name: ip_prefix_list_entry
             description: "ND4X-PG-DELETED-pending normal cleanup"
             switch_ids: ["{{ test_switch_serial_1 }}"]
-            template_inputs: {featureName: lacp}
+            template_inputs:
+              IP_TYPE: ip
+              PREFIX_LIST_NAME: "{{ nd4x_deleted_tc4_prefix_list }}"
+              IP_MASK: "{{ nd4x_deleted_tc4_prefix }}"
+              SEQ_NUM: 5
+              ACTION: permit
+              EXACT_PREFIX_LEN: ""
+              MIN_PREFIX_LEN: ""
+              MAX_PREFIX_LEN: ""
+              EXPLICIT_MASK: ""
         expected:
           check_mode: {changed: true, failed: false}
           apply: {changed: true, failed: false}
@@ -134,6 +168,14 @@
       ansible.builtin.assert:
         that:
           - nd4x_deleted_tc4_stage.first_run_result.changed | bool
+
+    - name: "DELETED TC4 - Verify staged deletion retained the switch configuration"
+      ansible.builtin.include_tasks: nd4x_demo_verify_switch_config.yaml
+      vars:
+        nd4x_switch_config_expectation:
+          switch_id: "{{ nd4x_policy_group_switch_id_1 }}"
+          present:
+            - "(?m)^{{ nd4x_deleted_tc4_line | regex_escape }}$"
 
     - name: "DELETED TC4B - Deploy pending cleanup by policy_id"
       cisco.nd.nd4x_module_test:
@@ -174,6 +216,14 @@
         that:
           - nd4x_deleted_tc4_final.first_run_result.gathered | default([]) == []
 
+    - name: "DELETED TC4B - Verify deployed deletion removed the switch configuration"
+      ansible.builtin.include_tasks: nd4x_demo_verify_switch_config.yaml
+      vars:
+        nd4x_switch_config_expectation:
+          switch_id: "{{ nd4x_policy_group_switch_id_1 }}"
+          absent:
+            - "(?m)^{{ nd4x_deleted_tc4_line | regex_escape }}$"
+
     - name: "DELETED TC5 SETUP - Create switch_freeform source-cleanup group"
       cisco.nd.nd4x_module_test:
         module: cisco.nd.nd_manage_policy_group
@@ -185,9 +235,7 @@
             priority: 120
             switch_ids: ["{{ test_switch_serial_1 }}"]
             template_inputs:
-              CONF: |-
-                line console
-                  exec-timeout 5
+              CONF: "ip prefix-list {{ nd4x_deleted_tc5_prefix_list }} seq 5 permit 192.0.2.7/32"
         expected:
           check_mode: {changed: true, failed: false}
           apply: {changed: true, failed: false}
@@ -263,6 +311,8 @@
       ansible.builtin.include_tasks: nd4x_demo_cleanup.yaml
       vars:
         nd4x_cleanup_capture_baseline: false
+        # The cached diff can still show the TC5 entry after ND deploys its removal.
+        nd4x_cleanup_refresh_running_config: true
   module_defaults:
     cisco.nd.nd4x_module_test:
       nd_queries: "{{ nd4x_policy_group_nd_queries }}"

@@ -15,9 +15,10 @@
 
 - name: "ND4X SWITCH VERIFY: Assert expected running-config entries"
   vars:
+    # Ansible escapes backslashes in template strings. Generate a real line break.
     nd4x_switch_running_config: >-
       {{ nd4x_switch_config_read.jsondata.diffConfigs | default([])
-         | map(attribute='runningConfig') | select('defined') | join('\n') }}
+         | map(attribute='runningConfig') | select('defined') | join('%c' | format(10)) }}
   ansible.builtin.assert:
     that:
       - nd4x_switch_running_config is search(item)
@@ -31,7 +32,7 @@
   vars:
     nd4x_switch_running_config: >-
       {{ nd4x_switch_config_read.jsondata.diffConfigs | default([])
-         | map(attribute='runningConfig') | select('defined') | join('\n') }}
+         | map(attribute='runningConfig') | select('defined') | join('%c' | format(10)) }}
   ansible.builtin.assert:
     that:
       - nd4x_switch_running_config is not search(item)

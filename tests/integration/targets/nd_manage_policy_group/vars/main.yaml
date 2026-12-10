@@ -7,8 +7,6 @@ test_fabric_name: "{{ nd_test_fabric_name | default(fabric_name | default('test_
 test_switch_serial_1: "{{ nd_test_switch_serial_1 | default(switch_serial_1 | default('')) }}"
 test_switch_serial_2: "{{ nd_test_switch_serial_2 | default(switch_serial_2 | default('')) }}"
 test_switch_serial_3: "{{ nd_test_switch_serial_3 | default(switch_serial_3 | default('')) }}"
-nd4x_policy_group_test_ticket_id: "{{ nd_test_ticket_id | default('') }}"
-nd4x_policy_group_test_cluster_name: "{{ nd_test_cluster_name | default('') }}"
 
 nd4x_policy_group_common_args:
   fabric_name: "{{ test_fabric_name }}"

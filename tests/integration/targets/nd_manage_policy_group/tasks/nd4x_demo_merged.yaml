@@ -1,10 +1,34 @@
 ---
 - name: Run nd_manage_policy_group merged-state harness scenarios
+  vars:
+    nd4x_merged_prefix_list: ND4X-PG-MERGED-TC4
+    nd4x_merged_prefix_list_description: "ND4X-PG-MERGED-prefix list"
+    nd4x_merged_prefix_list_seq5: "ip prefix-list {{ nd4x_merged_prefix_list }} seq 5 permit 192.0.2.1/32"
+    nd4x_merged_prefix_list_seq10: "ip prefix-list {{ nd4x_merged_prefix_list }} seq 10 permit 192.0.2.2/32"
+    nd4x_merged_tc4_conf: |-
+      {{ nd4x_merged_prefix_list_seq5 }}
+      {{ nd4x_merged_prefix_list_seq10 }}
   block:
     - name: "MERGED TC1 SETUP: Remove harness-owned policy groups"
       ansible.builtin.include_tasks: nd4x_demo_cleanup.yaml
       vars:
         nd4x_cleanup_capture_baseline: true
+
+    - name: "MERGED SETUP: Verify the reserved prefix list is unused on switch 1"
+      ansible.builtin.assert:
+        that:
+          - nd4x_policy_group_cleanup_baseline_switch_configs[0] | reject('equalto', '') | list | length > 1
+          - >-
+            nd4x_policy_group_cleanup_baseline_switch_configs[0]
+            | select('search', '(?i)running config unavailable')
+            | list | length == 0
+          - >-
+            nd4x_policy_group_cleanup_baseline_switch_configs[0]
+            | select('search', ('(?i)\\b' ~ nd4x_merged_prefix_list ~ '\\b'))
+            | list | length == 0
+        fail_msg: >-
+          MERGED requires a valid switch 1 running-config baseline with no
+          references to {{ nd4x_merged_prefix_list }}.
 
     - name: "MERGED TC1 - Create switch_freeform policy group"
       cisco.nd.nd4x_module_test:
@@ -13,11 +37,11 @@
         common_args: "{{ nd4x_policy_group_deploy_args }}"
         config:
           - name: switch_freeform
-            description: "ND4X-PG-MERGED-system vlan long-name"
+            description: "{{ nd4x_merged_prefix_list_description }}"
             priority: 110
             switch_ids: ["{{ test_switch_serial_1 }}"]
             template_inputs:
-              CONF: "system vlan long-name"
+              CONF: "{{ nd4x_merged_prefix_list_seq5 }}"
         expected:
           check_mode: {changed: true, failed: false}
           apply: {changed: true, failed: false}
@@ -31,37 +55,37 @@
           - nd4x_merged_tc1.first_run_result.changed | bool
           - >-
             nd4x_merged_tc1.first_run_result.after
-            | selectattr('description', 'equalto', 'ND4X-PG-MERGED-system vlan long-name')
+            | selectattr('description', 'equalto', nd4x_merged_prefix_list_description)
             | list | length == 1
           - >-
             (nd4x_merged_tc1.first_run_result.after
-            | selectattr('description', 'equalto', 'ND4X-PG-MERGED-system vlan long-name')
+            | selectattr('description', 'equalto', nd4x_merged_prefix_list_description)
             | first).template_name == 'switch_freeform'
           - >-
             (nd4x_merged_tc1.first_run_result.after
-            | selectattr('description', 'equalto', 'ND4X-PG-MERGED-system vlan long-name')
+            | selectattr('description', 'equalto', nd4x_merged_prefix_list_description)
             | first).priority == 110
           - >-
             (nd4x_merged_tc1.first_run_result.after
-            | selectattr('description', 'equalto', 'ND4X-PG-MERGED-system vlan long-name')
+            | selectattr('description', 'equalto', nd4x_merged_prefix_list_description)
             | first).switch_ids == [test_switch_serial_1]
           - >-
             (nd4x_merged_tc1.first_run_result.after
-            | selectattr('description', 'equalto', 'ND4X-PG-MERGED-system vlan long-name')
-            | first).template_inputs.CONF == 'system vlan long-name'
+            | selectattr('description', 'equalto', nd4x_merged_prefix_list_description)
+            | first).template_inputs.CONF == nd4x_merged_prefix_list_seq5
 
     - name: "MERGED TC1 - Independently verify applied policy state"
       ansible.builtin.include_tasks: nd4x_demo_verify_policy.yaml
       vars:
         nd4x_verify_config:
           - name: switch_freeform
-            description: "ND4X-PG-MERGED-system vlan long-name"
+            description: "{{ nd4x_merged_prefix_list_description }}"
         nd4x_verify_expected:
-          - description: "ND4X-PG-MERGED-system vlan long-name"
+          - description: "{{ nd4x_merged_prefix_list_description }}"
             template_name: switch_freeform
             priority: 110
             switch_ids: ["{{ test_switch_serial_1 }}"]
-            template_inputs: {CONF: "system vlan long-name"}
+            template_inputs: {CONF: "{{ nd4x_merged_prefix_list_seq5 }}"}
 
     - name: "MERGED TC2 - Verify harness idempotence"
       ansible.builtin.assert:
@@ -162,11 +186,9 @@
         common_args: "{{ nd4x_policy_group_deploy_args }}"
         config:
           - name: switch_freeform
-            description: "ND4X-PG-MERGED-system vlan long-name"
+            description: "{{ nd4x_merged_prefix_list_description }}"
             template_inputs:
-              CONF: |-
-                system vlan long-name
-                no ip domain-lookup
+              CONF: "{{ nd4x_merged_tc4_conf }}"
         expected:
           check_mode: {changed: true, failed: false}
           apply: {changed: true, failed: false}
@@ -178,7 +200,7 @@
       vars:
         tc4_groups: >-
           {{ nd4x_merged_tc4.first_run_result.after
-             | selectattr('description', 'equalto', 'ND4X-PG-MERGED-system vlan long-name') | list }}
+             | selectattr('description', 'equalto', nd4x_merged_prefix_list_description) | list }}
       ansible.builtin.assert:
         that:
           - nd4x_merged_tc4.first_run_result.changed | bool
@@ -186,21 +208,26 @@
           - tc4_groups[0].template_name == 'switch_freeform'
           - tc4_groups[0].priority == 110
           - tc4_groups[0].switch_ids == [test_switch_serial_1]
-          - tc4_groups[0].template_inputs.CONF == "system vlan long-name\nno ip domain-lookup"
+          - tc4_groups[0].template_inputs.CONF == nd4x_merged_tc4_conf
 
     - name: "MERGED TC4 - Independently verify applied update"
       ansible.builtin.include_tasks: nd4x_demo_verify_policy.yaml
       vars:
         nd4x_verify_config:
           - name: switch_freeform
-            description: "ND4X-PG-MERGED-system vlan long-name"
+            description: "{{ nd4x_merged_prefix_list_description }}"
         nd4x_verify_expected:
-          - description: "ND4X-PG-MERGED-system vlan long-name"
+          - description: "{{ nd4x_merged_prefix_list_description }}"
             template_name: switch_freeform
             priority: 110
             switch_ids: ["{{ test_switch_serial_1 }}"]
             template_inputs:
-              CONF: "system vlan long-name\nno ip domain-lookup"
+              CONF: "{{ nd4x_merged_tc4_conf }}"
+        nd4x_verify_switch_config_expectations:
+          - switch_id: "{{ nd4x_policy_group_switch_id_1 }}"
+            present:
+              - "(?m)^{{ nd4x_merged_prefix_list_seq5 | regex_escape }}$"
+              - "(?m)^{{ nd4x_merged_prefix_list_seq10 | regex_escape }}$"
 
     - name: "MERGED TC5 - Verify idempotence after template_inputs update"
       ansible.builtin.assert:
@@ -568,7 +595,8 @@
             present:
               - "feature lldp"
               - "bfd interval 500 min_rx 500 multiplier 5"
-              - "system vlan long-name"
+              - "(?m)^{{ nd4x_merged_prefix_list_seq5 | regex_escape }}$"
+              - "(?m)^{{ nd4x_merged_prefix_list_seq10 | regex_escape }}$"
           - switch_id: "{{ nd4x_policy_group_switch_id_2 }}"
             present:
               - "feature lldp"

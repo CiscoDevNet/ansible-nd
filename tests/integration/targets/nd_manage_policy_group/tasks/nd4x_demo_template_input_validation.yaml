@@ -1,10 +1,27 @@
 ---
 - name: Run nd_manage_policy_group template-input validation harness scenarios
+  vars:
+    nd4x_tiv_prefix_list: ND4X-PG-TIV-TC1
+    nd4x_tiv_valid_conf: "ip prefix-list {{ nd4x_tiv_prefix_list }} seq 5 permit 192.0.2.9/32"
   block:
     - name: "TIV SETUP: Remove harness-owned policy groups"
       ansible.builtin.include_tasks: nd4x_demo_cleanup.yaml
       vars:
         nd4x_cleanup_capture_baseline: true
+
+    - name: "TIV SETUP: Verify the reserved prefix list is unused on switch 1"
+      ansible.builtin.assert:
+        that:
+          - nd4x_policy_group_cleanup_baseline_switch_configs[0] | reject('equalto', '') | list | length > 1
+          - >-
+            nd4x_policy_group_cleanup_baseline_switch_configs[0]
+            | select('search', '(?i)running config unavailable')
+            | list | length == 0
+          - >-
+            nd4x_policy_group_cleanup_baseline_switch_configs[0]
+            | select('search', ('(?i)' ~ (nd4x_tiv_prefix_list | regex_escape)))
+            | list | length == 0
+        fail_msg: "TIV requires a valid switch 1 baseline with no references to {{ nd4x_tiv_prefix_list }}."
 
     - name: "TIV-TC1 - Create switch_freeform with valid inputs"
       cisco.nd.nd4x_module_test:
@@ -17,7 +34,7 @@
             description: "ND4X-PG-TIV-happy switch_freeform"
             priority: 110
             switch_ids: ["{{ test_switch_serial_1 }}"]
-            template_inputs: {CONF: "system vlan long-name"}
+            template_inputs: {CONF: "{{ nd4x_tiv_valid_conf }}"}
         expected:
           check_mode: {changed: true, failed: false}
           apply: {changed: true, failed: false}
@@ -41,7 +58,7 @@
             template_name: switch_freeform
             priority: 110
             switch_ids: ["{{ test_switch_serial_1 }}"]
-            template_inputs: {CONF: "system vlan long-name"}
+            template_inputs: {CONF: "{{ nd4x_tiv_valid_conf }}"}
 
     - name: "TIV-TC2 - Unknown template-input key must fail"
       cisco.nd.nd4x_module_test:

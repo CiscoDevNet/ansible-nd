@@ -118,7 +118,8 @@
 - name: "ND4X CLEANUP: Wait for switch-side configuration to return to baseline"
   cisco.nd.nd_rest:
     path: >-
-      /api/v1/manage/fabrics/{{ test_fabric_name }}/switches/{{ nd4x_cleanup_switch_id }}/diff
+      /api/v1/manage/fabrics/{{ test_fabric_name }}/switches/{{ nd4x_cleanup_switch_id
+      }}/diff{{ '?forceShowRun=true' if nd4x_cleanup_refresh_running_config | default(false) | bool else '' }}
     method: get
   loop:
     - "{{ nd4x_policy_group_switch_id_1 }}"

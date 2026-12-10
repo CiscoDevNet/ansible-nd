@@ -1,10 +1,36 @@
 ---
 - name: Run nd_manage_policy_group gathered round-trip harness scenarios
+  vars:
+    nd4x_rt_prefix_list: ND4X-PG-RT-REPLAY
+    nd4x_rt_prefix_list_description: "ND4X-PG-RT-Replay prefix list"
+    nd4x_rt_prefix_list_line: "ip prefix-list {{ nd4x_rt_prefix_list }} seq 5 permit 192.0.2.3/32"
+    nd4x_rt_prefix_list_updated_conf: |-
+      {{ nd4x_rt_prefix_list_line }}
+      ip prefix-list {{ nd4x_rt_prefix_list }} seq 10 permit 192.0.2.4/32
+    nd4x_rt_fallback_prefix_list: ND4X-PG-RT-FALLBACK
+    nd4x_rt_fallback_conf: "ip prefix-list {{ nd4x_rt_fallback_prefix_list }} seq 5 permit 192.0.2.5/32"
   block:
     - name: "ROUND-TRIP SETUP: Remove harness-owned policy groups"
       ansible.builtin.include_tasks: nd4x_demo_cleanup.yaml
       vars:
         nd4x_cleanup_capture_baseline: true
+
+    - name: "ROUND-TRIP SETUP: Verify both reserved prefix lists are unused on switch 1"
+      ansible.builtin.assert:
+        that:
+          - nd4x_policy_group_cleanup_baseline_switch_configs[0] | reject('equalto', '') | list | length > 1
+          - >-
+            nd4x_policy_group_cleanup_baseline_switch_configs[0]
+            | select('search', '(?i)running config unavailable')
+            | list | length == 0
+          - >-
+            nd4x_policy_group_cleanup_baseline_switch_configs[0]
+            | select('search', ('(?i)' ~ (item | regex_escape)))
+            | list | length == 0
+        fail_msg: "ROUND-TRIP requires a valid switch 1 baseline with no references to {{ item }}."
+      loop:
+        - "{{ nd4x_rt_prefix_list }}"
+        - "{{ nd4x_rt_fallback_prefix_list }}"
 
     - name: "RT SETUP - Create four round-trip policy groups"
       cisco.nd.nd4x_module_test:
@@ -21,11 +47,11 @@
             switch_ids: ["{{ test_switch_serial_1 }}"]
             template_inputs: {featureName: lldp}
           - name: switch_freeform
-            description: "ND4X-PG-RT-System vlan long-name"
+            description: "{{ nd4x_rt_prefix_list_description }}"
             priority: 110
             switch_ids: ["{{ test_switch_serial_1 }}"]
             template_inputs:
-              CONF: "system vlan long-name"
+              CONF: "{{ nd4x_rt_prefix_list_line }}"
           - name: clock_timezone
             description: "ND4X-PG-RT-Timezone CET"
             switch_ids: ["{{ test_switch_serial_1 }}"]
@@ -134,7 +160,7 @@
     - name: "RT TC3a - Extract switch_freeform group"
       ansible.builtin.set_fact:
         nd4x_rt_freeform: >-
-          {{ nd4x_rt_groups | selectattr('description', 'equalto', 'ND4X-PG-RT-System vlan long-name') | first }}
+          {{ nd4x_rt_groups | selectattr('description', 'equalto', nd4x_rt_prefix_list_description) | first }}
 
     - name: "RT TC3b - Update priority through gathered data"
       cisco.nd.nd4x_module_test:
@@ -166,7 +192,7 @@
         common_args: "{{ nd4x_policy_group_common_args }}"
         config:
           - name: switch_freeform
-            description: "ND4X-PG-RT-System vlan long-name"
+            description: "{{ nd4x_rt_prefix_list_description }}"
         expected:
           check_mode: {changed: false, failed: false}
           apply: {changed: false, failed: false}
@@ -189,7 +215,7 @@
             description: "{{ nd4x_rt_freeform.description }}"
             switch_ids: "{{ nd4x_rt_freeform.switch_ids }}"
             template_inputs:
-              CONF: "no system vlan long-name"
+              CONF: "{{ nd4x_rt_prefix_list_updated_conf }}"
         expected:
           check_mode: {changed: true, failed: false}
           apply: {changed: true, failed: false}
@@ -209,7 +235,7 @@
         common_args: "{{ nd4x_policy_group_common_args }}"
         config:
           - name: switch_freeform
-            description: "ND4X-PG-RT-System vlan long-name"
+            description: "{{ nd4x_rt_prefix_list_description }}"
         expected:
           check_mode: {changed: false, failed: false}
           apply: {changed: false, failed: false}
@@ -220,7 +246,7 @@
     - name: "RT TC4f - Verify CONF changed"
       ansible.builtin.assert:
         that:
-          - nd4x_rt_tc4_gather.first_run_result.gathered[0].template_inputs.CONF == 'no system vlan long-name'
+          - nd4x_rt_tc4_gather.first_run_result.gathered[0].template_inputs.CONF == nd4x_rt_prefix_list_updated_conf
 
     - name: "RT TC5a - Delete clock_timezone through gathered data"
       cisco.nd.nd4x_module_test:
@@ -329,7 +355,7 @@
         config:
           - {name: feature_enable, description: "ND4X-PG-RT-Enable LACP"}
           - {name: feature_enable, description: "ND4X-PG-RT-Enable LLDP"}
-          - {name: switch_freeform, description: "ND4X-PG-RT-System vlan long-name"}
+          - {name: switch_freeform, description: "{{ nd4x_rt_prefix_list_description }}"}
           - {name: clock_timezone, description: "ND4X-PG-RT-Timezone CET"}
         expected:
           check_mode: {changed: false, failed: false}
@@ -604,7 +630,7 @@
           - name: switch_freeform
             description: "ND4X-PG-RT-freeform fallback"
             switch_ids: ["{{ test_switch_serial_1 }}"]
-            template_inputs: {CONF: "system vlan long-name"}
+            template_inputs: {CONF: "{{ nd4x_rt_fallback_conf }}"}
         expected:
           check_mode: {changed: true, failed: false}
           apply: {changed: true, failed: false}
@@ -714,7 +740,7 @@
           - nd4x_rt_tc11_final.first_run_result.gathered[0].description == 'ND4X-PG-RT-freeform fallback'
           - nd4x_rt_tc11_final.first_run_result.gathered[0].priority == nd4x_rt_freeform_snapshot[0].priority
           - nd4x_rt_tc11_final.first_run_result.gathered[0].switch_ids == [test_switch_serial_1]
-          - nd4x_rt_tc11_final.first_run_result.gathered[0].template_inputs.CONF == 'system vlan long-name'
+          - nd4x_rt_tc11_final.first_run_result.gathered[0].template_inputs.CONF == nd4x_rt_fallback_conf
 
     - name: "RT TC11m - Verify recreated switch-side configuration"
       ansible.builtin.include_tasks: nd4x_demo_verify_switch_config.yaml
@@ -722,7 +748,7 @@
         nd4x_switch_config_expectation:
           switch_id: "{{ nd4x_policy_group_switch_id_1 }}"
           present:
-            - "system vlan long-name"
+            - "(?m)^{{ nd4x_rt_fallback_conf | regex_escape }}$"
   always:
     - name: "ROUND-TRIP - Final cleanup"
       ansible.builtin.include_tasks: nd4x_demo_cleanup.yaml

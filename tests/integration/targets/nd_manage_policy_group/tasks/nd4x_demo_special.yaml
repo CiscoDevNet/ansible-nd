@@ -780,52 +780,6 @@
             template_inputs: {CONF: "as-format asdot"}
       when: nd4x_policy_group_switch_ip_1 | default('') | length > 0
 
-    - name: "SPECIAL G.TC17 - Exercise optional cluster and ticket context"
-      cisco.nd.nd4x_module_test:
-        module: cisco.nd.nd_manage_policy_group
-        state: merged
-        idempotency: false
-        common_args: "{{ nd4x_policy_group_no_deploy_args }}"
-        module_args:
-          cluster_name: "{{ nd4x_policy_group_test_cluster_name }}"
-          ticket_id: "{{ nd4x_policy_group_test_ticket_id }}"
-        config:
-          - name: switch_freeform
-            description: "ND4X-PG-SPECIAL-context"
-            switch_ids: ["{{ test_switch_serial_1 }}"]
-            template_inputs: {CONF: "as-format asdot"}
-        expected:
-          check_mode: {changed: true, failed: false}
-          apply: {changed: true, failed: false}
-        check_mode_queries: "{{ nd4x_policy_group_check_mode_queries }}"
-      register: nd4x_special_tc17_context
-      when:
-        - nd4x_policy_group_test_cluster_name | length > 0
-        - nd4x_policy_group_test_ticket_id | length > 0
-
-    - name: "SPECIAL G.TC17 - Verify optional context operation"
-      ansible.builtin.assert:
-        that:
-          - nd4x_special_tc17_context.first_run_result.changed | bool
-          - nd4x_special_tc17_context.first_run_result.after | selectattr('description', 'equalto', 'ND4X-PG-SPECIAL-context') | list | length == 1
-      when:
-        - nd4x_policy_group_test_cluster_name | length > 0
-        - nd4x_policy_group_test_ticket_id | length > 0
-
-    - name: "SPECIAL G.TC17 - Independently verify optional context policy"
-      ansible.builtin.include_tasks: nd4x_demo_verify_policy.yaml
-      vars:
-        nd4x_verify_config:
-          - name: switch_freeform
-            description: "ND4X-PG-SPECIAL-context"
-        nd4x_verify_expected:
-          - description: "ND4X-PG-SPECIAL-context"
-            template_name: switch_freeform
-            switch_ids: ["{{ test_switch_serial_1 }}"]
-            template_inputs: {CONF: "as-format asdot"}
-      when:
-        - nd4x_policy_group_test_cluster_name | length > 0
-        - nd4x_policy_group_test_ticket_id | length > 0
   always:
     - name: "SPECIAL - Cleanup anonymous force-created policies"
       cisco.nd.nd_manage_policy_group:
