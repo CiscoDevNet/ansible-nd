@@ -13,7 +13,8 @@ operations, and coordinates POAP and RMA workflows.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
@@ -23,6 +24,17 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import 
     NDModuleError,
 )
 
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.controller import (
+    ConfigActionsController,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.policies import (
+    SWITCH_CONFIG_ACTIONS,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.types import (
+    ConfigActions,
+    ConfigActionsContext,
+    ConfigActionsResult,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.nd_v2 import NDModule
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType, PlatformType
 from ansible_collections.cisco.nd.plugins.module_utils.nd_config_collection import (
@@ -69,8 +81,12 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.co
 from ansible_collections.cisco.nd.plugins.module_utils.fabric_inventory import (
     FabricSwitchInventory,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import FabricContext
 from ansible_collections.cisco.nd.plugins.module_utils.fabric_details_cache import (
     FabricDetailsCache,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.config_actions_backend import (
+    SwitchConfigActionsBackend,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.utils import (
     ApiDataChecker,
@@ -248,6 +264,37 @@ class SwitchServiceContext:
     save_config: bool = True
     deploy_config: bool = True
     deploy_type: str = "switch"
+    config_actions: ConfigActions | None = None
+    inventory_refresh_needed: bool = False
+
+    def __post_init__(self) -> None:
+        """
+        # Summary
+
+        Keep legacy context flags aligned with normalized config action intent.
+
+        ## Raises
+
+        None
+        """
+        if self.config_actions is None:
+            return
+        self.save_config = self.config_actions.save
+        self.deploy_config = self.config_actions.deploy
+        self.deploy_type = self.config_actions.type or "switch"
+
+    def mark_inventory_refresh_needed(self) -> None:
+        """
+        # Summary
+
+        Mark that a successful controller mutation requires a fresh inventory
+        snapshot before module exit.
+
+        ## Raises
+
+        None
+        """
+        self.inventory_refresh_needed = True
 
     def api_call(
         self,
@@ -296,7 +343,39 @@ class SwitchServiceContext:
             self.log.error(msg)
             self.nd.module.fail_json(msg=msg)
 
+        if spec.op_type.changes_state():
+            self.mark_inventory_refresh_needed()
+
         return response
+
+
+class BootstrapWaitError(SwitchOperationError):
+    """A completed candidate observation did not satisfy the bounded wait."""
+
+    def __init__(self, fabric_name: str, timeout: int, serial_numbers: list[str], *, observation_error: str | None = None):
+        self.fabric_name = fabric_name
+        self.timeout = timeout
+        self.serial_numbers = sorted(set(serial_numbers))
+        self.observation_error = observation_error
+        if observation_error is not None:
+            message = f"Cannot read complete POAP candidates in fabric '{fabric_name}': {observation_error}"
+        else:
+            message = (
+                f"Timed out after {timeout} seconds waiting for POAP candidates "
+                f"in fabric '{fabric_name}'. Missing serials: {', '.join(self.serial_numbers)}. "
+                "Ensure the switches are powered on, POAP/DHCP is enabled, "
+                "and the management network can reach the bootstrap service."
+            )
+        super().__init__(message)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return nonsecret wait diagnostics without claiming an after state."""
+        details = {"fabric_name": self.fabric_name, "timeout": self.timeout}
+        if self.observation_error is not None:
+            details.update(reason="observation_failed", requested_serials=list(self.serial_numbers))
+        else:
+            details["missing_serials"] = list(self.serial_numbers)
+        return details
 
 
 class BootstrapCache:
@@ -322,14 +401,57 @@ class BootstrapCache:
         """
         if self._switches is None or refresh:
             self._log.debug("BootstrapCache: querying bootstrap API (refresh=%s)", refresh)
-            self._switches = query_bootstrap_switches(self._nd, self._fabric, self._log)
-            self._index = build_bootstrap_index(self._switches)
+            self.invalidate()
+            switches = query_bootstrap_switches(self._nd, self._fabric, self._log)
+            index = build_bootstrap_index(switches)
+            self._switches = switches
+            self._index = index
         return self._index
 
     def invalidate(self) -> None:
         """Clear the cache so the next access re-queries the API."""
         self._switches = None
         self._index = None
+
+    def _wait_observation(self, serial_numbers: set[str], timeout: int) -> dict[str, dict[str, Any]]:
+        """Preserve partial operations when any fresh candidate read fails."""
+        try:
+            return self.get_index(refresh=True)
+        except _FABRIC_OPERATION_ERRORS as error:
+            raise BootstrapWaitError(self._fabric, timeout, sorted(serial_numbers), observation_error=str(error)) from error
+
+    def wait_for_serials(self, serial_numbers: list[str]) -> dict[str, dict[str, Any]]:
+        """Wait once for a batch of physical switches to enter the POAP list.
+
+        This wait precedes bootstrap and serial-swap writes. Synthetic
+        pre-provisioned serials are not candidates and must not be passed here.
+        A zero timeout performs the initial lookup without polling.
+        """
+        required = set(serial_numbers)
+        if not required:
+            return {}
+        options = self._nd.module.params.get("bootstrap_wait") or {}
+        timeout = options.get("timeout", 300)
+        interval = options.get("interval", 5)
+        deadline = time.monotonic() + timeout
+        index = self._wait_observation(required, timeout)
+        while True:
+            missing = sorted(required.difference(index))
+            if not missing:
+                return index
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                # Let the public module boundary retain all already accepted
+                # operations. fail_json exits via SystemExit and bypasses it.
+                raise BootstrapWaitError(self._fabric, timeout, missing)
+            self._log.info(
+                "Waiting for POAP serials %s in fabric %s (%.1f seconds remaining)",
+                missing,
+                self._fabric,
+                remaining,
+            )
+            time.sleep(min(interval, remaining))
+            index = self._wait_observation(required, timeout)
 
 
 # =========================================================================
@@ -384,6 +506,8 @@ class SwitchPlan:
 
     # Cross-cutting helpers
     to_delete_existing: list["SwitchDataModel"]
+    role_updates: list["SwitchConfigModel"] = field(default_factory=list)
+    bootstrap_recovery: list["SwitchConfigModel"] = field(default_factory=list)
 
 
 class SwitchDiffEngine:
@@ -510,8 +634,9 @@ class SwitchDiffEngine:
           - Preprovision mismatch, ``discovery_status == UNREACHABLE`` → ``to_preprovision``
           - Preprovision mismatch, anything else → ``normal_readd``
 
-        * **swap** — always active (no idempotency check; the caller validates
-          preconditions).
+        * **swap** — an existing physical serial at the desired IP is preserved;
+          role drift is updated in place. Active bootstrap records distinguish
+          interrupted imports from switches that are merely offline.
         * **rma** — always active (no idempotency check; caller validates).
 
         ## Parameters
@@ -533,6 +658,7 @@ class SwitchDiffEngine:
 
         _idx = FabricSwitchInventory(existing)
         existing_by_ip: dict[str, SwitchDataModel] = _idx.by_ip()
+        existing_serials = {serial for sw in existing for serial in (sw.switch_id, sw.serial_number) if serial}
 
         # Output buckets
         to_add: list[SwitchConfigModel] = []
@@ -545,6 +671,7 @@ class SwitchDiffEngine:
         to_preprovision: list[SwitchConfigModel] = []
         to_swap: list[SwitchConfigModel] = []
         to_rma: list[SwitchConfigModel] = []
+        role_updates: list[SwitchConfigModel] = []
         poap_ips: set = set()
 
         # Track which existing switch IDs are accounted for by a config
@@ -569,6 +696,23 @@ class SwitchDiffEngine:
             # ------------------------------------------------------------------
             if op == "swap":
                 poap_ips.add(cfg.seed_ip)
+                serial = cfg.poap.serial_number
+                placeholder_serial = cfg.preprovision.serial_number
+                if serial in existing_serials and placeholder_serial in existing_serials:
+                    raise ValueError(
+                        f"Both placeholder serial '{placeholder_serial}' and physical serial '{serial}' "
+                        "already exist in fabric inventory; refusing an ambiguous serial swap."
+                    )
+                serial_match = existing_sw and serial in (existing_sw.serial_number, existing_sw.switch_id)
+                role_match = existing_sw and (cfg.role is None or cfg.role == existing_sw.switch_role)
+                if serial_match:
+                    if role_match:
+                        log.info("Swap %s physical serial=%s already in inventory — preserving", cfg.seed_ip, serial)
+                        idempotent.append(cfg)
+                    else:
+                        log.info("Swap %s physical serial=%s needs only an in-place role update", cfg.seed_ip, serial)
+                        role_updates.append(cfg)
+                    continue
                 to_swap.append(cfg)
                 continue
 
@@ -586,14 +730,13 @@ class SwitchDiffEngine:
 
                 serial_match = serial and serial in (existing_sw.serial_number, existing_sw.switch_id)
                 role_match = cfg.role is None or cfg.role == existing_sw.switch_role
-                if serial_match and role_match:
-                    log.info(
-                        "Bootstrap %s serial=%s role=%s — idempotent, skipping",
-                        cfg.seed_ip,
-                        serial,
-                        cfg.role,
-                    )
-                    idempotent.append(cfg)
+                if serial_match:
+                    if role_match:
+                        log.info("Bootstrap %s serial=%s role=%s — idempotent, skipping", cfg.seed_ip, serial, cfg.role)
+                        idempotent.append(cfg)
+                    else:
+                        log.info("Bootstrap %s serial=%s needs only an in-place role update", cfg.seed_ip, serial)
+                        role_updates.append(cfg)
                     continue
 
                 status = existing_sw.additional_data.discovery_status if existing_sw.additional_data else None
@@ -728,6 +871,7 @@ class SwitchDiffEngine:
             to_swap=to_swap,
             to_rma=to_rma,
             to_delete_existing=to_delete_existing,
+            role_updates=role_updates,
         )
         log.info(
             "compute_changes: to_add=%s, to_update=%s, to_delete=%s, migration=%s, "
@@ -954,7 +1098,7 @@ class SwitchDiscoveryService:
             results.operation_type = OperationType.QUERY
             results.response_current = response
             results.result_current = result
-            results.diff_current = payload
+            results.diff_current = mask_password(payload)
             results.register_api_call()
 
             # Extract discovered switches from response
@@ -1031,9 +1175,11 @@ class SwitchDiscoveryService:
                         reason,
                     )
 
-            for seed_ip in seed_ips:
-                if seed_ip not in discovered_results:
-                    log.warning("Switch %s not found in discovery response", seed_ip)
+            missing_seed_ips = [seed_ip for seed_ip in seed_ips if seed_ip not in discovered_results]
+            if missing_seed_ips:
+                msg = f"Switch discovery did not return usable data for: {missing_seed_ips}. Cannot add these switches."
+                log.error(msg)
+                nd.module.fail_json(msg=msg)
 
             log.info(
                 "Bulk discovery completed: %s/%s switches successful",
@@ -1423,7 +1569,6 @@ class SwitchFabricOps:
 
     def _register_fabric_operation(
         self,
-        *,
         endpoint: Any,
         payload: dict[str, Any] | None,
         response: dict[str, Any],
@@ -1441,58 +1586,94 @@ class SwitchFabricOps:
         self.ctx.results.payload_current = payload
         self.ctx.results.verbosity_level_current = 2
         self.ctx.results.register_api_call()
+        self.ctx.mark_inventory_refresh_needed()
 
     def finalize(self, serial_numbers: list[str] | None = None) -> None:
         """Run optional save and deploy actions for the fabric.
 
-        Uses service context flags to decide whether save and deploy should be
-        executed. No-op in check mode.
+        Uses the common config action controller to execute the normalized
+        switch save/deploy intent.
 
         ## Parameters
 
         - `serial_numbers`: Switch serial numbers to deploy when
-                            ``deploy_type`` is ``switch``. Falls back to
-                            global deploy if empty or ``None``.
+                            ``deploy_type`` is ``switch``.
 
         ## Returns
 
         - None.
         """
-        if self.ctx.nd.module.check_mode:
+        actions = self._config_actions()
+        if not actions.save and not actions.deploy:
             return
-
-        if self.ctx.save_config:
-            self.ctx.log.info("Saving fabric configuration")
-            response = self.fabric_utils.save_config()
-            self._register_fabric_operation(
-                endpoint=self.fabric_utils.ep_config_save,
-                payload=None,
-                response=response,
-                action="config_save",
+        serials = tuple(serial_numbers or ())
+        if actions.deploy and actions.type == "switch" and not serials:
+            raise SwitchOperationError(
+                "Switch-level deploy requested but no serial numbers were resolved. "
+                "Pending configuration was not deployed. Use config_actions.type=global only when deploying all pending fabric changes is intended, "
+                "or ensure the target switches have resolved switch IDs."
             )
 
-        if self.ctx.deploy_config:
-            if self.ctx.deploy_type == "switch" and serial_numbers:
-                self.ctx.log.info("Switch-level deploy for: %s", serial_numbers)
-                payload = {"switchIds": serial_numbers}
-                response = self.fabric_utils.deploy_switches(serial_numbers)
-                self._register_fabric_operation(
-                    endpoint=self.fabric_utils.ep_switch_deploy,
-                    payload=payload,
-                    response=response,
-                    action="deploy_switches",
-                )
-            else:
-                if self.ctx.deploy_type == "switch" and not serial_numbers:
-                    self.ctx.log.warning("Switch-level deploy requested but no serial numbers provided — falling back to global deploy")
-                self.ctx.log.info("Deploying fabric configuration (global)")
-                response = self.fabric_utils.deploy_config()
-                self._register_fabric_operation(
-                    endpoint=self.fabric_utils.ep_config_deploy,
-                    payload=None,
-                    response=response,
-                    action="deploy_config",
-                )
+        context = ConfigActionsContext(
+            fabric_names=(self.ctx.fabric,),
+            state=None,
+            check_mode=self.ctx.nd.module.check_mode,
+            switch_ids=serials,
+        )
+        backend = SwitchConfigActionsBackend(self.fabric_utils, self._register_fabric_operation)
+        controller = ConfigActionsController(SWITCH_CONFIG_ACTIONS, backend)
+        result = controller.execute(actions, context)
+        if result.status != "completed" or any(step.status != "completed" for step in result.actions):
+            self._register_config_actions_result(result)
+
+        if result.status == "failed":
+            failed = next((step for step in result.actions if step.status == "failed"), None)
+            error = failed.error if failed and failed.error else "unknown error"
+            raise SwitchOperationError(f"Config actions failed for fabric {self.ctx.fabric}: {error}")
+
+    def _config_actions(self) -> ConfigActions:
+        """
+        # Summary
+
+        Return normalized config actions, preserving legacy context flags for direct service use.
+
+        ## Raises
+
+        None
+        """
+        if self.ctx.config_actions is not None:
+            return self.ctx.config_actions
+        return ConfigActions(
+            save=self.ctx.save_config,
+            deploy=self.ctx.deploy_config,
+            type=self.ctx.deploy_type,
+            provided=False,
+        )
+
+    def _register_config_actions_result(self, result: ConfigActionsResult) -> None:
+        """
+        # Summary
+
+        Register the common config action controller result in module output.
+
+        ## Raises
+
+        None
+        """
+        result_data = result.to_result()
+        self.ctx.results.action = "config_actions"
+        self.ctx.results.operation_type = OperationType.UPDATE
+        self.ctx.results.response_current = {
+            "MESSAGE": result.reason,
+            "RETURN_CODE": 200 if result.status != "failed" else -1,
+            "DATA": result_data,
+        }
+        self.ctx.results.result_current = {
+            "success": result.status != "failed",
+            "changed": any(step.status in {"completed", "planned"} for step in result.actions),
+        }
+        self.ctx.results.diff_current = result_data
+        self.ctx.results.register_api_call()
 
     def post_add_processing(
         self,
@@ -1660,40 +1841,8 @@ class POAPHandler:
             has_preprov = bool(switch_cfg.preprovision)
 
             if has_poap and has_preprov:
-                # Swap: only serial_number is meaningful on each side; warn about extras
-                poap_extra = [
-                    f
-                    for f in [
-                        "hostname",
-                        "discovery_username",
-                        "discovery_password",
-                    ]
-                    if getattr(switch_cfg.poap, f, None)
-                ]
-                preprov_extra = [
-                    f
-                    for f in [
-                        "model",
-                        "version",
-                        "hostname",
-                        "config_data",
-                        "discovery_username",
-                        "discovery_password",
-                    ]
-                    if getattr(switch_cfg.preprovision, f, None)
-                ]
-                if poap_extra:
-                    log.warning(
-                        "Swap (%s): extra fields in 'poap' will be ignored during swap: %s",
-                        switch_cfg.seed_ip,
-                        poap_extra,
-                    )
-                if preprov_extra:
-                    log.warning(
-                        "Swap (%s): extra fields in 'preprovision' will be ignored during swap: %s",
-                        switch_cfg.seed_ip,
-                        preprov_extra,
-                    )
+                # The placeholder serial identifies the existing switch. The
+                # POAP block supplies the physical identity and import intent.
                 swap_entries.append((switch_cfg, switch_cfg.poap, switch_cfg.preprovision))
             elif has_preprov:
                 preprov_entries.append((switch_cfg, switch_cfg.preprovision))
@@ -1735,6 +1884,13 @@ class POAPHandler:
         # Idempotency is handled entirely by compute_changes before entries
         # reach this handler.  Everything in bootstrap_entries / preprov_entries
         # has already been classified as needing action — no re-checking here.
+
+        # Wait for the whole physical batch before changing any placeholder
+        # serial or importing a switch. Do not spend one timeout per switch.
+        physical_serials = [poap.serial_number for _cfg, poap in bootstrap_entries]
+        physical_serials.extend(poap.serial_number for _cfg, poap, _preprov in swap_entries)
+        if physical_serials:
+            self.bootstrap_cache.wait_for_serials(physical_serials)
 
         # Handle swap entries (change serial number on pre-provisioned switches)
         if swap_entries:
@@ -1847,6 +2003,7 @@ class POAPHandler:
                 wait_utils=self.wait_utils,
                 context="bootstrap",
                 skip_greenfield_check=True,
+                update_roles=True,
             )
         )
 
@@ -1894,46 +2051,31 @@ class POAPHandler:
         gateway_ip_mask = bs.get("gatewayIpMask") or bs_data.get("gatewayIpMask")
         data_models = bs_data.get("models", [])
 
-        # Hostname: user-provided via poap.hostname is the default; if the
-        # bootstrap API returns a different value, the API wins and we warn.
-        user_hostname = poap_cfg.hostname
-        api_hostname = bs.get("hostname", "")
-        if api_hostname and api_hostname != user_hostname:
-            log.warning(
-                "Bootstrap (%s): API hostname '%s' overrides user-provided hostname '%s'. Using API value.",
-                serial_number,
-                api_hostname,
-                user_hostname,
-            )
-            hostname = api_hostname
-        else:
-            hostname = user_hostname
-
-        # Role: switch_cfg.role is user-provided; if the bootstrap API carries a
-        # role and it differs, the API value wins and we warn.
+        # Preserve authored identity. A device may call home with an old name
+        # or role, which must not replace the requested configuration.
+        hostname = poap_cfg.hostname
         api_role_raw = bs.get("switchRole") or bs_data.get("switchRole")
-        if api_role_raw:
+        if switch_role is None and api_role_raw:
             try:
-                api_role = SwitchRole.normalize(api_role_raw)
-                if api_role and api_role != switch_role:
-                    log.warning(
-                        "Bootstrap (%s): API role '%s' overrides user-provided role '%s'. Using API value.",
-                        serial_number,
-                        api_role_raw,
-                        switch_role,
-                    )
-                    switch_role = api_role
+                switch_role = SwitchRole.normalize(api_role_raw)
             except ValueError:
                 pass
 
         # Build the data block from resolved values (replaces build_poap_data_block)
+        # Retain a placeholder's bootstrap breakouts when a physical switch
+        # fulfills it. Hardware and gateway values still come from ND.
+        preprovision = switch_cfg.preprovision
+        breakout = preprovision.config_data.breakout if preprovision else None
+        breakout = breakout or bs_data.get("breakout")
         data_block: dict[str, Any] | None = None
-        if gateway_ip_mask or data_models:
+        if gateway_ip_mask or data_models or breakout:
             data_block = {}
             if gateway_ip_mask:
                 data_block["gatewayIpMask"] = gateway_ip_mask
             if data_models:
                 data_block["models"] = data_models
+            if breakout:
+                data_block["breakout"] = breakout
 
         # Bootstrap API response fields
         fingerprint = bs.get("fingerPrint") or bs.get("fingerprint", "")
@@ -2155,14 +2297,26 @@ class POAPHandler:
         for switch_cfg, poap_cfg, preprov_cfg in swap_entries:
             old_serial = preprov_cfg.serial_number
             new_serial = poap_cfg.serial_number
-            if old_serial not in fabric_index:
+            if old_serial in fabric_index and new_serial in fabric_index:
+                nd.module.fail_json(
+                    msg=f"Both placeholder serial '{old_serial}' and physical serial '{new_serial}' "
+                    f"already exist in fabric '{fabric}'; refusing an ambiguous serial swap."
+                )
+            if old_serial not in fabric_index and new_serial not in fabric_index:
                 msg = (
                     f"Pre-provisioned serial '{old_serial}' not found in "
-                    f"fabric '{fabric}' inventory. The switch must be "
-                    f"pre-provisioned before a swap can be performed."
+                    f"fabric '{fabric}' inventory, and physical serial '{new_serial}' "
+                    "is not present to resume an interrupted swap. The switch "
+                    "must be pre-provisioned before a swap can be performed."
                 )
                 log.error(msg)
                 nd.module.fail_json(msg=msg)
+            if new_serial in fabric_index:
+                recorded_ip = fabric_index[new_serial].get("fabricManagementIp")
+                if recorded_ip != switch_cfg.seed_ip:
+                    nd.module.fail_json(
+                        msg=f"Physical serial '{new_serial}' already belongs to management IP " f"'{recorded_ip}', not requested IP '{switch_cfg.seed_ip}'."
+                    )
             if new_serial not in bootstrap_index:
                 msg = (
                     f"New serial '{new_serial}' not found in the bootstrap "
@@ -2184,6 +2338,10 @@ class POAPHandler:
         for switch_cfg, poap_cfg, preprov_cfg in swap_entries:
             old_serial = preprov_cfg.serial_number
             new_serial = poap_cfg.serial_number
+
+            if old_serial not in fabric_index and new_serial in fabric_index:
+                log.info("Resuming bootstrap import after completed serial replacement %s → %s", old_serial, new_serial)
+                continue
 
             log.info(
                 "Swapping serial for pre-provisioned switch: %s → %s",
@@ -2270,6 +2428,7 @@ class POAPHandler:
                 wait_utils=self.wait_utils,
                 context="swap",
                 skip_greenfield_check=True,
+                update_roles=True,
             )
         )
 
@@ -2674,6 +2833,7 @@ class NDSwitchResourceModule:
         nd: NDModule,
         results: Results,
         logger: logging.Logger | None = None,
+        config_actions: ConfigActions | None = None,
     ):
         """Initialize module state, services, and inventory snapshots.
 
@@ -2698,9 +2858,6 @@ class NDSwitchResourceModule:
         self.fabric = self.module.params.get("fabric")
         self.state = self.module.params.get("state")
 
-        # Shared context for service classes
-        config_actions = self.module.params.get("config_actions") or {}
-
         # Keep switch lifecycle API failures fast. RestSend models retries as
         # timeout / send_interval, so these values are applied per request by
         # _request_with_retry_policy() and restored immediately afterward.
@@ -2710,15 +2867,14 @@ class NDSwitchResourceModule:
             results=results,
             fabric=self.fabric,
             log=log,
-            save_config=config_actions.get("save", True),
-            deploy_config=config_actions.get("deploy", True),
-            deploy_type=config_actions.get("type", "switch"),
+            config_actions=config_actions,
         )
+        self.fabric_context = FabricContext(self.nd.get_rest_send(), self.fabric)
 
         # Switch collections
         try:
             self.proposed: NDConfigCollection = NDConfigCollection(model_class=SwitchDataModel)
-            self.inventory = FabricSwitchInventory.from_fabric(nd, self.fabric, log, SwitchDataModel)
+            self.inventory = self._load_fabric_switch_inventory()
             self.existing: NDConfigCollection = self.inventory.collection
             self.before: NDConfigCollection = self.existing.copy()
             self.sent: NDConfigCollection = NDConfigCollection(model_class=SwitchDataModel)
@@ -2726,6 +2882,7 @@ class NDSwitchResourceModule:
             self.proposed_cfgs: list[SwitchConfigModel] = []
             # Plan stored here after compute_changes so check-mode output can use it
             self._plan: SwitchPlan | None = None
+            self._check_mode_config_actions: list[dict[str, Any]] = []
         except _FABRIC_OPERATION_ERRORS as e:
             msg = f"Failed to query fabric '{self.fabric}' inventory " f"during initialization: {e}"
             log.error(msg)
@@ -2750,6 +2907,30 @@ class NDSwitchResourceModule:
         self.rma_handler = RMAHandler(self.ctx, self.fabric_ops, self.wait_utils, self.bootstrap_cache)
 
         log.info("Initialized NDSwitchResourceModule for fabric: %s", self.fabric)
+
+    def _load_fabric_switch_inventory(self, *, refresh: bool = False) -> FabricSwitchInventory:
+        """
+        # Summary
+
+        Load parsed switch inventory from the module's cached fabric context.
+
+        ## Parameters
+
+        - `refresh`: Invalidate cached fabric context data before loading.
+
+        ## Returns
+
+        - Parsed and indexed switch inventory.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switch inventory query fails.
+        """
+        if refresh:
+            self.fabric_context.invalidate()
+        return FabricSwitchInventory.from_context(self.fabric_context, SwitchDataModel)
 
     def _inventory_to_config_list(self, collection: "NDConfigCollection") -> list[dict[str, Any]]:
         """Convert an inventory collection (SwitchDataModel) to gathered-format config dicts.
@@ -2860,7 +3041,7 @@ class NDSwitchResourceModule:
         New add and re-add configs intentionally keep platform_type omitted so
         the add-operation default remains localized to capability validation.
         """
-        for cfg in plan.idempotent + plan.to_update + plan.migration_mode:
+        for cfg in plan.idempotent + plan.to_update + plan.migration_mode + plan.role_updates:
             if cfg.platform_type is not None:
                 continue
             platform_type = self._inventory_platform_type(existing_by_ip.get(cfg.seed_ip))
@@ -2905,6 +3086,47 @@ class NDSwitchResourceModule:
             self.log.error(msg)
             self.nd.module.fail_json(msg=msg)
 
+    def _refine_onboarding_plan(self, plan: "SwitchPlan", existing_by_ip: dict[str, "SwitchDataModel"]) -> None:
+        """Use bootstrap candidates to resume interrupted physical onboarding.
+
+        Existing matching preprovision placeholders remain inventory-idempotent.
+        Their creation-only gateway, module, and breakout data cannot be read
+        back from the list of physical devices in the bootstrap loop.
+        Normal and check mode use the same complete read-only candidate
+        observation. Only the execution handlers may poll or mutate.
+        """
+        candidates = []
+        for cfg in list(plan.idempotent) + list(plan.role_updates):
+            sw = existing_by_ip.get(cfg.seed_ip)
+            status = sw.additional_data.discovery_status if sw and sw.additional_data else None
+            if cfg.operation_type in ("poap", "swap") and status != DiscoveryStatus.OK:
+                candidates.append(cfg)
+        if not candidates:
+            return
+        bootstrap_index = self.bootstrap_cache.get_index(refresh=True)
+
+        for cfg in candidates:
+            if cfg.poap.serial_number not in bootstrap_index:
+                # An existing physical switch may simply be offline. Its
+                # absence from POAP is not a reason to restart day zero.
+                continue
+            for bucket in (plan.idempotent, plan.role_updates):
+                if cfg in bucket:
+                    bucket.remove(cfg)
+            bucket = plan.to_swap if cfg.operation_type == "swap" else plan.to_bootstrap
+            bucket.append(cfg)
+            plan.bootstrap_recovery.append(cfg)
+            self.log.info("Resuming %s import for physical switch %s present in the POAP list", cfg.operation_type, cfg.seed_ip)
+
+    def _apply_onboarding_role_updates(self, plan: "SwitchPlan") -> None:
+        """Apply role drift to existing physical switches without re-onboarding."""
+        if not plan.role_updates:
+            return
+        inventory = self.inventory.by_ip()
+        actions = [(inventory[cfg.seed_ip].switch_id, cfg) for cfg in plan.role_updates]
+        self.fabric_ops.bulk_update_roles(actions)
+        self.fabric_ops.finalize(serial_numbers=[serial for serial, _cfg in actions])
+
     @staticmethod
     def _capability_validation_configs(plan: "SwitchPlan") -> list["SwitchConfigModel"]:
         """
@@ -2922,6 +3144,7 @@ class NDSwitchResourceModule:
             + list(plan.to_preprovision)
             + list(plan.to_swap)
             + list(plan.to_rma)
+            + list(plan.role_updates)
         )
 
     def _build_check_mode_output(self) -> dict[str, Any]:
@@ -2947,7 +3170,10 @@ class NDSwitchResourceModule:
             plan = self._plan
 
             # Switches that would be deleted
-            deleted_sws: list[SwitchDataModel] = list(plan.to_delete) + list(plan.to_delete_existing)
+            deleted_sws: list[SwitchDataModel] = list(plan.to_delete_existing)
+            if self.state in ("overridden", "deleted"):
+                # Orphans are not deletion targets for merged/replaced calls.
+                deleted_sws = list(plan.to_delete) + deleted_sws
             if self.state == "deleted":
                 # _handle_deleted_state fills plan.to_delete only for
                 # overridden; for state=deleted the deletions come from the
@@ -2973,18 +3199,19 @@ class NDSwitchResourceModule:
             adds: list[SwitchConfigModel] = (
                 list(plan.to_add) + list(plan.normal_readd) + list(plan.to_bootstrap) + list(plan.to_preprovision) + list(plan.to_swap) + list(plan.to_rma)
             )
+            recovery_ips = {cfg.seed_ip for cfg in plan.bootstrap_recovery}
             for cfg in adds:
                 try:
                     entry = cfg.to_config()
                     entry.pop("operation_type", None)
                     entry["password"] = "<password>"
-                    entry["_action"] = "added"
+                    entry["_action"] = "updated" if cfg.seed_ip in recovery_ips else "added"
                     diff_list.append(entry)
                 except _OUTPUT_CONVERSION_ERRORS as exc:
                     self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, exc)
 
             # Switches whose role would be updated (overridden/replaced)
-            for cfg in plan.to_update:
+            for cfg in list(plan.to_update) + list(plan.role_updates):
                 try:
                     entry = cfg.to_config()
                     entry.pop("operation_type", None)
@@ -2999,6 +3226,10 @@ class NDSwitchResourceModule:
             deleted_ips = {sw.fabric_management_ip for sw in deleted_sws}
             after_list = [e for e in before_list if e.get("seed_ip") not in deleted_ips]
             for cfg in adds:
+                if cfg.seed_ip in recovery_ips:
+                    # Import recovery keeps the already replaced physical
+                    # identity; it does not add a second inventory record.
+                    continue
                 # Mirror the format produced by _inventory_to_config_list — no
                 # poap/preprovision sub-blocks since those reflect the user's
                 # desired discovery method, not the resulting inventory state.
@@ -3018,7 +3249,7 @@ class NDSwitchResourceModule:
                     entry["preserve_config"] = preserve_config
                 after_list.append(entry)
             # Apply role updates in-place
-            update_role_map = {cfg.seed_ip: cfg for cfg in plan.to_update}
+            update_role_map = {cfg.seed_ip: cfg for cfg in list(plan.to_update) + list(plan.role_updates) + list(plan.bootstrap_recovery)}
             for entry in after_list:
                 ip = entry.get("seed_ip")
                 if ip in update_role_map:
@@ -3041,6 +3272,7 @@ class NDSwitchResourceModule:
                     entry["platform_type"] = getattr(platform_type, "value", str(platform_type))
                 diff_list.append(entry)
 
+        diff_list.extend(getattr(self, "_check_mode_config_actions", []))
         changed = bool(diff_list)
         output_level = self.module.params.get("output_level", "normal")
         result: dict[str, Any] = {
@@ -3066,6 +3298,9 @@ class NDSwitchResourceModule:
         """
         self.results.build_final_result()
         final = {key: self.results.final_result[key] for key in ("changed", "failed")}
+        verbosity = getattr(self.nd.module, "_verbosity", 0)
+        if self.module.params.get("output_level", "normal") == "debug":
+            verbosity = max(verbosity, 3)
 
         if self.state == "gathered":
             # gathered: expose the already-queried inventory in config shape.
@@ -3078,10 +3313,23 @@ class NDSwitchResourceModule:
         elif self.nd.module.check_mode:
             final.update(self._build_check_mode_output())
         else:
-            # Re-query the fabric to get the actual post-operation inventory so
-            # that "after" reflects real state rather than the pre-op snapshot.
-            if True not in self.results.failed:
-                self.existing = FabricSwitchInventory.from_fabric(self.nd, self.fabric, self.log, SwitchDataModel).collection
+            # Re-query only after a successful mutation. Idempotent runs can
+            # reuse the initial inventory snapshot without another full GET.
+            if True not in self.results.failed and self.ctx.inventory_refresh_needed:
+                try:
+                    self.inventory = self._load_fabric_switch_inventory(refresh=True)
+                except _FABRIC_OPERATION_ERRORS as exc:
+                    msg = f"Failed to query fabric '{self.fabric}' inventory during finalization: {exc}"
+                    self.log.error(msg)
+                    final["msg"] = msg
+                    final["changed"] = True
+                    final["failed"] = True
+                    final["diff"] = self.results.final_result["diff"]
+                    final = self.output.format_with_verbosity(verbosity, results=self.results, **final)
+                    final.pop("after", None)
+                    final["after_status"] = "unknown"
+                    self.nd.module.fail_json(**final)
+                self.existing = self.inventory.collection
             # Build diff: deletes (from self.sent) + adds (from self.sent_adds)
             diff_list: list[dict[str, Any]] = []
             for sw in self.sent:
@@ -3122,9 +3370,6 @@ class NDSwitchResourceModule:
 
         if self.msg:
             final["msg"] = self.msg
-        verbosity = getattr(self.nd.module, "_verbosity", 0)
-        if self.module.params.get("output_level", "normal") == "debug":
-            verbosity = max(verbosity, 3)
         final = self.output.format_with_verbosity(verbosity, results=self.results, **final)
         final["changed"] = final["changed"] or True in self.results.changed
         if True in self.results.failed:
@@ -3196,9 +3441,13 @@ class NDSwitchResourceModule:
         self.proposed_cfgs = list(proposed_config)
 
         # Classify all configs in one pass — idempotency included
-        plan = SwitchDiffEngine.compute_changes(proposed_config, list(self.existing), self.log)
+        try:
+            plan = SwitchDiffEngine.compute_changes(proposed_config, list(self.existing), self.log)
+        except ValueError as exc:
+            self.nd.module.fail_json(msg=str(exc))
         self._plan = plan
         existing_by_ip = self.inventory.by_ip()
+        self._refine_onboarding_plan(plan, existing_by_ip)
         self._apply_existing_platform_types(plan, existing_by_ip)
         capability_configs = self._capability_validation_configs(plan)
         self._validate_actionable_existing_platforms(capability_configs, existing_by_ip)
@@ -3258,16 +3507,16 @@ class NDSwitchResourceModule:
     # State Handlers (orchestration only — delegate to services)
     # =====================================================================
 
-    def _check_idempotent_sync(
+    def _idempotent_sync_serials(
         self,
         plan: "SwitchPlan",
         existing_by_ip: dict[str, "SwitchDataModel"],
-    ) -> bool:
-        """Return True if any non-preprovision idempotent switch is out of config-sync.
+    ) -> list[str]:
+        """Return deploy targets for idempotent switches that are out of config-sync.
 
         Pre-provisioned switches are placeholder entries that are never
         in-sync by design and are excluded from this check.  Only relevant
-        when deploy is enabled; returns False immediately otherwise.
+        when deploy is enabled; returns an empty list immediately otherwise.
 
         ## Parameters
 
@@ -3276,28 +3525,78 @@ class NDSwitchResourceModule:
 
         ## Returns
 
-        - True if finalize should run for idempotent switches, False otherwise.
+        - Switch serial numbers that should be passed to switch-level deploy.
         """
         if not self.ctx.deploy_config:
-            return False
+            return []
+        serials: list[str] = []
+        missing_targets: list[str] = []
+        seen: set[str] = set()
         for cfg in plan.idempotent:
             if cfg.operation_type == "preprovision":
                 continue
             sw = existing_by_ip.get(cfg.seed_ip)
             status = sw.additional_data.config_sync_status if sw and sw.additional_data else None
-            if status != ConfigSyncStatus.IN_SYNC:
-                self.log.info(
-                    "Switch %s is idempotent but configSyncStatus='%s' — will finalize",
+            if status == ConfigSyncStatus.IN_SYNC:
+                continue
+            status_value = getattr(status, "value", status) if status else "unknown"
+            if not sw or not sw.switch_id:
+                missing_targets.append(cfg.seed_ip)
+                self.log.error(
+                    "Switch %s is idempotent but configSyncStatus='%s' and no switchId was resolved",
                     cfg.seed_ip,
-                    getattr(status, "value", status) if status else "unknown",
+                    status_value,
                 )
-                return True
-        return False
+                continue
+            if sw.switch_id in seen:
+                continue
+            seen.add(sw.switch_id)
+            serials.append(sw.switch_id)
+            self.log.info(
+                "Switch %s is idempotent but configSyncStatus='%s' - will finalize switch %s",
+                cfg.seed_ip,
+                status_value,
+                sw.switch_id,
+            )
+        if missing_targets:
+            self.nd.module.fail_json(
+                msg=(
+                    "Switch-level deploy was requested for idempotent switches with pending config-sync, "
+                    "but no switch IDs were resolved for: "
+                    f"{', '.join(missing_targets)}. Pending configuration was not deployed."
+                )
+            )
+        return serials
+
+    @staticmethod
+    def _check_mode_idempotent_sync_serials(plan: "SwitchPlan", sync_serials: list[str]) -> list[str]:
+        """Return idempotent deploy targets only when normal execution finalizes them independently.
+
+        The normal merged, replaced, and overridden handlers pass add-phase and
+        migration targets to ``post_add_processing()``, which owns their save and
+        deploy. In those runs, the separate idempotent-sync ``finalize()`` path
+        is skipped, so its targets must not appear in the check-mode config
+        action preview.
+
+        ## Parameters
+
+        - `plan`: Action plan for the current state handler.
+        - `sync_serials`: Existing idempotent switches with unresolved config sync.
+
+        ## Returns
+
+        - The idempotent switch serials that normal execution will pass to its
+          standalone sync finalization path.
+        """
+        if plan.to_add or plan.to_update or plan.normal_readd or plan.migration_mode:
+            return []
+        return sync_serials
 
     def _register_check_mode_result(
         self,
         action: str,
         diff_current: dict[str, Any],
+        save_deploy_serials: list[str] | None = None,
     ) -> None:
         """Register a check-mode result with standard metadata.
 
@@ -3305,11 +3604,27 @@ class NDSwitchResourceModule:
 
         - `action`: Action label (e.g. ``"merge"``, ``"override"``).
         - `diff_current`: Diff payload describing what would change.
+        - `save_deploy_serials`: Existing out-of-sync switch serials that
+          trigger save/deploy without an inventory change. They are deploy
+          targets only for switch scope.
 
         ## Returns
 
         - None.
         """
+        if save_deploy_serials:
+            config_action = {
+                "_action": "config_actions",
+                "save": self.ctx.save_config,
+                "deploy": self.ctx.deploy_config,
+                "deploy_type": self.ctx.deploy_type,
+            }
+            if self.ctx.deploy_type == "switch":
+                diff_current["save_deploy_serial_numbers"] = list(save_deploy_serials)
+                config_action["serial_numbers"] = list(save_deploy_serials)
+            self._check_mode_config_actions = [config_action]
+        else:
+            self._check_mode_config_actions = []
         self.results.action = action
         self.results.state = self.state
         self.results.operation_type = OperationType.CREATE
@@ -3449,7 +3764,8 @@ class NDSwitchResourceModule:
         # Pre-provisioned switches are placeholder entries that are never
         # in-sync by design, so they are excluded from this check. Only relevant when deploy is enabled.
         existing_by_ip = self.inventory.by_ip()
-        idempotent_save_req = self._check_idempotent_sync(plan, existing_by_ip)
+        sync_serials = self._idempotent_sync_serials(plan, existing_by_ip)
+        idempotent_save_req = bool(sync_serials)
 
         has_work = bool(
             plan.to_add
@@ -3459,6 +3775,7 @@ class NDSwitchResourceModule:
             or plan.to_preprovision
             or plan.to_swap
             or plan.to_rma
+            or plan.role_updates
             or idempotent_save_req
         )
         if not has_work:
@@ -3489,10 +3806,14 @@ class NDSwitchResourceModule:
                     "preprovision": [c.seed_ip for c in plan.to_preprovision],
                     "swap": [c.seed_ip for c in plan.to_swap],
                     "rma": [c.seed_ip for c in plan.to_rma],
+                    "role_updates": [c.seed_ip for c in plan.role_updates],
                     "save_deploy_required": idempotent_save_req,
                 },
+                save_deploy_serials=self._check_mode_idempotent_sync_serials(plan, sync_serials),
             )
             return
+
+        self._apply_onboarding_role_updates(plan)
 
         # --- Normal + normal_readd bulk_add (one combined pass) -----------------
         add_configs = plan.to_add + plan.normal_readd
@@ -3508,9 +3829,6 @@ class NDSwitchResourceModule:
 
         if not switch_actions and idempotent_save_req:
             self.log.info("No adds/migrations but config-sync required — running finalize")
-            sync_serials = [
-                existing_by_ip[cfg.seed_ip].switch_id for cfg in plan.idempotent if cfg.seed_ip in existing_by_ip and existing_by_ip[cfg.seed_ip].switch_id
-            ]
             self.fabric_ops.finalize(serial_numbers=sync_serials)
 
         # --- POAP / preprovision / swap / RMA -----------------------------------
@@ -3552,7 +3870,8 @@ class NDSwitchResourceModule:
         self.log.info("Handling overridden state")
 
         existing_by_ip = self.inventory.by_ip()
-        idempotent_save_req = self._check_idempotent_sync(plan, existing_by_ip)
+        sync_serials = self._idempotent_sync_serials(plan, existing_by_ip)
+        idempotent_save_req = bool(sync_serials)
 
         has_work = bool(
             plan.to_add
@@ -3563,6 +3882,7 @@ class NDSwitchResourceModule:
             or plan.normal_readd
             or plan.to_preprovision
             or plan.to_swap
+            or plan.role_updates
             or idempotent_save_req
         )
         if not has_work:
@@ -3595,10 +3915,14 @@ class NDSwitchResourceModule:
                     "normal_readd": len(plan.normal_readd),
                     "preprovision": len(plan.to_preprovision),
                     "swap": len(plan.to_swap),
+                    "role_updates": len(plan.role_updates),
                     "save_deploy_required": idempotent_save_req,
                 },
+                save_deploy_serials=self._check_mode_idempotent_sync_serials(plan, sync_serials),
             )
             return
+
+        self._apply_onboarding_role_updates(plan)
 
         # --- Phase 1: Combined delete -------------------------------------------
         # Merge three sources of deletions into one bulk_delete call:
@@ -3659,9 +3983,6 @@ class NDSwitchResourceModule:
 
         if not switch_actions and idempotent_save_req:
             self.log.info("No adds/migrations but config-sync required — running finalize")
-            sync_serials = [
-                existing_by_ip[cfg.seed_ip].switch_id for cfg in plan.idempotent if cfg.seed_ip in existing_by_ip and existing_by_ip[cfg.seed_ip].switch_id
-            ]
             self.fabric_ops.finalize(serial_numbers=sync_serials)
 
         # --- Phase 4: POAP workflows (bootstrap / preprovision / swap) ----------
@@ -3698,7 +4019,8 @@ class NDSwitchResourceModule:
         self.log.info("Handling replaced state")
 
         existing_by_ip = self.inventory.by_ip()
-        idempotent_save_req = self._check_idempotent_sync(plan, existing_by_ip)
+        sync_serials = self._idempotent_sync_serials(plan, existing_by_ip)
+        idempotent_save_req = bool(sync_serials)
 
         has_work = bool(
             plan.to_add
@@ -3709,6 +4031,7 @@ class NDSwitchResourceModule:
             or plan.normal_readd
             or plan.to_preprovision
             or plan.to_swap
+            or plan.role_updates
             or idempotent_save_req
         )
         if not has_work:
@@ -3741,10 +4064,14 @@ class NDSwitchResourceModule:
                     "normal_readd": len(plan.normal_readd),
                     "preprovision": len(plan.to_preprovision),
                     "swap": len(plan.to_swap),
+                    "role_updates": len(plan.role_updates),
                     "save_deploy_required": idempotent_save_req,
                 },
+                save_deploy_serials=self._check_mode_idempotent_sync_serials(plan, sync_serials),
             )
             return
+
+        self._apply_onboarding_role_updates(plan)
 
         # --- Phase 1: Combined delete -------------------------------------------
         # Two sources of deletions (orphans intentionally excluded):
@@ -3800,9 +4127,6 @@ class NDSwitchResourceModule:
 
         if not switch_actions and idempotent_save_req:
             self.log.info("No adds/migrations but config-sync required — running finalize")
-            sync_serials = [
-                existing_by_ip[cfg.seed_ip].switch_id for cfg in plan.idempotent if cfg.seed_ip in existing_by_ip and existing_by_ip[cfg.seed_ip].switch_id
-            ]
             self.fabric_ops.finalize(serial_numbers=sync_serials)
 
         # --- Phase 4: POAP workflows (bootstrap / preprovision / swap) ----------

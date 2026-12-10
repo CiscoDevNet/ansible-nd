@@ -43,6 +43,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.inter
 from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import (
     FabricContext,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.gathered_filter import build_lucene_expressions
 from ansible_collections.cisco.nd.plugins.module_utils.interface_bulk_create_guard import (
     bulk_create_identity_qualified,
     bulk_create_parent,
@@ -115,6 +116,27 @@ class BulkCreateItem:
     payload: dict
 
 
+@dataclass(frozen=True, slots=True)
+class BulkCreateOutcome:
+    """
+    # Summary
+
+    Result of one bulk-create POST sent by `_send_bulk_create_group`. `error` is `None` when the request succeeded, and `accepted` then
+    holds every submitted interface name in request order. When the request failed, `error` is the exception `_request` raised and
+    `accepted` holds the names the controller accepted (`verb == "accepted"`, read from an HTTP 207) or created anyway
+    (`verb == "created"`, recovered from the switch inventory).
+
+    ## Raises
+
+    None
+    """
+
+    result: ResponseType
+    error: Exception | None
+    accepted: list[str]
+    verb: str
+
+
 class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
     """
     # Summary
@@ -151,6 +173,9 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
     # opts out — used by interface types with no capability endpoint (e.g. future breakout).
     interface_type: ClassVar[str] = ""
     interface_mode: ClassVar[str] = ""
+    # `interfaceType` values under which ND lists this family's staged-delete tombstone (see `_can_replay_absent_delete`). Empty opts
+    # out: families with their own `_can_replay_absent_delete` (ethernet, port-channel, vPC) never consult it.
+    staged_delete_echo_interface_types: ClassVar[frozenset[str]] = frozenset()
     # Subclasses whose delete side removes IOS-XE logical interfaces (`interfaceActions/remove` + deploy) set this so `state: deleted`
     # and `state: overridden` refuse a removal ND cannot complete yet (see `_check_xe_removal_discovered`).
     xe_removal_requires_discovery: ClassVar[bool] = False
@@ -166,13 +191,16 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
     # Qualify only logical NX-OS creates with exact identity and dependency guards.
     supports_bulk_modify_create: ClassVar[bool] = False
 
-    _fabric_context: FabricContext | None = None
-    _capability_preflight: InterfaceCapabilityPreflight | None = None
-
-    # Maximum Lucene expressions per switch before collapsing to the base query
-    # Beyond this threshold, a single broad query is cheaper than N targeted ones.
+    # Subclasses opt in to server-side gathered filtering by setting gathered_lucene_spec.
+    # _MAX_EXPRESSIONS_PER_SWITCH caps per-switch fan-out and _MAX_TOTAL_REQUESTS caps fabric-wide
+    # fan-out: beyond these thresholds a single broad query is cheaper than N targeted ones;
+    # the local post-filter guarantees correctness.
+    gathered_lucene_spec: ClassVar[Any] = None
     _MAX_EXPRESSIONS_PER_SWITCH: ClassVar[int] = 3
     _MAX_TOTAL_REQUESTS: ClassVar[int] = 300
+
+    _fabric_context: FabricContext | None = None
+    _capability_preflight: InterfaceCapabilityPreflight | None = None
 
     def model_post_init(self, __context) -> None:
         """
@@ -692,25 +720,60 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
             raise RuntimeError(f"Mixed bulk create did not report exact success for all {len(requested)} identities; {len(accepted)} accepted.")
         return result
 
-    def _post_bulk_create_group(self, group_key: BulkCreateGroupKey, items: list[BulkCreateItem]) -> ResponseType:
+    def _send_bulk_create_group(self, group_key: BulkCreateGroupKey, items: list[BulkCreateItem]) -> BulkCreateOutcome:
         """
         # Summary
 
-        Send one bulk-create POST for a `(switch_id, policy_type)` group and queue a deploy for every item the controller accepted.
-        On success that is the whole group, in request order.
+        Send one bulk-create POST for a `(switch_id, policy_type)` group and report what the controller did with it, without queueing any
+        deploy. A failed request does not raise: the exception is returned in the outcome so the caller decides what the accepted items
+        mean (`_post_bulk_create_group` queues their deploy; the loopback orchestrator's placeholder create removes them).
 
         The endpoint answers HTTP 207 with an independent `results[]` status per interface, so one create can be accepted while a
         sibling in the same request is rejected. On a failed request, the items the response reports as an exact `success`
-        (`_accepted_multistatus_names`, keyed by `name`) are queued before the error propagates, so the module's failure-path finalizer
-        (`deploy_accepted_mutations`) ships them rather than stranding them staged, where a retry would classify them as unchanged and
-        never deploy them. Names are matched case-insensitively and the queued pair keeps the module's identifier: ND echoes the
-        switch-canonical spelling for some interface families (`Port-channel101` for a submitted `port-channel101`). The response is
-        consulted only when the request recorded a new one: a sender exception leaves the previous response in place (issue #554), which
-        must not be mistaken for this request's result.
+        (`_accepted_multistatus_names`, keyed by `name`) are returned as accepted. Names are matched case-insensitively and the returned
+        name keeps the module's identifier: ND echoes the switch-canonical spelling for some interface families (`Port-channel101` for a
+        submitted `port-channel101`). The response is consulted only when the request recorded a new one: a sender exception leaves the
+        previous response in place (issue #554), which must not be mistaken for this request's result.
 
         A failure that is not a 207 can still have committed part of the group: ND 4.2.1 answers a flat HTTP 500 naming only the failing
         item and creates the valid ones ahead of it. For that shape the items are recovered from the switch inventory instead
         (`_created_despite_failure`): one GET, on the failure path only.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the orchestrator defines no `create_bulk_endpoint`.
+        """
+        endpoint_class = self.create_bulk_endpoint
+        if endpoint_class is None:
+            raise RuntimeError(f"'{self.__class__.__name__}' cannot bulk create: 'create_bulk_endpoint' is not defined.")
+        api_endpoint = self._configure_endpoint(endpoint_class(), switch_sn=group_key.switch_id)
+        request_body = {"interfaces": [item.payload for item in items]}
+        recorded = self.rest_send.response_count
+        cached_before = self.state_snapshot.cached_switch(group_key.switch_id)
+        names_before = set(cached_before) if cached_before is not None else None
+        try:
+            result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=request_body)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            if self.rest_send.response_count > recorded and self.rest_send.return_code == 207:
+                accepted_names = self._accepted_multistatus_names()
+                accepted = [item.interface_name for item in items if item.interface_name.strip().lower() in accepted_names]
+                return BulkCreateOutcome(result=None, error=e, accepted=accepted, verb="accepted")
+            created = self._created_despite_failure(group_key.switch_id, items, names_before)
+            return BulkCreateOutcome(result=None, error=e, accepted=created, verb="created")
+        return BulkCreateOutcome(result=result, error=None, accepted=[item.interface_name for item in items], verb="accepted")
+
+    def _post_bulk_create_group(self, group_key: BulkCreateGroupKey, items: list[BulkCreateItem]) -> ResponseType:
+        """
+        # Summary
+
+        Send one bulk-create POST for a `(switch_id, policy_type)` group (`_send_bulk_create_group`) and queue a deploy for every item
+        the controller accepted. On success that is the whole group, in request order.
+
+        On a failed request, the items the controller accepted or created anyway are queued before the error propagates, so the module's
+        failure-path finalizer (`deploy_accepted_mutations`) ships them rather than stranding them staged, where a retry would classify
+        them as unchanged and never deploy them.
 
         ## Raises
 
@@ -724,33 +787,16 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
 
         - Propagated unchanged from `_request` for every other failure.
         """
-        endpoint_class = self.create_bulk_endpoint
-        if endpoint_class is None:
-            raise RuntimeError(f"'{self.__class__.__name__}' cannot bulk create: 'create_bulk_endpoint' is not defined.")
-        api_endpoint = self._configure_endpoint(endpoint_class(), switch_sn=group_key.switch_id)
-        request_body = {"interfaces": [item.payload for item in items]}
-        recorded = self.rest_send.response_count
-        cached_before = self.state_snapshot.cached_switch(group_key.switch_id)
-        names_before = set(cached_before) if cached_before is not None else None
-        try:
-            result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=request_body)
-        except Exception as e:
-            accepted: list[str] = []
-            verb = "accepted"
-            if self.rest_send.response_count > recorded and self.rest_send.return_code == 207:
-                accepted_names = self._accepted_multistatus_names()
-                accepted = [item.interface_name for item in items if item.interface_name.strip().lower() in accepted_names]
-            else:
-                accepted = self._created_despite_failure(group_key.switch_id, items, names_before)
-                verb = "created"
-            for interface_name in accepted:
-                self._queue_deploy(interface_name, group_key.switch_id)
-            if accepted:
-                raise RuntimeError(f"{e}. The controller {verb} {accepted} from the same request; their deploy stays queued.") from e
-            raise
-        for item in items:
-            self._queue_deploy(item.interface_name, group_key.switch_id)
-        return result
+        outcome = self._send_bulk_create_group(group_key, items)
+        for interface_name in outcome.accepted:
+            self._queue_deploy(interface_name, group_key.switch_id)
+        if outcome.error is None:
+            return outcome.result
+        if outcome.accepted:
+            raise RuntimeError(
+                f"{outcome.error}. The controller {outcome.verb} {outcome.accepted} from the same request; their deploy stays queued."
+            ) from outcome.error
+        raise outcome.error
 
     def modify_bulk_prepared(
         self,
@@ -1246,6 +1292,11 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
             network_os = (record.get("configData") or {}).get("networkOS") or {}
             if network_os.get("networkOSType") != "ios-xe":
                 continue
+            # A staged-delete tombstone means ND already accepted the removal and holds the pending `no interface`. ND reports its
+            # `operationalStatus` as `unknown` for several seconds after any deploy on the switch while its history still ends with
+            # the create push, so the check below would refuse a removal that only needs deploying (lab-verified 2026-11-10, 4.2.1.10).
+            if self._is_staged_delete_tombstone(record):
+                continue
             status = str((record.get("operData") or {}).get("operationalStatus") or "").strip().lower()
             if status in ("up", "down"):
                 continue
@@ -1504,6 +1555,163 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
             set(targets) if all(type(pair) is tuple and len(pair) == 2 and all(type(value) is str for value in pair) for pair in targets) else None
         )
         self._pending_deploy_keys_for = targets
+
+    def _build_gathered_query_plan(self, gathered_filters: list[dict]) -> dict[str, tuple[str, set[str]]]:
+        """
+        # Summary
+
+        Build one or more Lucene expressions for each target switch from gathered filters.
+
+        Uses the orchestrator's ``gathered_lucene_spec`` ClassVar to map Ansible filter fields to Lucene
+        fields names. Each filter item produces a separate expression (the interface endpoint does not
+        reliably support Lucene OR). If a filter item includes ``switch_ip``, only that switch is targeted;
+        otherwise all switches in the fabric are queried.
+
+        Per-switch fan-out capping: if more than ``_MAX_EXPRESSIONS_PER_SWITCH`` expressions accumulate
+        for one switch, they collapse to the base expression. Fabric-wide filters are additionally budgeted
+        against ``_MAX_TOTAL_REQUESTS`` before being expanded across switches. The local post-filter
+        guarantees correctness; the server filter only reduces candidate volume.
+
+        ## Raises
+
+        ### ValueError
+
+        - If a filter references a ``switch_ip`` that does not exist in the fabric.
+        """
+        # TODO(4.2.1) interface-lucene-or-silently-empty
+        switch_map = self.fabric_context.switch_map
+        query_plan: dict[str, tuple[str, set[str]]] = {}
+        base_expression = build_lucene_expressions(filters=[], spec=self.gathered_lucene_spec)[0]
+
+        filter_items = gathered_filters or [{}]
+
+        fabric_wide_filters: list[dict] = []
+        switch_scoped_filters: list[tuple[str, str, dict]] = []
+
+        for filter_item in filter_items:
+            requested_switch_ip = filter_item.get("switch_ip")
+            if requested_switch_ip:
+                switch_id = switch_map.get(requested_switch_ip)
+                if switch_id is None:
+                    raise ValueError(
+                        f"Gathered filter references switch_ip '{requested_switch_ip}' " f"which does not exist in fabric '{self.fabric_context.fabric_name}'."
+                    )
+                switch_scoped_filters.append((requested_switch_ip, switch_id, filter_item))
+            else:
+                fabric_wide_filters.append(filter_item)
+
+        if fabric_wide_filters:
+            fabric_wide_expressions: set[str] | None = set()
+            for expression in build_lucene_expressions(fabric_wide_filters, self.gathered_lucene_spec):
+                if expression == base_expression:
+                    fabric_wide_expressions = {base_expression}
+                    break
+                fabric_wide_expressions.add(expression)
+
+            # Budget the fabric-wide fan-out before expanding it across every switch.
+            if len(switch_map) * len(fabric_wide_expressions) > self._MAX_TOTAL_REQUESTS:
+                fabric_wide_expressions = {base_expression}
+        else:
+            fabric_wide_expressions = None
+
+        if fabric_wide_expressions is not None:
+            for switch_ip, switch_id in switch_map.items():
+                query_plan[switch_ip] = (switch_id, set(fabric_wide_expressions))
+
+        for switch_ip, switch_id, filter_item in switch_scoped_filters:
+            if switch_ip not in query_plan:
+                query_plan[switch_ip] = (switch_id, set())
+            planned_expressions = query_plan[switch_ip][1]
+            for expression in build_lucene_expressions([filter_item], self.gathered_lucene_spec):
+                if expression == base_expression:
+                    planned_expressions.clear()
+                    planned_expressions.add(base_expression)
+                elif base_expression not in planned_expressions:
+                    planned_expressions.add(expression)
+
+        self._enforce_gathered_query_limits(
+            query_plan=query_plan,
+            base_expression=base_expression,
+        )
+        return query_plan
+
+    def _configure_lucene_endpoint(self, api_endpoint) -> None:
+        """
+        Hook for subclasses to set endpoint-specific params before a Lucene query.
+
+        The default implementation is a no-op. Loopback overrides this to set
+        ``config_only = False`` because the full config is needed for local filtering.
+        """
+        pass
+
+    def _query_interfaces_with_lucene(self, switch_id: str, expression: str) -> list[dict]:
+        """
+        # Summary
+
+        Execute one paginated Lucene query against the interfaces endpoint for a single switch.
+
+        Pages through results using ``meta.counts.remaining``. Returns raw API dicts (not yet
+        enriched with ``switchIp`` or filtered by ``policyType``).
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If pagination exceeds 100 pages (50,000 interfaces), indicating a possible runaway query.
+        """
+        page_size = 500
+        max_pages = 100
+        offset = 0
+        candidates: list[dict] = []
+
+        for _page_number in range(max_pages):
+            api_endpoint = self._configure_endpoint(
+                self.query_all_endpoint(),
+                switch_sn=switch_id,
+            )
+            self._configure_lucene_endpoint(api_endpoint)
+            api_endpoint.lucene_params.filter = expression
+            api_endpoint.lucene_params.max = page_size
+            api_endpoint.lucene_params.offset = offset
+
+            result = self._request(
+                path=api_endpoint.path,
+                verb=api_endpoint.verb,
+                not_found_ok=True,
+            )
+            if not isinstance(result, dict):
+                break
+
+            page = result.get("interfaces", []) or []
+            candidates.extend(page)
+
+            if not page:
+                break
+
+            meta = result.get("meta") or {}
+            counts = meta.get("counts") or {}
+            remaining_raw = counts.get("remaining")
+
+            if remaining_raw is not None:
+                try:
+                    remaining = int(remaining_raw)
+                except (TypeError, ValueError):
+                    remaining = None
+            else:
+                remaining = None
+
+            if remaining is not None and remaining <= 0:
+                break
+            if remaining is None and len(page) < page_size:
+                break
+
+            offset += len(page)
+        else:
+            raise RuntimeError(
+                f"Pagination limit reached ({max_pages} pages, {len(candidates)} candidates collected) "
+                f"for switch '{switch_id}'. Results may be incomplete."
+            )
+        return candidates
 
     def _queue_deploy(self, interface_name: str, switch_id: str) -> None:
         """
@@ -1824,14 +2032,50 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         return self._reconcile_deploy_models(model_instances, empty_preview_is_converged=False)
 
     def _can_replay_absent_delete(self, existing_data: dict | None) -> bool:
-        """An absent delete may replay only if no raw interface record remains.
+        """An absent delete may replay only if no raw record remains, or the record is this family's own delete tombstone.
 
         ``query_all`` filters by policy type, so an absent model can still name
         an interface owned by another module. Previewing that identity would
-        deploy the other policy's staged configuration.
+        deploy the other policy's staged configuration. The one exception is the
+        ``userDefined`` / ``interface_delete`` record ND lists after an accepted
+        ``interfaceActions/remove`` that has not been deployed yet (a delete run
+        with ``deploy: false``): it carries no competing policy, only the pending
+        ``no interface`` command, so an explicit delete of the same name must be
+        able to deploy it. Subclasses opt in through ``staged_delete_echo_interface_types``.
+        A row of an opted-in type that carries no policy at all is accepted on the
+        same terms: it has no competing policy either, and the replay deploys only
+        when the preview of that exact name reports pending lines.
         """
 
-        return existing_data is None
+        if existing_data is None:
+            return True
+        if existing_data.get("interfaceType") not in self.staged_delete_echo_interface_types:
+            return False
+        if self._is_staged_delete_tombstone(existing_data):
+            return True
+        # TODO(4.2.1) staged-removal-before-discovery-lists-policyless-row
+        # When `interfaceActions/remove` is accepted within seconds of the create deploy (before ND has discovered the interface), ND
+        # lists the interface as a row with no policy instead of the `interface_delete` tombstone, while `interfaceActions/preview`
+        # still reports `no interface <name>` pending (NX-OS loopback, lab-verified 2026-11-10 on 4.2.1.10 and 4.3.1.175). Without this
+        # the staged removal is never deployed. The same shape is ND's stale row after a deployed removal and its row for an interface
+        # it does not manage; both preview with zero pending lines, so the replay queues nothing for them.
+        return not ((existing_data.get("configData") or {}).get("networkOS") or {}).get("policy")
+
+    @staticmethod
+    def _is_staged_delete_tombstone(record: dict) -> bool:
+        """
+        # Summary
+
+        Return whether `record` is the `userDefined` / `interface_delete` row ND lists for an interface whose `interfaceActions/remove`
+        was accepted but not deployed yet.
+
+        ## Raises
+
+        None
+        """
+        network_os = (record.get("configData") or {}).get("networkOS") or {}
+        policy = network_os.get("policy") or {}
+        return isinstance(policy, dict) and policy.get("policyType") == "userDefined" and policy.get("templateName") == "interface_delete"
 
     def reconcile_absent_deletes(self, model_instances: Sequence[ModelType]) -> bool:
         """Recover an accepted deletion whose switch-side deploy remains pending.

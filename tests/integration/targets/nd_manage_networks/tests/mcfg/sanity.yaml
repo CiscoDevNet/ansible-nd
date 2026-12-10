@@ -75,7 +75,7 @@
   cisco.nd.nd_manage_networks:
     fabric_name: "{{ target_fabric }}"
     state: gathered
-    config: "{{ nd_network_mcfg_sanity_conf }}"
+    config: "{{ nd_network_mcfg_sanity_gathered_conf }}"
   register: mcfg_sanity_gathered
   when: nd_network_run_mcfg | bool
   tags: sanity

@@ -77,7 +77,19 @@ def _planner(
     context._switch_map = switch_map
     context._switch_map_by_id = {switch_id: switch_ip for switch_ip, switch_id in switch_map.items()}
     snapshot = InterfaceStateSnapshot(fabric_name="fabric_1", fabric_context=context, request=recorder)
-    return InterfaceWorkflowPlanner(snapshot=snapshot, vpc_pair_by_switch_ip=vpc_pairs), recorder
+    return (
+        InterfaceWorkflowPlanner(snapshot=snapshot, vpc_pair_by_switch_ip=vpc_pairs, vpc_discovered_pairs=_discovered_pairs(switch_map, vpc_pairs)),
+        recorder,
+    )
+
+
+def _discovered_pairs(switch_map: Mapping[str, str], vpc_pairs: Mapping[str, str | tuple[str, str]] | None) -> set[frozenset[str]]:
+    """Treat every configured pair as discovered on the switches, mirroring the coordinator's default-view read."""
+    keys: set[frozenset[str]] = set()
+    for switch_ip, peer in (vpc_pairs or {}).items():
+        peers = [peer] if isinstance(peer, str) else list(peer)
+        keys.add(frozenset({switch_map.get(switch_ip, switch_ip), *(switch_map.get(token, token) for token in peers)}))
+    return keys
 
 
 def _set_non_vpc_topology(planner: InterfaceWorkflowPlanner) -> None:
@@ -184,7 +196,11 @@ def _wire_interface(
         "interfaceName": name,
         "interfaceType": interface_type,
         "configData": {
-            "mode": mode if mode is not None else ("trunk" if policy_type in {"trunkHost", "iosXeTrunkHost"} else "access"),
+            "mode": (
+                mode
+                if mode is not None
+                else ("dot1qTunnel" if policy_type == "dot1qTunnelHost" else "trunk" if policy_type in {"trunkHost", "iosXeTrunkHost"} else "access")
+            ),
             "networkOS": {
                 "networkOSType": network_os_type,
                 "policy": {"policyType": policy_type, **policy},
@@ -219,26 +235,30 @@ def _summary_row(
     return row
 
 
-def test_registry_is_the_exact_twelve_family_scope_and_delegates_model_ownership() -> None:
+def test_registry_is_the_exact_fifteen_family_scope_and_delegates_model_ownership() -> None:
     """The authoritative registry excludes flow-rules and derives every model from its orchestrator."""
     assert set(INTERFACE_FAMILY_ADAPTERS) == {
         "ethernet_access",
+        "ethernet_dot1q_tunnel_host",
         "ethernet_routed",
         "ethernet_trunk_host",
         "loopback",
         "port_channel_access",
+        "port_channel_dot1q_tunnel_host",
         "port_channel_routed",
         "port_channel_trunk_host",
         "subinterface_managed",
         "subinterface_unmanaged",
         "svi",
         "vpc_access",
+        "vpc_dot1q_tunnel",
         "vpc_trunk_host",
     }
     assert "flow_rules" not in INTERFACE_FAMILY_ADAPTERS
     assert all(adapter.model_class is adapter.orchestrator_class.model_class for adapter in INTERFACE_FAMILY_ADAPTERS.values())
     assert all(adapter.supported_states == frozenset({"merged", "replaced", "overridden", "deleted"}) for adapter in INTERFACE_FAMILY_ADAPTERS.values())
     assert INTERFACE_FAMILY_ADAPTERS["ethernet_access"].policy_types == frozenset({"accessHost", "iosXeAccess"})
+    assert INTERFACE_FAMILY_ADAPTERS["ethernet_dot1q_tunnel_host"].policy_types == frozenset({"dot1qTunnelHost"})
     assert INTERFACE_FAMILY_ADAPTERS["ethernet_trunk_host"].policy_types == frozenset({"trunkHost", "iosXeTrunkHost"})
     assert INTERFACE_FAMILY_ADAPTERS["port_channel_access"].policy_types == frozenset({"accessPoHost", "iosXeAccessPoHost"})
     assert INTERFACE_FAMILY_ADAPTERS["port_channel_trunk_host"].policy_types == frozenset({"trunkPoHost", "iosXeTrunkPoHost"})
@@ -259,14 +279,17 @@ def test_adapter_policy_sets_match_standalone_orchestrator_contracts() -> None:
 
     assert checked == {
         "ethernet_access",
+        "ethernet_dot1q_tunnel_host",
         "ethernet_routed",
         "ethernet_trunk_host",
         "port_channel_access",
+        "port_channel_dot1q_tunnel_host",
         "port_channel_routed",
         "port_channel_trunk_host",
         "subinterface_managed",
         "svi",
         "vpc_access",
+        "vpc_dot1q_tunnel",
         "vpc_trunk_host",
     }
 
@@ -296,16 +319,19 @@ def test_registry_declares_generic_transition_delete_and_structural_safety_metad
     """Every adapter advertises its mutation strategy and structural dependency guards."""
     expected = {
         "ethernet_access": (InterfaceDeleteStrategy.NORMALIZE, False, False, True),
+        "ethernet_dot1q_tunnel_host": (InterfaceDeleteStrategy.NORMALIZE, False, False, True),
         "ethernet_routed": (InterfaceDeleteStrategy.NORMALIZE, False, False, True),
         "ethernet_trunk_host": (InterfaceDeleteStrategy.NORMALIZE, False, False, True),
         "loopback": (InterfaceDeleteStrategy.REMOVE, False, False, False),
         "port_channel_access": (InterfaceDeleteStrategy.REMOVE, False, True, True),
+        "port_channel_dot1q_tunnel_host": (InterfaceDeleteStrategy.REMOVE, False, True, True),
         "port_channel_routed": (InterfaceDeleteStrategy.REMOVE, False, True, True),
         "port_channel_trunk_host": (InterfaceDeleteStrategy.REMOVE, False, True, True),
         "subinterface_managed": (InterfaceDeleteStrategy.REMOVE, False, False, False),
         "subinterface_unmanaged": (InterfaceDeleteStrategy.REMOVE, False, False, False),
         "svi": (InterfaceDeleteStrategy.REMOVE, False, False, False),
         "vpc_access": (InterfaceDeleteStrategy.DELETE, True, True, False),
+        "vpc_dot1q_tunnel": (InterfaceDeleteStrategy.DELETE, True, True, False),
         "vpc_trunk_host": (InterfaceDeleteStrategy.DELETE, True, True, False),
     }
 
@@ -466,6 +492,7 @@ def test_overridden_discovery_preflight_keeps_unchanged_desired_interfaces() -> 
     orchestrator = SimpleNamespace(
         preflight_create=lambda _models: None,
         preflight_safety=lambda _models: None,
+        preflight_upserts=lambda _models: None,
         _check_overridden_removals_discovered=observed.extend,
     )
     resource_plan = SimpleNamespace(
@@ -833,6 +860,7 @@ def test_legacy_allow_policy_transition_key_is_rejected_before_inventory() -> No
         ("ethernet_trunk_host", _ethernet("192.0.2.1", "Ethernet1/11", trunk=True), "Ethernet1/11", "ethernet"),
         ("loopback", _loopback("192.0.2.1", "loopback10"), "loopback10", "loopback"),
         ("port_channel_access", _port_channel("192.0.2.1", "port-channel10"), "port-channel10", "portChannel"),
+        ("port_channel_dot1q_tunnel_host", _port_channel("192.0.2.1", "port-channel12"), "port-channel12", "portChannel"),
         ("port_channel_trunk_host", _port_channel("192.0.2.1", "port-channel11"), "port-channel11", "portChannel"),
         (
             "subinterface_managed",
@@ -1046,9 +1074,9 @@ def test_ios_xe_managed_subinterface_full_and_admin_variants_transition_in_both_
     assert transition.to_policy_type == desired_policy_type
 
 
-@pytest.mark.parametrize(("resource_type", "trunk"), [("vpc_access", False), ("vpc_trunk_host", True)])
+@pytest.mark.parametrize(("resource_type", "trunk"), [("vpc_access", False), ("vpc_dot1q_tunnel", False), ("vpc_trunk_host", True)])
 def test_implicit_transition_requires_and_accepts_a_consistent_vpc_pair(resource_type: str, trunk: bool) -> None:
-    """Both vPC adapters transition only after equivalent records and safety rows exist on both peers."""
+    """Every vPC adapter requires equivalent records and safety rows on both peers."""
     primary = _wire_interface("vpc10", "vpc", "foreignVpcPolicy")
     peer = _wire_interface("vpc10", "vpc", "foreignVpcPolicy")
     pairs = {"192.0.2.1": ("192.0.2.1", "192.0.2.2")}
@@ -1060,6 +1088,7 @@ def test_implicit_transition_requires_and_accepts_a_consistent_vpc_pair(resource
         },
         vpc_pairs=pairs,
     )
+    planner.rest_send_factory = _versioned_rest_send_factory("4.3.1.175")
 
     plan = planner.plan([{"type": resource_type, "state": "merged", "config": [_vpc("192.0.2.1", trunk=trunk)]}])
 
@@ -1206,6 +1235,7 @@ def test_deleted_subinterface_accepts_only_exact_preview_proven_tombstone(monkey
         ("svi", "vlan3901", "svi", "no interface vlan3901\nno vlan 3901\nconfigure terminal\n"),
         ("loopback", "loopback901", "loopback", "no interface loopback901\nconfigure terminal\n"),
         ("port_channel_routed", "port-channel921", "portChannel", "no interface port-channel921\nconfigure terminal\n"),
+        ("port_channel_dot1q_tunnel_host", "port-channel922", "portChannel", "no interface port-channel922\nconfigure terminal\n"),
     ],
 )
 def test_deleted_logical_tombstone_replays_only_exact_pending_removal(monkeypatch, family, name, interface_type, pending_command) -> None:
@@ -1920,7 +1950,7 @@ def test_multiple_routed_ios_xe_deletes_share_one_link_inventory(monkeypatch: py
     assert len(recorder.calls) == 2
 
 
-@pytest.mark.parametrize("resource_type", ["vpc_access", "vpc_trunk_host"])
+@pytest.mark.parametrize("resource_type", ["vpc_access", "vpc_dot1q_tunnel", "vpc_trunk_host"])
 def test_vpc_deleted_is_policy_independent_and_pair_consistent(resource_type: str) -> None:
     """vPC deleted accepts a foreign policy only when both peers agree and are deletable."""
     primary = _wire_interface("vpc10", "vpc", "foreignVpcPolicy")
@@ -1984,8 +2014,9 @@ def test_vpc_deleted_accepts_reciprocal_peer_fields_on_nd_431() -> None:
     assert len(plan.resources[0].operations.deletes) == 1
 
 
+@pytest.mark.parametrize("family", ["vpc_access", "vpc_dot1q_tunnel"])
 @pytest.mark.parametrize("complete_preview", [True, False])
-def test_vpc_deleted_replays_one_sided_policyless_echo_only_with_exact_pair_preview(monkeypatch, complete_preview: bool) -> None:
+def test_vpc_deleted_replays_one_sided_policyless_echo_only_with_exact_pair_preview(monkeypatch, complete_preview: bool, family: str) -> None:
     """A discovery echo on one peer cannot suppress a staged delete on both peers without proof."""
     echo = {
         "interfaceName": "vpc951",
@@ -2014,7 +2045,7 @@ def test_vpc_deleted_replays_one_sided_policyless_echo_only_with_exact_pair_prev
         responses=[{"interfaces": [echo]}, {"interfaces": []}],
         vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")},
     )
-    request = [{"type": "vpc_access", "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc951"}]}]
+    request = [{"type": family, "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc951"}]}]
 
     if not complete_preview:
         with pytest.raises(InterfaceWorkflowValidationError, match="missing on peer"):
@@ -2023,6 +2054,10 @@ def test_vpc_deleted_replays_one_sided_policyless_echo_only_with_exact_pair_prev
     plan = planner.plan(request)
     assert not plan.changed
     assert plan.staged_delete_targets == (("vpc951", "SERIAL1"),)
+    from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_coordinator import InterfaceWorkflowCoordinator
+
+    (receipt,) = InterfaceWorkflowCoordinator._vpc_staged_deletions(plan)
+    assert receipt["type"] == family and receipt["peer_switch_ids"] == ["SERIAL1", "SERIAL2"]
 
 
 @pytest.mark.parametrize("peer_is_absent", [True, False])
@@ -2232,6 +2267,7 @@ def test_same_family_ethernet_member_update_preserves_standalone_whitelist() -> 
     ("resource_type", "parent", "interface_type", "policy_type"),
     [
         ("ethernet_access", "Ethernet1/1", "ethernet", "accessHost"),
+        ("ethernet_dot1q_tunnel_host", "Ethernet1/1", "ethernet", "dot1qTunnelHost"),
         ("port_channel_access", "port-channel10", "portChannel", "accessPoHost"),
     ],
 )
@@ -2256,6 +2292,7 @@ def test_overridden_parent_delete_rejects_existing_child_subinterface(
     ("resource_type", "config", "parent", "interface_type"),
     [
         ("ethernet_access", _ethernet("192.0.2.1"), "Ethernet1/1", "ethernet"),
+        ("ethernet_dot1q_tunnel_host", _ethernet("192.0.2.1"), "Ethernet1/1", "ethernet"),
         ("port_channel_access", _port_channel("192.0.2.1"), "port-channel10", "portChannel"),
     ],
 )
@@ -2308,6 +2345,13 @@ def test_parent_transition_conflicts_with_planned_child_create() -> None:
             "Ethernet1/1",
             "ethernet",
             "accessHost",
+            _ethernet("192.0.2.1"),
+        ),
+        (
+            "ethernet_dot1q_tunnel_host",
+            "Ethernet1/1",
+            "ethernet",
+            "dot1qTunnelHost",
             _ethernet("192.0.2.1"),
         ),
         (
@@ -3317,6 +3361,58 @@ def test_matching_destination_policy_is_idempotent_without_summary() -> None:
     assert len(recorder.calls) == 1
 
 
+def test_port_channel_trunk_host_integer_customer_vlan_echo_replays_as_a_no_op() -> None:
+    """A GET echo with `customerVlanId: [100]` matches desired `customer_vlan_id: ["100"]`, so merged planning writes nothing (PR #619 review)."""
+    current = _wire_interface(
+        "port-channel10",
+        "portChannel",
+        "trunkPoHost",
+        mode="trunk",
+        ports=["Ethernet1/1"],
+        portChannelMode="active",
+        allowedVlans="10-20",
+        vlanMapping=True,
+        vlanMappingEntries=[{"customerVlanId": [100], "providerVlanId": 1000}],
+    )
+    planner, _recorder = _planner(responses=[{"interfaces": [current]}])
+    desired = _port_channel("192.0.2.1")
+    desired["config_data"]["network_os"]["policy"].update(
+        {"allowed_vlans": "10-20", "vlan_mapping": True, "vlan_mapping_entries": [{"customer_vlan_id": ["100"], "provider_vlan_id": 1000}]}
+    )
+
+    plan = planner.plan([{"type": "port_channel_trunk_host", "state": "merged", "config": [desired]}])
+
+    assert plan.changed is False
+    assert plan.resources[0].transitions == ()
+    assert not plan.resources[0].operations.updates
+
+
+def test_vpc_trunk_host_integer_customer_vlan_echo_replays_as_a_no_op() -> None:
+    """Both peers echo `customerVlanId: [100]`; desired `customer_vlan_id: ["100"]` merges as a no-op (PR #619 review)."""
+    policy = {
+        "mode": "trunk",
+        "allowedVlans": "10-20",
+        "vlanMapping": True,
+        "vlanMappingEntries": [{"customerVlanId": [100], "providerVlanId": 1000}],
+    }
+    primary = _wire_interface("vpc10", "vpc", "trunkVpcHost", **policy)
+    peer = _wire_interface("vpc10", "vpc", "trunkVpcHost", **policy)
+    planner, _recorder = _planner(
+        responses=[{"interfaces": [primary]}, {"interfaces": [peer]}],
+        vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")},
+    )
+    desired = _vpc("192.0.2.1", trunk=True)
+    desired["config_data"]["network_os"]["policy"].update(
+        {"vlan_mapping": True, "vlan_mapping_entries": [{"customer_vlan_id": ["100"], "provider_vlan_id": 1000}]}
+    )
+
+    plan = planner.plan([{"type": "vpc_trunk_host", "state": "merged", "config": [desired]}])
+
+    assert plan.changed is False
+    assert plan.resources[0].transitions == ()
+    assert not plan.resources[0].operations.updates
+
+
 def test_override_delete_conflicts_with_another_group_desiring_the_identity() -> None:
     """An override cannot remove an identity retained by a sibling group in the same task."""
     current = _wire_interface("Ethernet1/1", "ethernet", "accessHost", accessVlan=10)
@@ -3580,3 +3676,864 @@ def test_overridden_still_rejects_an_unknown_configured_switch_before_inventory(
         planner.plan([{"type": "loopback", "state": "overridden", "config": [_loopback("192.0.2.99")]}])
 
     assert recorder.calls == []
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "deleted"])
+def test_dot1q_empty_interface_group_fails_before_inventory(state: str) -> None:
+    """An accidental empty group cannot turn into a fabric-wide override."""
+    planner, recorder = _planner()
+
+    with pytest.raises(InterfaceWorkflowValidationError, match="must name at least one interface"):
+        planner.plan(
+            [
+                {
+                    "type": "ethernet_dot1q_tunnel_host",
+                    "state": state,
+                    "config": [{"switch_ip": "192.0.2.1", "interface_names": []}],
+                }
+            ]
+        )
+
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced"])
+@pytest.mark.parametrize("source_policy,mode", [("accessHost", "access"), ("trunkHost", "trunk"), ("routedHost", "routed")])
+def test_dot1q_transition_accepts_existing_nx_host_policies(state: str, source_policy: str, mode: str) -> None:
+    """Dot1q uses the same guarded destination-family transition as other hosts."""
+    current = _wire_interface("Ethernet1/1", "ethernet", source_policy, mode=mode, description="configured host")
+    planner, recorder = _planner(
+        responses=[{"interfaces": [current]}],
+        summary_responses={"SERIAL1": {"interfaces": [_summary_row(current, "SERIAL1")]}},
+    )
+
+    plan = planner.plan([{"type": "ethernet_dot1q_tunnel_host", "state": state, "config": [_ethernet("192.0.2.1")]}])
+
+    transition = plan.resources[0].transitions[0]
+    assert transition.from_policy_type == source_policy
+    assert transition.to_policy_type == "dot1qTunnelHost"
+    assert plan.mutation_count == 1
+    assert plan.request_stats["interface_inventory_gets"] == 1
+    assert plan.request_stats["interface_summary_gets"] == 1
+    assert all(call["verb"] == HttpVerbEnum.GET for call in recorder.calls)
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced"])
+@pytest.mark.parametrize(
+    "resource_type,policy_type",
+    [
+        ("ethernet_access", "accessHost"),
+        ("ethernet_trunk_host", "trunkHost"),
+        ("ethernet_routed", "routedHost"),
+    ],
+)
+def test_existing_ethernet_families_transition_out_of_dot1q(state: str, resource_type: str, policy_type: str) -> None:
+    """Registering dot1q does not remove existing host transition paths."""
+    current = _wire_interface("Ethernet1/1", "ethernet", "dot1qTunnelHost", mode="dot1qTunnel", accessVlan=150)
+    planner, recorder = _planner(
+        responses=[{"interfaces": [current]}],
+        summary_responses={"SERIAL1": {"interfaces": [_summary_row(current, "SERIAL1")]}},
+    )
+    if resource_type == "ethernet_routed":
+        config = {
+            "switch_ip": "192.0.2.1",
+            "interface_name": "Ethernet1/1",
+            "config_data": {"network_os": {"network_os_type": "nx-os", "policy": {"ip": "198.51.100.1", "prefix": 30}}},
+        }
+    else:
+        config = _ethernet("192.0.2.1", trunk=resource_type == "ethernet_trunk_host")
+
+    plan = planner.plan([{"type": resource_type, "state": state, "config": [config]}])
+
+    transition = plan.resources[0].transitions[0]
+    assert transition.from_policy_type == "dot1qTunnelHost"
+    assert transition.to_policy_type == policy_type
+    assert plan.mutation_count == 1
+    assert all(call["verb"] == HttpVerbEnum.GET for call in recorder.calls)
+
+
+@pytest.mark.parametrize(
+    "policy_type,network_os_type",
+    [
+        ("iosXeTrunkHost", "ios-xe"),
+        ("iosXeRoutedHost", "ios-xe"),
+        ("foreignHost", "ios-xr"),
+        ("foreignHost", "sonic"),
+        ("foreignHost", "apic"),
+        ("foreignHost", "other"),
+    ],
+)
+@pytest.mark.parametrize("state", ["merged", "replaced", "deleted"])
+def test_dot1q_rejects_observed_non_nx_os_interfaces_before_policy_rewrite(policy_type: str, network_os_type: str, state: str) -> None:
+    """Identifier-only deletes must not enter another platform's reset path."""
+    current = _wire_interface("Ethernet1/1", "ethernet", policy_type, network_os_type=network_os_type, adminState=True, speed="auto")
+    planner, recorder = _planner(responses=[{"interfaces": [current]}])
+    config = {"switch_ip": "192.0.2.1", "interface_names": ["Ethernet1/1"]} if state == "deleted" else _ethernet("192.0.2.1")
+
+    with pytest.raises(InterfaceWorkflowValidationError, match="supports NX-OS only"):
+        planner.plan([{"type": "ethernet_dot1q_tunnel_host", "state": state, "config": [config]}])
+
+    assert len(recorder.calls) == 1
+    assert recorder.calls[0]["verb"] == HttpVerbEnum.GET
+
+
+@pytest.mark.parametrize("platform", [PlatformType.IOS_XE, PlatformType.IOS_XR, PlatformType.SONIC, PlatformType.APIC, PlatformType.OTHER])
+@pytest.mark.parametrize("state", ["merged", "replaced", "deleted"])
+def test_dot1q_rejects_non_nx_os_switch_when_interface_is_absent(platform: PlatformType, state: str) -> None:
+    """Cached platform evidence also protects an absent identifier-only target."""
+    planner, recorder = _planner(responses=[{"interfaces": []}])
+    planner.fabric_context._platform_map = {"192.0.2.1": platform, "192.0.2.2": PlatformType.NX_OS}
+    config = {"switch_ip": "192.0.2.1", "interface_names": ["Ethernet1/1"]} if state == "deleted" else _ethernet("192.0.2.1")
+
+    with pytest.raises(InterfaceWorkflowValidationError, match="supports NX-OS only"):
+        planner.plan([{"type": "ethernet_dot1q_tunnel_host", "state": state, "config": [config]}])
+
+    assert len(recorder.calls) == 1
+
+
+@pytest.mark.parametrize("member_policy", ["dot1qTunnelPoMember", "dot1qTunnelVpcMember", "dot1qTunnelVpcPoMember"])
+def test_dot1q_refuses_member_policy_transitions_before_summary(member_policy: str) -> None:
+    """The new family owns Ethernet hosts, not dot1q aggregate members."""
+    current = _wire_interface("Ethernet1/1", "ethernet", member_policy, portChannelId=10)
+    current["operData"] = {"portChannelId": 10}
+    planner, recorder = _planner(responses=[{"interfaces": [current]}])
+
+    with pytest.raises(InterfaceWorkflowValidationError, match="member of port-channel 10"):
+        planner.plan([{"type": "ethernet_dot1q_tunnel_host", "state": "replaced", "config": [_ethernet("192.0.2.1")]}])
+
+    assert len(recorder.calls) == 1
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "deleted"])
+def test_dot1q_refuses_fabric_owned_ethernet_policy(state: str) -> None:
+    """A physical dot1q request cannot overwrite or reset an underlay link."""
+    current = _wire_interface("Ethernet1/1", "ethernet", "numbered", mode="routed", ip="198.51.100.1", prefix=30)
+    planner, recorder = _planner(
+        responses=[{"interfaces": [current]}],
+        summary_responses={"SERIAL1": {"interfaces": [_summary_row(current, "SERIAL1")]}},
+    )
+    config = {"switch_ip": "192.0.2.1", "interface_names": ["Ethernet1/1"]} if state == "deleted" else _ethernet("192.0.2.1")
+
+    with pytest.raises(InterfaceWorkflowValidationError, match="system policy 'numbered'"):
+        planner.plan([{"type": "ethernet_dot1q_tunnel_host", "state": state, "config": [config]}])
+
+    assert all(call["verb"] == HttpVerbEnum.GET for call in recorder.calls)
+
+
+def test_dot1q_override_resets_only_omitted_host_policies(monkeypatch) -> None:
+    """A fabric-wide dot1q override leaves other hosts and member policies alone."""
+    dot1q = _wire_interface("Ethernet1/1", "ethernet", "dot1qTunnelHost", mode="dot1qTunnel", accessVlan=150)
+    unrelated = [
+        _wire_interface("Ethernet1/2", "ethernet", "accessHost", accessVlan=10),
+        _wire_interface("Ethernet1/3", "ethernet", "trunkHost", allowedVlans="10-20"),
+        _wire_interface("Ethernet1/4", "ethernet", "dot1qTunnelPoMember", portChannelId=10),
+        _wire_interface("Ethernet1/5", "ethernet", "dot1qTunnelVpcMember", portChannelId=20),
+        _wire_interface("Ethernet1/6", "ethernet", "dot1qTunnelVpcPoMember", portChannelId=30),
+    ]
+    planner, recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
+        responses=[{"interfaces": [dot1q, *unrelated]}, {"interfaces": []}],
+    )
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_fabric_link_endpoints", lambda _self: {})
+
+    plan = planner.plan([{"type": "ethernet_dot1q_tunnel_host", "state": "overridden", "config": []}])
+
+    assert plan.target_switch_ids == ("SERIAL1", "SERIAL2")
+    assert [model.interface_name for model in plan.resources[0].operations.deletes] == ["Ethernet1/1"]
+    assert len(plan.resources[0].before) == 1
+    assert plan.request_stats["interface_inventory_gets"] == 2
+    assert len(recorder.calls) == 2
+
+
+@pytest.mark.parametrize("platform", [PlatformType.IOS_XE, PlatformType.IOS_XR, PlatformType.SONIC, PlatformType.APIC, PlatformType.OTHER])
+@pytest.mark.parametrize("retain_primary", [False, True])
+def test_dot1q_override_rejects_non_nx_os_omitted_targets(platform: PlatformType, retain_primary: bool) -> None:
+    """Empty and partial overrides validate switch evidence for omitted resets."""
+    primary = _wire_interface("Ethernet1/1", "ethernet", "dot1qTunnelHost", mode="dot1qTunnel", accessVlan=10)
+    omitted = _wire_interface("Ethernet1/40", "ethernet", "dot1qTunnelHost", mode="dot1qTunnel", accessVlan=150)
+    planner, recorder = _planner(responses=[{"interfaces": [primary]}, {"interfaces": [omitted]}])
+    planner.fabric_context._platform_map = {"192.0.2.1": PlatformType.NX_OS, "192.0.2.2": platform}
+    desired = [_ethernet("192.0.2.1")] if retain_primary else []
+
+    with pytest.raises(InterfaceWorkflowValidationError, match=r"supports NX-OS only; 192\.0\.2\.2/Ethernet1/40"):
+        planner.plan([{"type": "ethernet_dot1q_tunnel_host", "state": "overridden", "config": desired}])
+
+    assert len(recorder.calls) == 2
+    assert all(call["verb"] == HttpVerbEnum.GET for call in recorder.calls)
+
+
+def test_dot1q_override_leaves_unrelated_non_nx_os_interfaces_untouched(monkeypatch) -> None:
+    """The platform guard applies to selected dot1q hosts, not every fabric row."""
+    dot1q = _wire_interface("Ethernet1/40", "ethernet", "dot1qTunnelHost", mode="dot1qTunnel", accessVlan=150)
+    unrelated = _wire_interface("GigabitEthernet1/0/1", "ethernet", "iosXeRoutedHost", network_os_type="ios-xe")
+    planner, recorder = _planner(responses=[{"interfaces": [dot1q]}, {"interfaces": [unrelated]}])
+    planner.fabric_context._platform_map = {"192.0.2.1": PlatformType.NX_OS, "192.0.2.2": PlatformType.IOS_XE}
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_fabric_link_endpoints", lambda _self: {})
+
+    plan = planner.plan([{"type": "ethernet_dot1q_tunnel_host", "state": "overridden", "config": []}])
+
+    assert [(item.switch_ip, item.interface_name) for item in plan.resources[0].operations.deletes] == [("192.0.2.1", "Ethernet1/40")]
+    assert plan.request_stats["interface_inventory_gets"] == 2
+    assert len(recorder.calls) == 2
+
+
+def test_dot1q_absent_delete_keeps_unknown_platform_metadata_tolerance() -> None:
+    """Missing platform metadata alone does not turn a safe no-op into a failure."""
+    planner, recorder = _planner(responses=[{"interfaces": []}])
+    planner.fabric_context._platform_map = {"192.0.2.1": None, "192.0.2.2": None}
+
+    plan = planner.plan(
+        [
+            {
+                "type": "ethernet_dot1q_tunnel_host",
+                "state": "deleted",
+                "config": [{"switch_ip": "192.0.2.1", "interface_names": ["Ethernet1/1"]}],
+            }
+        ]
+    )
+
+    assert plan.changed is False
+    assert plan.mutation_count == 0
+    assert len(recorder.calls) == 1
+
+
+def _xe_tombstone(name: str, interface_type: str) -> dict[str, Any]:
+    """Return the IOS-XE `interface_delete` row as ND 4.2.1.10 listed it on a Catalyst 9000v (lab capture 2026-11-10, issue #688)."""
+    return {
+        "configData": {
+            "networkOS": {
+                "networkOSType": "ios-xe",
+                "policy": {"policyType": "userDefined", "templateConfig": {"ReadOnlyOnEdit": True}, "templateName": "interface_delete"},
+            }
+        },
+        "interfaceName": name,
+        "interfaceType": interface_type,
+        "operData": {"adminStatus": "up", "operationalStatus": "up", "portChannelId": -1},
+        "switchId": "SERIAL1",
+    }
+
+
+def _xe_preview(name: str, running: str, pending: str, expected: str, expected_lines: int) -> dict[str, Any]:
+    """Return an `interfaceActions/preview` body in the shape ND 4.2.1.10 returned for an IOS-XE tombstone (issue #688)."""
+    return {
+        "configurationDiffs": [
+            {
+                "adminStatus": "up",
+                "combinedConfigs": [
+                    {"config": running, "configType": "RUNNING", "lines": len(running.splitlines())},
+                    {"config": pending, "configType": "PENDING", "lines": len(pending.splitlines())},
+                    {"config": expected, "configType": "EXPECTED", "lines": expected_lines},
+                ],
+                "fabricName": "fabric_1",
+                "interfaceName": name,
+                "message": "",
+                "operationalStatus": "up",
+                "status": "success",
+                "switchId": "SERIAL1",
+                "switchName": "C1_LE1",
+            }
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    "family,requested,wire_name,interface_type,running,pending,expected,expected_lines,proof_published",
+    [
+        (
+            "loopback",
+            "loopback206",
+            "Loopback206",
+            "loopback",
+            "interface Loopback206\r\n ip address 10.100.206.1 255.255.255.255\r\nend\r\n",
+            "no interface Loopback206\n",
+            "<font color='red'><strike>interface Loopback206\n</strike></font>",
+            2,
+            True,
+        ),
+        (
+            "svi",
+            "vlan982",
+            "Vlan982",
+            "svi",
+            "interface Vlan982\r\n ip address 10.99.82.1 255.255.255.0\r\n no ip redirects\r\n no ipv6 redirects\r\nend\r\n",
+            "no interface Vlan982\nno vlan 982\n",
+            "<font color='red'><strike>interface vlan982\n</strike></font><font color='red'><strike>vlan 982\n</strike></font>",
+            3,
+            False,
+        ),
+    ],
+)
+def test_deleted_ios_xe_logical_tombstone_replays_staged_removal(
+    monkeypatch, family, requested, wire_name, interface_type, running, pending, expected, expected_lines, proof_published
+) -> None:
+    """
+    # Summary
+
+    Verify a loopback or SVI deletion staged on IOS-XE is replayed as a staged delete target instead of failing safety validation (issue #688).
+
+    ## Test
+
+    - ND lists the canonical-case `userDefined` / `interface_delete` tombstone with `networkOSType` `ios-xe`
+    - The scoped preview shows the running header and the pending `no interface` (plus `no vlan` for the SVI)
+    - `plan()` reports no mutation, names the interface as a staged delete target, and requests no interface summary
+    - The strict current-observation proof is published only when the expected CLI is one struck-through block
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan()
+    - InterfaceWorkflowPlanner._staged_logical_delete_echo()
+    - InterfaceWorkflowPlanner._record_current_logical_deletion()
+    """
+    tombstone = _xe_tombstone(wire_name, interface_type)
+    preview = _xe_preview(wire_name, running, pending, expected, expected_lines)
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: preview)
+    planner, recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": [tombstone]}])
+
+    plan = planner.plan([{"type": family, "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": requested}]}])
+
+    assert not plan.changed
+    assert plan.staged_delete_targets == ((requested, "SERIAL1"),)
+    assert [proof.interface_name for proof in plan.logical_staged_deletions] == ([requested] if proof_published else [])
+    assert not any("/interfacesSummary" in str(call.get("path")) for call in recorder.calls)
+
+
+def test_deleted_ios_xe_tombstone_with_foreign_pending_command_is_not_replayed(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the IOS-XE tombstone replay keeps the exact-preview requirement: any pending command beyond the removal refuses the replay.
+
+    ## Test
+
+    - ND lists an IOS-XE loopback tombstone
+    - The scoped preview carries an extra pending command after `no interface`
+    - `_staged_logical_delete_echo()` returns False
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner._staged_logical_delete_echo()
+    """
+    tombstone = _xe_tombstone("Loopback206", "loopback")
+    preview = _xe_preview(
+        "Loopback206",
+        "interface Loopback206\r\nend\r\n",
+        "no interface Loopback206\n",
+        "<font color='red'><strike>interface Loopback206\n</strike></font>",
+        2,
+    )
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: preview)
+    planner, _recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": [tombstone]}])
+    plan = planner.plan([{"type": "loopback", "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": "loopback206"}]}])
+    assert plan.staged_delete_targets == (("loopback206", "SERIAL1"),)
+
+    preview["configurationDiffs"][0]["combinedConfigs"][1]["config"] += "interface GigabitEthernet1/0/7\nshutdown\n"
+
+    assert not planner._staged_logical_delete_echo(
+        plan.resources[0], next(iter(plan.resources[0].proposed)), (("SERIAL1", tombstone),), planner._inventory(), set()
+    )
+
+
+def test_deleted_ios_xe_port_channel_tombstone_is_not_replayed(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the IOS-XE widening stops at loopback and SVI: the port-channel member validation is NX-OS CLI, so an IOS-XE port-channel tombstone is not replayed.
+
+    ## Test
+
+    - ND lists an IOS-XE port-channel tombstone with an exact pending removal
+    - `_staged_logical_delete_echo()` returns False without requesting a preview
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner._staged_logical_delete_echo()
+    """
+    tombstone = _xe_tombstone("Port-channel21", "portChannel")
+    previews: list[Any] = []
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, payload: previews.append(payload))
+    planner, _recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": [tombstone]}])
+    resources = planner._validate_resource_groups(
+        [{"type": "port_channel_routed", "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": "port-channel21"}]}]
+    )
+    _index, adapter, _state, proposed = resources[0]
+    resource = SimpleNamespace(state="deleted", adapter=adapter, orchestrator=None, resource_index=0, resource_type="port_channel_routed")
+
+    assert not planner._staged_logical_delete_echo(resource, next(iter(proposed)), (("SERIAL1", tombstone),), {}, {("SERIAL1", "21")})
+    assert not previews
+
+
+def _nothing_pending_preview(name: str) -> dict[str, Any]:
+    """Return an `interfaceActions/preview` body that succeeds with zero pending lines (lab capture 2026-11-10, ND 4.2.1.10, issue #688)."""
+    return {
+        "configurationDiffs": [
+            {
+                "adminStatus": "up",
+                "combinedConfigs": [{"config": "", "configType": "PENDING", "lines": 0}, {"config": "", "configType": "EXPECTED", "lines": 0}],
+                "fabricName": "fabric_1",
+                "interfaceName": name,
+                "message": "",
+                "operationalStatus": "up",
+                "status": "success",
+                "switchId": "SERIAL1",
+                "switchName": "C1_LE1",
+            }
+        ]
+    }
+
+
+def _policyless_row(name: str, interface_type: str, network_os_type: str) -> dict[str, Any]:
+    """Return a loopback or SVI row as ND lists it without a policy (`mode: unknown`, stale `operData`)."""
+    return {
+        "configData": {"mode": "unknown", "networkOS": {"networkOSType": network_os_type}},
+        "interfaceName": name,
+        "interfaceType": interface_type,
+        "operData": {"adminStatus": "up", "ipAddress": "10.100.207.1/32", "operationalStatus": "up"},
+        "switchId": "SERIAL1",
+    }
+
+
+@pytest.mark.parametrize(
+    "family,name,interface_type,network_os_type",
+    [
+        ("loopback", "loopback207", "loopback", "nx-os"),
+        ("svi", "vlan983", "svi", "nx-os"),
+        ("loopback", "Loopback207", "loopback", "ios-xe"),
+        ("svi", "Vlan1", "svi", "ios-xe"),
+    ],
+)
+def test_deleted_policyless_logical_row_is_already_absent(monkeypatch, family, name, interface_type, network_os_type) -> None:
+    """
+    # Summary
+
+    Verify a loopback or SVI row that carries no policy is treated as already absent by `state: deleted`, as the standalone modules do (issue #688).
+
+    ## Test
+
+    - ND lists the interface with `mode: unknown`, no `policy`, and stale `operData` (the row it keeps after a deployed removal)
+    - The scoped preview of that exact name succeeds and reports zero pending lines
+    - `plan()` reports no mutation, no staged delete target, and raises no safety validation error
+    - Exactly one preview is requested for the row, and no interface summary
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan()
+    - InterfaceWorkflowPlanner._staged_logical_delete_echo()
+    """
+    row = _policyless_row(name, interface_type, network_os_type)
+    previews: list[Any] = []
+
+    def preview(_self, payload):
+        previews.append(payload)
+        return _nothing_pending_preview(name)
+
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", preview)
+    planner, recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": [row]}])
+
+    plan = planner.plan([{"type": family, "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": name.lower()}]}])
+
+    assert not plan.changed
+    assert not plan.staged_delete_targets
+    assert not plan.resources[0].operations.deletes
+    assert previews == [{"interfaces": [{"interfaceName": name.lower(), "switchId": "SERIAL1"}]}]
+    assert len(recorder.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "family,requested,wire_name,interface_type,network_os_type,running,pending",
+    [
+        ("loopback", "loopback207", "loopback207", "loopback", "nx-os", "interface loopback207\n  ip address 10.100.207.1/32\n", "no interface loopback207\n"),
+        ("svi", "vlan983", "Vlan983", "svi", "ios-xe", "interface Vlan983\r\n no ip address\r\nend\r\n", "no interface Vlan983\nno vlan 983\n"),
+    ],
+)
+def test_deleted_policyless_logical_row_with_pending_removal_is_staged(
+    monkeypatch, family, requested, wire_name, interface_type, network_os_type, running, pending
+) -> None:
+    """
+    # Summary
+
+    Verify a policy-less loopback or SVI row whose removal is still pending is named as a staged delete target, whatever the switch sync status says.
+
+    ## Test
+
+    - ND lists the interface without a policy (a removal staged before ND discovered the interface)
+    - The scoped preview shows the running header and the pending `no interface` (plus `no vlan` for the SVI)
+    - The switch inventory carries no `configSyncStatus`
+    - `plan()` reports no mutation and names the interface as a staged delete target, so the coordinator deploys it
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan()
+    - InterfaceWorkflowPlanner._staged_logical_delete_echo()
+    """
+    row = _policyless_row(wire_name, interface_type, network_os_type)
+    preview = _xe_preview(wire_name, running, pending, "", 0)
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: preview)
+    planner, recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": [row]}])
+
+    plan = planner.plan([{"type": family, "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": requested}]}])
+
+    assert not plan.changed
+    assert plan.staged_delete_targets == ((requested, "SERIAL1"),)
+    assert not plan.logical_staged_deletions
+    assert not plan.resources[0].operations.deletes
+    assert not any("/interfacesSummary" in str(call.get("path")) for call in recorder.calls)
+
+
+@pytest.mark.parametrize(
+    "pending",
+    ["no interface loopback207\ninterface Ethernet1/7\nshutdown\n", "interface loopback207\n  ip address 10.100.207.9/32\n"],
+)
+def test_deleted_policyless_logical_row_with_foreign_pending_command_is_rejected(monkeypatch, pending) -> None:
+    """
+    # Summary
+
+    Verify a policy-less loopback row is neither skipped nor deployed when its preview carries pending commands other than its own removal.
+
+    ## Test
+
+    - ND lists the loopback without a policy
+    - The scoped preview carries a pending command that is not the removal of that interface
+    - `plan()` raises `InterfaceWorkflowValidationError` naming the interface
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan()
+    - InterfaceWorkflowPlanner._staged_logical_delete_echo()
+    """
+    row = _policyless_row("loopback207", "loopback", "nx-os")
+    preview = _xe_preview("loopback207", "interface loopback207\n", pending, "", 0)
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: preview)
+    planner, _recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": [row]}])
+
+    with pytest.raises(InterfaceWorkflowValidationError, match="cannot delete loopback207: ND lists it without a policy"):
+        planner.plan([{"type": "loopback", "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": "loopback207"}]}])
+
+
+def test_deleted_policyless_port_channel_row_still_fails_safety_validation() -> None:
+    """
+    # Summary
+
+    Verify the policy-less exemption is limited to loopback and SVI: a policy-less port-channel row keeps failing safety validation.
+
+    ## Test
+
+    - ND lists a port-channel with no `policy`
+    - `plan()` raises `InterfaceWorkflowValidationError` naming the missing policy type
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan()
+    - InterfaceWorkflowPlanner._candidate_safety_errors()
+    """
+    row = {
+        "configData": {"mode": "unknown", "networkOS": {"networkOSType": "nx-os"}},
+        "interfaceName": "port-channel21",
+        "interfaceType": "portChannel",
+        "switchId": "SERIAL1",
+    }
+    planner, _recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1"},
+        responses=[{"interfaces": [row]}],
+        summary_responses={"SERIAL1": {"interfaces": [{"interfaceName": "port-channel21", "interfaceType": "portChannel", "switchId": "SERIAL1"}]}},
+    )
+    _set_non_vpc_topology(planner)
+
+    with pytest.raises(InterfaceWorkflowValidationError, match="the current policy type is missing"):
+        planner.plan([{"type": "port_channel_routed", "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": "port-channel21"}]}])
+
+
+@pytest.mark.parametrize(
+    "family,requested,wire_name,interface_type",
+    [("loopback", "loopback206", "Loopback206", "loopback"), ("svi", "vlan982", "Vlan982", "svi")],
+)
+def test_deleted_logical_tombstone_with_nothing_pending_is_already_absent(monkeypatch, family, requested, wire_name, interface_type) -> None:
+    """
+    # Summary
+
+    Verify a tombstone ND still lists just after its removal was deployed is treated as already absent (issue #688).
+
+    ## Test
+
+    - ND lists the `userDefined` / `interface_delete` tombstone for a few seconds after the deploy that pushed `no interface`
+    - The scoped preview succeeds and reports zero pending lines (lab capture 2026-11-10, ND 4.2.1.10)
+    - `plan()` reports no mutation and no staged delete target, and requests no interface summary
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan()
+    - InterfaceWorkflowPlanner._staged_logical_delete_echo()
+    """
+    tombstone = _xe_tombstone(wire_name, interface_type)
+    preview = {
+        "configurationDiffs": [
+            {
+                "adminStatus": "up",
+                "combinedConfigs": [{"config": "", "configType": "PENDING", "lines": 0}, {"config": "", "configType": "EXPECTED", "lines": 0}],
+                "fabricName": "fabric_1",
+                "interfaceName": wire_name,
+                "message": "",
+                "operationalStatus": "up",
+                "status": "success",
+                "switchId": "SERIAL1",
+                "switchName": "C1_LE1",
+            }
+        ]
+    }
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: preview)
+    planner, recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": [tombstone]}])
+
+    plan = planner.plan([{"type": family, "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": requested}]}])
+
+    assert not plan.changed
+    assert not plan.staged_delete_targets
+    assert not plan.logical_staged_deletions
+    assert not plan.resources[0].operations.deletes
+
+
+# =============================================================================
+# Test: MPLS Handoff precondition reaches the planner's safety hook (PR #596)
+# =============================================================================
+
+HANDOFF_OFF_PLAN = r"MPLS Handoff is disabled on fabric 'fabric_1'; mplsLoopback requires it for loopback207 \(192\.0\.2\.1\)"
+
+
+def _mpls_loopback(switch_ip: str, name: str = "loopback207") -> dict[str, Any]:
+    return _loopback(switch_ip, name, policy_type="mplsLoopback", policy={"ip": "10.3.3.1/32"})
+
+
+def test_check_mode_planning_rejects_new_mpls_loopback_when_handoff_is_disabled() -> None:
+    """The planner's safety hook applies the MPLS Handoff precondition, so a dry run refuses what normal execution refuses."""
+    planner, recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": []}])
+    planner.fabric_context._fabric_details = {"name": "fabric_1", "management": {"type": "vxlanIbgp", "mplsHandoff": False}}
+
+    with pytest.raises(InterfaceWorkflowValidationError, match=HANDOFF_OFF_PLAN):
+        planner.plan([{"type": "loopback", "state": "merged", "config": [_mpls_loopback("192.0.2.1")]}])
+
+    assert len(recorder.calls) == 1
+    assert {getattr(call["verb"], "value", call["verb"]) for call in recorder.calls} == {"GET"}
+
+
+def test_check_mode_planning_rejects_mpls_conversion_when_handoff_is_disabled() -> None:
+    """A `replaced` conversion of a plain loopback to `mplsLoopback` is refused by the same hook, before any write."""
+    current = _wire_loopback("loopback207", "loopback", ip="10.3.3.1/32")
+    planner, recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1"},
+        responses=[{"interfaces": [current]}],
+        summary_responses={"SERIAL1": {"interfaces": [_summary_row(current, "SERIAL1")]}},
+    )
+    planner.fabric_context._fabric_details = {"name": "fabric_1", "management": {"type": "vxlanIbgp", "mplsHandoff": False}}
+
+    with pytest.raises(InterfaceWorkflowValidationError, match=HANDOFF_OFF_PLAN):
+        planner.plan([{"type": "loopback", "state": "replaced", "config": [_mpls_loopback("192.0.2.1")]}])
+
+    assert len(recorder.calls) == 1
+    assert {getattr(call["verb"], "value", call["verb"]) for call in recorder.calls} == {"GET"}
+
+
+def test_check_mode_planning_keeps_an_unchanged_mpls_loopback_a_no_op() -> None:
+    """An `mplsLoopback` that already is one plans as unchanged and never fetches the fabric body (the recorder holds no such response)."""
+    current = _wire_loopback("loopback207", "mplsLoopback", ip="10.3.3.1/32", adminState=True, dciRoutingProtocol="isis", dciRoutingTag="MPLS_UNDERLAY")
+    planner, recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": [current]}])
+
+    plan = planner.plan([{"type": "loopback", "state": "merged", "config": [_mpls_loopback("192.0.2.1")]}])
+
+    assert plan.changed is False
+    assert len(recorder.calls) == 1
+
+
+@pytest.mark.parametrize("family", ["port_channel_dot1q_tunnel_host", "vpc_dot1q_tunnel"])
+@pytest.mark.parametrize("state", ["merged", "replaced"])
+def test_dot1q_aggregate_create_uses_one_cached_inventory_per_switch(family, state):
+    """New parent families use the shared snapshot and never deploy during planning."""
+    paired = family == "vpc_dot1q_tunnel"
+    planner, recorder = _planner(vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")} if paired else None)
+    planner.rest_send_factory = _versioned_rest_send_factory("4.3.1.175")
+    configs = (
+        [_vpc("192.0.2.1", peer1_members=["Ethernet1/10"], peer2_members=["Ethernet1/10"])]
+        if paired
+        else [_port_channel(address, "port-channel12", ["Ethernet1/10"]) for address in ("192.0.2.1", "192.0.2.2")]
+    )
+    plan = planner.plan([{"type": family, "state": state, "config": configs}])
+    assert len(plan.resources[0].operations.creates) == (1 if paired else 2)
+    assert plan.request_stats["interface_inventory_gets"] == 2
+    assert all(call["verb"] == HttpVerbEnum.GET for call in recorder.calls)
+    assert {item.config_data.network_os.policy.policy_type for item in plan.resources[0].operations.creates} == {
+        "dot1qTunnelVpc" if paired else "dot1qTunnelPoHost"
+    }
+
+
+@pytest.mark.parametrize("family,name", [("port_channel_dot1q_tunnel_host", "port-channel12"), ("vpc_dot1q_tunnel", "vpc12")])
+def test_dot1q_aggregate_identifier_delete_rejects_non_nx_os_inventory(family, name):
+    current = _wire_interface(name, "vpc" if family.startswith("vpc") else "portChannel", "foreignPolicy", network_os_type="ios-xe")
+    planner, _recorder = _planner(
+        responses=[{"interfaces": [current]}, {"interfaces": [current]}],
+        vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")} if family.startswith("vpc") else None,
+    )
+    with pytest.raises(InterfaceWorkflowValidationError, match="supports NX-OS only"):
+        planner.plan([{"type": family, "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": name}]}])
+
+
+@pytest.mark.parametrize("with_member", [False, True, "implicit_default", "explicit1500", "explicit9000", "unproven_mode", "old_family"])
+def test_dot1q_port_channel_staged_delete_publishes_exact_current_receipt(monkeypatch, with_member):
+    """A retry can recognize an accepted parent removal without deleting it twice."""
+    from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_coordinator import InterfaceWorkflowCoordinator
+
+    name = "port-channel922"
+    tombstone = {
+        "switchId": "SERIAL1",
+        "interfaceName": name,
+        "interfaceType": "portChannel",
+        "configData": {"networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "userDefined", "templateName": "interface_delete"}}},
+    }
+    preview = {
+        "configurationDiffs": [
+            {
+                "switchId": "SERIAL1",
+                "interfaceName": name,
+                "status": "success",
+                "combinedConfigs": [
+                    {"configType": "running", "config": f"interface {name}\n switchport mode dot1q-tunnel\n", "lines": 2},
+                    {"configType": "pending", "config": f"no interface {name}\nconfigure terminal\n", "lines": 2},
+                    {"configType": "expected", "config": "", "lines": 0},
+                ],
+            }
+        ],
+    }
+    inventory = [tombstone]
+    if with_member:
+        member = _wire_interface("Ethernet1/46", "ethernet", "trunkHost", mode="trunk", allowedVlans="none")
+        member["switchId"] = "SERIAL1"
+        member["operData"] = {"portChannelId": 922}
+        inventory.append(member)
+        preview["configurationDiffs"][0]["combinedConfigs"][0]["config"] += (
+            "interface Ethernet1/46\n channel-group 922 mode active\n mtu 9216\n" " spanning-tree bpdufilter enable\n switchport mode dot1q-tunnel\n"
+        )
+        if with_member == "implicit_default":
+            preview["configurationDiffs"][0]["combinedConfigs"][0]["config"] = preview["configurationDiffs"][0]["combinedConfigs"][0]["config"].replace(
+                " mtu 9216\n", ""
+            )
+        elif with_member in {"explicit1500", "explicit9000", "unproven_mode"}:
+            current_running = preview["configurationDiffs"][0]["combinedConfigs"][0]["config"]
+            if with_member == "unproven_mode":
+                current_running = current_running.replace(" switchport mode dot1q-tunnel\n", "")
+            else:
+                current_running = current_running.replace("mtu 9216", "mtu " + with_member.removeprefix("explicit"))
+            preview["configurationDiffs"][0]["combinedConfigs"][0]["config"] = current_running
+        pending = (
+            "no interface port-channel922\ninterface Ethernet1/46\n no channel-group 922 force mode active\n"
+            " no mtu 9216\n no spanning-tree bpdufilter enable\n no switchport mode dot1q-tunnel\n"
+            " switchport\n switchport mode trunk\n switchport trunk allowed vlan none\n"
+            " spanning-tree port type edge trunk\n no shutdown\nconfigure terminal\n"
+        )
+        preview["configurationDiffs"][0]["combinedConfigs"][1].update(config=pending, lines=len(pending.splitlines()))
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: preview)
+    planner, _recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": inventory}])
+    family = "port_channel_access" if with_member == "old_family" else "port_channel_dot1q_tunnel_host"
+    request = [{"type": family, "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": name}]}]
+    if with_member in {"explicit1500", "explicit9000", "unproven_mode", "old_family"}:
+        adapter = INTERFACE_FAMILY_ADAPTERS[family]
+        desired = next(iter(adapter.validate_config(request[0]["config"], "deleted", 0)))
+        resource = SimpleNamespace(
+            state="deleted",
+            adapter=adapter,
+            resource_type=family,
+            resource_index=0,
+            orchestrator=adapter.build_orchestrator(rest_send=RestSend({"fabric_name": "fabric_1", "check_mode": True}), snapshot=planner.snapshot),
+        )
+        assert not planner._staged_logical_delete_echo(resource, desired, (("SERIAL1", tombstone),), planner._inventory(), {("SERIAL1", "922")})
+        return
+    plan = planner.plan(request)
+    assert not plan.changed
+    assert len(plan.logical_staged_deletions) == 1
+    (receipt,) = InterfaceWorkflowCoordinator._staged_deletions(plan)
+    assert receipt["type"] == "port_channel_dot1q_tunnel_host"
+    assert receipt["interface_name"] == name and receipt["switch_id"] == "SERIAL1"
+    assert receipt["status"] == "staged"
+
+
+def test_planner_shares_discovered_pairs_with_every_vpc_orchestrator():
+    """Issue #648: the pair-readiness gate must reuse the coordinator's discovered-pair read instead of fetching per orchestrator."""
+    planner, recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
+        vpc_pairs={"192.0.2.1": "SERIAL2", "192.0.2.2": "SERIAL1"},
+    )
+
+    workflow_plan = planner.plan(
+        [
+            {
+                "type": "vpc_access",
+                "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc10", "config_data": {"network_os": {"policy": {"access_vlan": 10}}}}],
+            },
+            {
+                "type": "vpc_trunk_host",
+                "config": [{"switch_ip": "192.0.2.2", "interface_name": "vpc20", "config_data": {"network_os": {"policy": {"allowed_vlans": "10-20"}}}}],
+            },
+        ]
+    )
+
+    access_orchestrator, trunk_orchestrator = (resource.orchestrator for resource in workflow_plan.resources)
+    assert access_orchestrator._discovered_pair_keys == {frozenset({"SERIAL1", "SERIAL2"})}
+    assert trunk_orchestrator._discovered_pair_keys is access_orchestrator._discovered_pair_keys
+    assert all("vpcPairs" not in request["path"] for request in recorder.calls)
+
+
+def test_planner_without_discovered_pairs_rejects_intent_only_vpc_pair():
+    """Issue #648: a vPC pair missing from the discovered set fails the plan before any mutation."""
+    planner, _recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
+        vpc_pairs={"192.0.2.1": "SERIAL2", "192.0.2.2": "SERIAL1"},
+    )
+    planner.vpc_discovered_pairs = set()
+
+    with pytest.raises(InterfaceWorkflowValidationError, match=r"not discovered on the switches.*nd_manage_vpc_pair"):
+        planner.plan(
+            [
+                {
+                    "type": "vpc_access",
+                    "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc10", "config_data": {"network_os": {"policy": {"access_vlan": 10}}}}],
+                }
+            ]
+        )
+
+
+def test_planner_stages_vpc_on_undiscovered_pair_when_the_workflow_does_not_deploy():
+    """A staging-only workflow passes no discovered set: the gate does not apply and no orchestrator reads the view itself."""
+    planner, recorder = _planner(
+        switches={"192.0.2.1": "SERIAL1", "192.0.2.2": "SERIAL2"},
+        vpc_pairs={"192.0.2.1": "SERIAL2", "192.0.2.2": "SERIAL1"},
+    )
+    planner.vpc_discovered_pairs = None
+
+    workflow_plan = planner.plan(
+        [
+            {
+                "type": "vpc_access",
+                "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc10", "config_data": {"network_os": {"policy": {"access_vlan": 10}}}}],
+            }
+        ]
+    )
+
+    assert workflow_plan.changed is True
+    assert workflow_plan.resources[0].orchestrator._discovered_pair_keys is None
+    assert all("vpcPairs" not in request["path"] for request in recorder.calls)
+
+
+@pytest.mark.parametrize("deploys", [True, False])
+def test_planner_gates_unchanged_staged_vpc_only_when_the_workflow_deploys(deploys: bool):
+    """A deploying workflow ships staged vPC intent it does not mutate, so an unchanged vPC on an undiscovered pair is refused too."""
+    policy = {"mode": "trunk", "allowedVlans": "10-20"}
+    planner, _recorder = _planner(
+        responses=[
+            {"interfaces": [_wire_interface("vpc10", "vpc", "trunkVpcHost", **policy)]},
+            {"interfaces": [_wire_interface("vpc10", "vpc", "trunkVpcHost", **policy)]},
+        ],
+        vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")},
+    )
+    planner.vpc_discovered_pairs = set() if deploys else None
+    resources = [{"type": "vpc_trunk_host", "state": "merged", "config": [_vpc("192.0.2.1", trunk=True)]}]
+
+    if deploys:
+        with pytest.raises(InterfaceWorkflowValidationError, match=r"not discovered on the switches.*nd_manage_vpc_pair"):
+            planner.plan(resources)
+    else:
+        assert planner.plan(resources).changed is False

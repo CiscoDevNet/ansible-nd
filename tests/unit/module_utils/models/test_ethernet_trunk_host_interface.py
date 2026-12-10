@@ -37,10 +37,10 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.etherne
     EthernetTrunkHostInterfaceModel,
     EthernetTrunkHostNetworkOSModel,
     EthernetTrunkHostPolicyModel,
-    EthernetTrunkHostVlanMappingEntryModel,
     XeEthernetTrunkHostNetworkOSModel,
     XeEthernetTrunkHostPolicyModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.models.nested import VlanMappingEntryModel
 from pydantic import ValidationError
 
 
@@ -124,7 +124,7 @@ SAMPLE_ANSIBLE_CONFIG = {
 
 
 # =============================================================================
-# Test: EthernetTrunkHostVlanMappingEntryModel
+# Test: VlanMappingEntryModel
 # =============================================================================
 
 
@@ -141,10 +141,10 @@ def test_ethernet_trunk_host_interface_00010():
 
     ## Classes and Methods
 
-    - EthernetTrunkHostVlanMappingEntryModel.__init__()
+    - VlanMappingEntryModel.__init__()
     """
     with does_not_raise():
-        instance = EthernetTrunkHostVlanMappingEntryModel()
+        instance = VlanMappingEntryModel()
     assert instance.customer_inner_vlan_id is None
     assert instance.customer_vlan_id is None
     assert instance.dot1q_tunnel is None
@@ -164,10 +164,10 @@ def test_ethernet_trunk_host_interface_00020():
 
     ## Classes and Methods
 
-    - EthernetTrunkHostVlanMappingEntryModel.__init__()
+    - VlanMappingEntryModel.__init__()
     """
     with does_not_raise():
-        instance = EthernetTrunkHostVlanMappingEntryModel(
+        instance = VlanMappingEntryModel(
             customer_inner_vlan_id=100,
             customer_vlan_id=["10", "20-30"],
             dot1q_tunnel=True,
@@ -192,10 +192,10 @@ def test_ethernet_trunk_host_interface_00030():
 
     ## Classes and Methods
 
-    - EthernetTrunkHostVlanMappingEntryModel.__init__()
+    - VlanMappingEntryModel.__init__()
     """
     with does_not_raise():
-        instance = EthernetTrunkHostVlanMappingEntryModel(
+        instance = VlanMappingEntryModel(
             customerInnerVlanId=100,
             customerVlanId=["10"],
             dot1qTunnel=False,
@@ -243,14 +243,14 @@ def test_ethernet_trunk_host_interface_00040(field, value, should_raise):
 
     ## Classes and Methods
 
-    - EthernetTrunkHostVlanMappingEntryModel.__init__()
+    - VlanMappingEntryModel.__init__()
     """
     if should_raise:
         with pytest.raises(ValidationError):
-            EthernetTrunkHostVlanMappingEntryModel(**{field: value})
+            VlanMappingEntryModel(**{field: value})
     else:
         with does_not_raise():
-            instance = EthernetTrunkHostVlanMappingEntryModel(**{field: value})
+            instance = VlanMappingEntryModel(**{field: value})
         assert getattr(instance, field) == value
 
 
@@ -388,12 +388,12 @@ def test_ethernet_trunk_host_interface_00130():
     """
     # Summary
 
-    Verify nested `vlan_mapping_entries` list is coerced to `EthernetTrunkHostVlanMappingEntryModel` instances.
+    Verify nested `vlan_mapping_entries` list is coerced to `VlanMappingEntryModel` instances.
 
     ## Test
 
     - Construct with a list of dicts under vlan_mapping_entries
-    - Each entry is an EthernetTrunkHostVlanMappingEntryModel
+    - Each entry is an VlanMappingEntryModel
 
     ## Classes and Methods
 
@@ -409,7 +409,7 @@ def test_ethernet_trunk_host_interface_00130():
         )
     assert instance.vlan_mapping is True
     assert len(instance.vlan_mapping_entries) == 2
-    assert isinstance(instance.vlan_mapping_entries[0], EthernetTrunkHostVlanMappingEntryModel)
+    assert isinstance(instance.vlan_mapping_entries[0], VlanMappingEntryModel)
     assert instance.vlan_mapping_entries[0].customer_inner_vlan_id == 100
     assert instance.vlan_mapping_entries[1].provider_vlan_id == 201
 
@@ -448,7 +448,7 @@ def test_ethernet_trunk_host_interface_00150(value, expected):
     """
     # Summary
 
-    Verify `_validate_allowed_vlans` accepts valid values (including 1 and 4094 boundary values) and coerces integers to strings.
+    Verify `validate_allowed_vlans` accepts valid values (including 1 and 4094 boundary values) and coerces integers to strings.
 
     ## Test
 
@@ -457,7 +457,7 @@ def test_ethernet_trunk_host_interface_00150(value, expected):
 
     ## Classes and Methods
 
-    - ethernet_trunk_host_interface._validate_allowed_vlans()
+    - types.validate_allowed_vlans()
     """
     with does_not_raise():
         instance = EthernetTrunkHostPolicyModel(allowed_vlans=value)
@@ -499,7 +499,7 @@ def test_ethernet_trunk_host_interface_00160(value):
     """
     # Summary
 
-    Verify `_validate_allowed_vlans` rejects malformed values, out-of-range ids, and reversed ranges.
+    Verify `validate_allowed_vlans` rejects malformed values, out-of-range ids, and reversed ranges.
 
     ## Test
 
@@ -508,7 +508,7 @@ def test_ethernet_trunk_host_interface_00160(value):
 
     ## Classes and Methods
 
-    - ethernet_trunk_host_interface._validate_allowed_vlans()
+    - types.validate_allowed_vlans()
     """
     with pytest.raises(ValidationError, match=r"allowed_vlans"):
         EthernetTrunkHostPolicyModel(allowed_vlans=value)
@@ -537,7 +537,7 @@ def test_ethernet_trunk_host_interface_00162(value, match):
     """
     # Summary
 
-    Verify `_validate_allowed_vlans` raises `ValueError` with a specific, actionable message identifying the failure mode (out-of-bounds id,
+    Verify `validate_allowed_vlans` raises `ValueError` with a specific, actionable message identifying the failure mode (out-of-bounds id,
     out-of-bounds range, reversed range, or shape mismatch).
 
     ## Test
@@ -546,7 +546,7 @@ def test_ethernet_trunk_host_interface_00162(value, match):
 
     ## Classes and Methods
 
-    - ethernet_trunk_host_interface._validate_allowed_vlans()
+    - types.validate_allowed_vlans()
     """
     with pytest.raises(ValidationError, match=match):
         EthernetTrunkHostPolicyModel(allowed_vlans=value)
@@ -603,7 +603,7 @@ def test_ethernet_trunk_host_interface_00170(value, should_raise):
     """
     # Summary
 
-    Verify `_validate_customer_vlan_id_list` accepts a list of VLAN id or range strings where every id is in 1..4094 and every range start <= end,
+    Verify `validate_customer_vlan_id_list` accepts a list of VLAN id or range strings where every id is in 1..4094 and every range start <= end,
     and rejects malformed entries, out-of-range values, reversed ranges, comma-joined elements, empty strings, and non-string entries.
 
     ## Test
@@ -615,14 +615,14 @@ def test_ethernet_trunk_host_interface_00170(value, should_raise):
 
     ## Classes and Methods
 
-    - ethernet_trunk_host_interface._validate_customer_vlan_id_list()
+    - types.validate_customer_vlan_id_list()
     """
     if should_raise:
         with pytest.raises(ValidationError, match=r"customer_vlan_id"):
-            EthernetTrunkHostVlanMappingEntryModel(customer_vlan_id=value)
+            VlanMappingEntryModel(customer_vlan_id=value)
     else:
         with does_not_raise():
-            instance = EthernetTrunkHostVlanMappingEntryModel(customer_vlan_id=value)
+            instance = VlanMappingEntryModel(customer_vlan_id=value)
         assert instance.customer_vlan_id == value
 
 
@@ -639,7 +639,7 @@ def test_ethernet_trunk_host_interface_00171(value, expected):
     """
     # Summary
 
-    Verify `_validate_customer_vlan_id_list` coerces JSON int entries to strings, mirroring `_validate_allowed_vlans`.
+    Verify `validate_customer_vlan_id_list` coerces JSON int entries to strings, mirroring `validate_allowed_vlans`.
     ND returns single-id VLAN values as JSON ints (e.g. `100`); without coercion `from_response()` would raise on an
     interface whose `vlanMappingEntries` echo int customer VLAN ids, breaking the query / idempotency path.
 
@@ -650,10 +650,10 @@ def test_ethernet_trunk_host_interface_00171(value, expected):
 
     ## Classes and Methods
 
-    - ethernet_trunk_host_interface._validate_customer_vlan_id_list()
+    - types.validate_customer_vlan_id_list()
     """
     with does_not_raise():
-        instance = EthernetTrunkHostVlanMappingEntryModel(customer_vlan_id=value)
+        instance = VlanMappingEntryModel(customer_vlan_id=value)
     assert instance.customer_vlan_id == expected
 
 
@@ -682,7 +682,7 @@ def test_ethernet_trunk_host_interface_00172(value, match):
     """
     # Summary
 
-    Verify `_validate_customer_vlan_id_list` raises `ValueError` with a specific, actionable message identifying the failure mode.
+    Verify `validate_customer_vlan_id_list` raises `ValueError` with a specific, actionable message identifying the failure mode.
 
     ## Test
 
@@ -690,10 +690,10 @@ def test_ethernet_trunk_host_interface_00172(value, match):
 
     ## Classes and Methods
 
-    - ethernet_trunk_host_interface._validate_customer_vlan_id_list()
+    - types.validate_customer_vlan_id_list()
     """
     with pytest.raises(ValidationError, match=match):
-        EthernetTrunkHostVlanMappingEntryModel(customer_vlan_id=value)
+        VlanMappingEntryModel(customer_vlan_id=value)
 
 
 # =============================================================================
@@ -1822,7 +1822,8 @@ def test_ethernet_trunk_host_interface_01100():
     - switch_ip is under config.options, not top-level
     - config.type == "list", elements == "dict"
     - state choices and default
-    - `network_os_type` is exposed (optional, default `nx-os`) and `policy_type` is exposed (optional, derived from `network_os_type`)
+    - `network_os_type` is exposed without an argument-spec default and `policy_type` is exposed (optional, derived from
+      `network_os_type`); the model supplies the backward-compatible `nx-os` default for configuration states
 
     ## Classes and Methods
 
@@ -1836,7 +1837,7 @@ def test_ethernet_trunk_host_interface_01100():
     assert "switch_ip" in spec["config"]["options"]
     assert spec["config"]["type"] == "list"
     assert spec["config"]["elements"] == "dict"
-    assert spec["state"]["choices"] == ["merged", "replaced", "overridden", "deleted"]
+    assert spec["state"]["choices"] == ["merged", "replaced", "overridden", "deleted", "gathered"]
     assert spec["state"]["default"] == "merged"
     # interface_type and mode are hardcoded in the Pydantic model and intentionally absent from the user-facing
     # argument spec. network_os_type / policy_type are the branch discriminators (issue #535).
@@ -1846,7 +1847,7 @@ def test_ethernet_trunk_host_interface_01100():
     assert "mode" not in config_data_spec
     network_os_spec = config_data_spec["network_os"]["options"]
     assert network_os_spec["network_os_type"]["choices"] == ["nx-os", "ios-xe"]
-    assert network_os_spec["network_os_type"]["default"] == "nx-os"
+    assert "default" not in network_os_spec["network_os_type"]
     assert network_os_spec["network_os_type"].get("required") is not True
     policy_spec = network_os_spec["policy"]["options"]
     assert policy_spec["policy_type"]["choices"] == ["trunkHost", "iosXeTrunkHost"]
@@ -2041,6 +2042,31 @@ def test_ethernet_trunk_host_interface_01200():
     assert explicit.policy_type == "iosXeTrunkHost"
 
 
+def test_ethernet_trunk_host_interface_02000():
+    """
+    Verify state choices include ``gathered`` and default is ``merged``.
+
+    ## Test
+
+    - state choices: ["merged", "replaced", "overridden", "deleted", "gathered"]
+    - state default: "merged"
+
+    ## Classes and Methods
+
+    - EthernetTrunkHostInterfaceModel.get_argument_spec()
+    """
+    spec = EthernetTrunkHostInterfaceModel.get_argument_spec()
+    state_spec = spec["state"]
+    assert state_spec["choices"] == [
+        "merged",
+        "replaced",
+        "overridden",
+        "deleted",
+        "gathered",
+    ]
+    assert state_spec["default"] == "merged"
+
+
 def test_ethernet_trunk_host_interface_01210():
     """
     # Summary
@@ -2131,6 +2157,42 @@ def test_ethernet_trunk_host_interface_01220(field, value, should_raise):
             assert instance.mtu == int(value)
 
 
+def test_ethernet_trunk_host_interface_02010():
+    """
+    Verify ``config`` is optional so ``state=gathered`` can run without input.
+
+    ## Test
+
+    - config required is False
+
+    ## Classes and Methods
+
+    - EthernetTrunkHostInterfaceModel.get_argument_spec()
+    """
+    spec = EthernetTrunkHostInterfaceModel.get_argument_spec()
+    assert spec["config"].get("required", False) is False
+
+
+def test_ethernet_trunk_host_interface_02020():
+    """
+    # Summary
+
+    Verify gathered filters may omit both identifiers (``switch_ip``, ``interface_names``).
+
+    ## Test
+
+    - switch_ip required is False
+    - interface_names required is False
+
+    ## Classes and Methods
+
+    - EthernetTrunkHostInterfaceModel.get_argument_spec()
+    """
+    config_options = EthernetTrunkHostInterfaceModel.get_argument_spec()["config"]["options"]
+    assert config_options["switch_ip"].get("required", False) is False
+    assert config_options["interface_names"].get("required", False) is False
+
+
 def test_ethernet_trunk_host_interface_01230():
     """
     # Summary
@@ -2174,6 +2236,27 @@ def test_ethernet_trunk_host_interface_01230():
     assert omitted.to_config()["config_data"]["network_os"]["policy"]["policy_type"] == "iosXeTrunkHost"
 
 
+def test_ethernet_trunk_host_interface_02030():
+    """
+    Verify ``supports_gathered_filtering`` is ``True`` on ``EthernetTrunkHostInterfaceModel``
+    and ``False`` on the base ``NDBaseModel``.
+
+    ## Test
+
+    - NDBaseModel.supports_gathered_filtering is False
+    - EthernetTrunkHostInterfaceModel.supports_gathered_filtering is True
+
+    ## Classes and Methods
+
+    - NDBaseModel.supports_gathered_filtering
+    - EthernetTrunkHostInterfaceModel.supports_gathered_filtering
+    """
+    from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
+
+    assert NDBaseModel.supports_gathered_filtering is False
+    assert EthernetTrunkHostInterfaceModel.supports_gathered_filtering is True
+
+
 def test_ethernet_trunk_host_interface_01240():
     """
     # Summary
@@ -2207,6 +2290,28 @@ def test_ethernet_trunk_host_interface_01240():
     assert EthernetTrunkHostInterfaceModel(**base).policy_type is None
 
 
+def test_ethernet_trunk_host_interface_02040():
+    """
+    Verify ``gathered_filter_properties`` contains the expected 5 properties.
+
+    ## Test
+
+    - gathered_filter_properties tuple has exactly 5 entries
+    - Each entry matches the expected dot-path
+
+    ## Classes and Methods
+
+    - EthernetTrunkHostInterfaceModel.gathered_filter_properties
+    """
+    assert EthernetTrunkHostInterfaceModel.gathered_filter_properties == (
+        "switch_ip",
+        "interface_name",
+        "config_data.network_os.policy.admin_state",
+        "config_data.network_os.policy.allowed_vlans",
+        "config_data.network_os.policy.native_vlan",
+    )
+
+
 def test_ethernet_trunk_host_interface_01250():
     """
     # Summary
@@ -2231,6 +2336,31 @@ def test_ethernet_trunk_host_interface_01250():
         result = EthernetTrunkHostInterfaceModel.from_config(
             {**base, "config_data": {"network_os": {"network_os_type": "ios-xe", "policy": {"policy_type": "trunkHost", "allowed_vlans": "10"}}}}
         )
+
+
+def test_ethernet_trunk_host_interface_02050():
+    """
+    Verify ``normalize_gathered_filter`` normalizes abbreviated interface names
+    to the canonical ``Ethernet`` prefix.
+
+    ## Test
+
+    - ``eth1/1`` normalizes to ``Ethernet1/1``
+    - ``e1/2`` normalizes to ``Ethernet1/2``
+    - ``ETHERNET1/3`` normalizes to ``Ethernet1/3``
+    - ``Ethernet1/4`` is idempotent
+
+    ## Classes and Methods
+
+    - EthernetTrunkHostInterfaceModel.normalize_gathered_filter()
+    """
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({"interface_name": "eth1/1"}) == {"interface_name": "Ethernet1/1"}
+
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({"interface_name": "e1/2"}) == {"interface_name": "Ethernet1/2"}
+
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({"interface_name": "ETHERNET1/3"}) == {"interface_name": "Ethernet1/3"}
+
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({"interface_name": "Ethernet1/4"}) == {"interface_name": "Ethernet1/4"}
 
 
 def test_ethernet_trunk_host_interface_01260():
@@ -2266,6 +2396,30 @@ def test_ethernet_trunk_host_interface_01260():
     }
 
 
+def test_ethernet_trunk_host_interface_02060():
+    """
+    Verify ``normalize_gathered_filter`` passes through filters without ``interface_name``
+    unchanged.
+
+    ## Test
+
+    - Filter with only switch_ip is returned unchanged
+    - Filter with only policy fields is returned unchanged
+    - Empty filter is returned unchanged
+
+    ## Classes and Methods
+
+    - EthernetTrunkHostInterfaceModel.normalize_gathered_filter()
+    """
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({"switch_ip": "10.1.1.1"}) == {"switch_ip": "10.1.1.1"}
+
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({"config_data": {"network_os": {"policy": {"admin_state": True}}}}) == {
+        "config_data": {"network_os": {"policy": {"admin_state": True}}}
+    }
+
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({}) == {}
+
+
 def test_ethernet_trunk_host_interface_01270():
     """
     # Summary
@@ -2292,6 +2446,28 @@ def test_ethernet_trunk_host_interface_01270():
     assert existing.get_diff(proposed, exclude_unset=False) is True
     customized = XeEthernetTrunkHostPolicyModel.from_response({"policyType": "iosXeTrunkHost", **XE_TRUNK_TEMPLATE_DEFAULT_ECHO, "allowedVlans": "10"})
     assert customized.get_diff(proposed, exclude_unset=False) is False
+
+
+def test_ethernet_trunk_host_interface_02070():
+    """
+    Verify ``normalize_gathered_filter`` handles edge cases for ``interface_name``:
+    ``None``, empty string, and non-string values.
+
+    ## Test
+
+    - interface_name=None is passed through
+    - interface_name="" is passed through
+    - interface_name=123 is passed through
+
+    ## Classes and Methods
+
+    - EthernetTrunkHostInterfaceModel.normalize_gathered_filter()
+    """
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({"interface_name": None}) == {"interface_name": None}
+
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({"interface_name": ""}) == {"interface_name": ""}
+
+    assert EthernetTrunkHostInterfaceModel.normalize_gathered_filter({"interface_name": 123}) == {"interface_name": 123}
 
 
 def test_ethernet_trunk_host_interface_01280():
@@ -2411,3 +2587,40 @@ def test_ethernet_trunk_host_interface_01300():
     )
     assert no_vlans.to_payload()["configData"]["networkOS"]["policy"]["allowedVlans"] == "none"
     assert "allowedVlans" not in no_vlans.to_diff_dict()["configData"]["networkOS"]["policy"]
+
+
+def test_ethernet_trunk_host_interface_02080():
+    """
+    Verify ``supports_gathered_server_filtering`` is ``True`` and ``gathered_lucene_spec``
+    has the correct base terms and field map on the trunk host orchestrator.
+
+    ## Test
+
+    - supports_gathered_server_filtering is True
+    - gathered_lucene_spec.base_terms limits the query to Ethernet interfaces without excluding IOS-XE trunk-host policies
+    - gathered_lucene_spec.field_map maps interface_name to interfaceName
+
+    ## Classes and Methods
+
+    - EthernetTrunkHostInterfaceOrchestrator.supports_gathered_server_filtering
+    - EthernetTrunkHostInterfaceOrchestrator.gathered_lucene_spec
+    """
+    from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_trunk_host_interface import EthernetTrunkHostInterfaceOrchestrator
+
+    assert EthernetTrunkHostInterfaceOrchestrator.supports_gathered_server_filtering is True
+
+    spec = EthernetTrunkHostInterfaceOrchestrator.gathered_lucene_spec
+    assert spec is not None
+    assert spec.base_terms == (("interfaceType", "ethernet"),)
+    assert spec.field_map == {("interface_name",): "interfaceName"}
+
+
+def test_ethernet_trunk_host_interface_02090():
+    """Verify gathered output uses the module's plural interface_names field."""
+    instance = EthernetTrunkHostInterfaceModel(switch_ip="192.168.1.1", interface_name="Ethernet1/1")
+
+    gathered = instance.to_gathered_config()
+
+    assert gathered["switch_ip"] == "192.168.1.1"
+    assert gathered["interface_names"] == ["Ethernet1/1"]
+    assert "interface_name" not in gathered

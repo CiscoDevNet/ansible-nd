@@ -695,6 +695,36 @@ def test_fabric_context_00230() -> None:
         instance.get_platform_type("10.0.0.1")
 
 
+def test_fabric_context_00240() -> None:
+    """
+    # Summary
+
+    Verify `switch_map` fails closed when a 200 switches response body carries an embedded `code` error key.
+
+    ## Test
+
+    - GET (switches) returns 200 with DATA `{"code": 500, "message": "..."}`
+    - `switch_map` raises `RuntimeError` rather than accepting the payload as empty switch inventory
+
+    ## Classes and Methods
+
+    - FabricContext.switch_map
+    - FabricContext._load_switch_maps
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+
+    instance = FabricContext(rest_send=rest_send, fabric_name="fabric_1")
+    match = r"returned an embedded error instead of switch inventory"
+    with pytest.raises(RuntimeError, match=match):
+        result = instance.switch_map  # pylint: disable=unused-variable
+
+
 def test_fabric_context_00250() -> None:
     """
     # Summary
@@ -890,3 +920,266 @@ def test_fabric_context_00330() -> None:
     match = r"Fabric 'fabric_1' is owned by a different controller"
     with pytest.raises(RuntimeError, match=match):
         instance.validate_for_mutation()
+
+
+# =============================================================================
+# Test: validate_for_read
+# =============================================================================
+
+
+def test_fabric_context_00400() -> None:
+    """
+    # Summary
+
+    Verify `validate_for_read` does not raise when the fabric is in deployment freeze mode.
+
+    ## Test
+
+    - GET (summary) returns 200 with `local: true` and `fabricStatus: frozen`
+    - `validate_for_read` is a no-op: deployment freeze blocks configuration changes reaching the
+      switches, and does not prevent reading existing configuration
+
+    ## Classes and Methods
+
+    - FabricContext.validate_for_read
+    - FabricContext.fabric_is_deployment_frozen
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+
+    instance = FabricContext(rest_send=rest_send, fabric_name="fabric_1")
+    with does_not_raise():
+        instance.validate_for_read()
+
+
+def test_fabric_context_00410() -> None:
+    """
+    # Summary
+
+    Verify `validate_for_read` raises `RuntimeError` when the fabric does not exist.
+
+    ## Test
+
+    - GET (summary) returns 404
+    - `validate_for_read` raises with a message that mentions the fabric name
+
+    ## Classes and Methods
+
+    - FabricContext.validate_for_read
+    - FabricContext.fabric_exists
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+
+    instance = FabricContext(rest_send=rest_send, fabric_name="missing_fabric")
+    match = r"Fabric 'missing_fabric' not found"
+    with pytest.raises(RuntimeError, match=match):
+        instance.validate_for_read()
+
+
+def test_fabric_context_00420() -> None:
+    """
+    # Summary
+
+    Verify `validate_for_read` raises `RuntimeError` when the fabric is owned by a different controller.
+
+    ## Test
+
+    - GET (summary) returns 200 with `local: false`
+    - `validate_for_read` raises with a message that mentions a different controller and the fabric name
+
+    ## Classes and Methods
+
+    - FabricContext.validate_for_read
+    - FabricContext.fabric_is_local
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+
+    instance = FabricContext(rest_send=rest_send, fabric_name="fabric_1")
+    match = r"Fabric 'fabric_1' is owned by a different controller"
+    with pytest.raises(RuntimeError, match=match):
+        instance.validate_for_read()
+
+
+# =============================================================================
+# Test: fabric_details
+# =============================================================================
+
+
+def test_fabric_context_00500() -> None:
+    """
+    # Summary
+
+    Verify `fabric_details` fetches the full fabric body once and caches it.
+
+    ## Test
+
+    - GET to `/api/v1/manage/fabrics/fabric_1` returns 200 with a `management` object
+    - `fabric_details` returns the DATA dict
+    - A second access returns the same object without another request
+
+    ## Classes and Methods
+
+    - FabricContext.fabric_details
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+    instance = FabricContext(rest_send=rest_send, fabric_name="fabric_1")
+
+    with does_not_raise():
+        first = instance.fabric_details
+        second = instance.fabric_details
+
+    assert rest_send.path == "/api/v1/manage/fabrics/fabric_1"
+    assert first == {"name": "fabric_1", "category": "fabric", "management": {"type": "vxlanIbgp", "mplsHandoff": False}}
+    assert second is first
+    assert rest_send.response_count == 1
+
+
+def test_fabric_context_00510() -> None:
+    """
+    # Summary
+
+    Verify `fabric_details` returns `None` for a fabric that does not exist and caches that answer.
+
+    ## Test
+
+    - GET returns 404
+    - `fabric_details` is `None` on both accesses, with one request sent
+
+    ## Classes and Methods
+
+    - FabricContext.fabric_details
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+    instance = FabricContext(rest_send=rest_send, fabric_name="missing_fabric")
+
+    with does_not_raise():
+        first = instance.fabric_details
+        second = instance.fabric_details
+
+    assert first is None
+    assert second is None
+    assert rest_send.response_count == 1
+
+
+def test_fabric_context_00520() -> None:
+    """
+    # Summary
+
+    Verify `invalidate` drops the cached fabric details so the next access re-fetches.
+
+    ## Test
+
+    - First access returns `mplsHandoff: false`
+    - `invalidate()` is called
+    - Second access sends a new GET and returns `mplsHandoff: true`
+
+    ## Classes and Methods
+
+    - FabricContext.fabric_details
+    - FabricContext.invalidate()
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+        yield responses_fabric_context(f"{method_name}b")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+    instance = FabricContext(rest_send=rest_send, fabric_name="fabric_1")
+
+    with does_not_raise():
+        before = instance.fabric_details
+        instance.invalidate()
+        after = instance.fabric_details
+
+    assert before is not None and before["management"]["mplsHandoff"] is False
+    assert after is not None and after["management"]["mplsHandoff"] is True
+    assert rest_send.response_count == 2
+
+
+def test_fabric_context_00530() -> None:
+    """
+    # Summary
+
+    Verify `fabric_details` fails closed on a 200 body that carries an embedded `code` error.
+
+    ## Test
+
+    - GET returns 200 with `{"code": 500, "message": "backend unavailable"}`
+    - `fabric_details` raises `RuntimeError` naming the embedded message
+
+    ## Classes and Methods
+
+    - FabricContext.fabric_details
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+    instance = FabricContext(rest_send=rest_send, fabric_name="fabric_1")
+
+    match = r"returned an embedded error instead of fabric details: backend unavailable"
+    with pytest.raises(RuntimeError, match=match):
+        result = instance.fabric_details  # pylint: disable=unused-variable
+
+
+def test_fabric_context_00540() -> None:
+    """
+    # Summary
+
+    Verify `fabric_details` raises when the fabric details request fails.
+
+    ## Test
+
+    - GET returns 500
+    - `fabric_details` raises `RuntimeError` naming the request path
+
+    ## Classes and Methods
+
+    - FabricContext.fabric_details
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_fabric_context(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+    instance = FabricContext(rest_send=rest_send, fabric_name="fabric_1")
+
+    match = r"GET /api/v1/manage/fabrics/fabric_1 failed"
+    with pytest.raises(RuntimeError, match=match):
+        result = instance.fabric_details  # pylint: disable=unused-variable

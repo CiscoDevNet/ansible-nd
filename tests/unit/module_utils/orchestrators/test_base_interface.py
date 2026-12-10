@@ -51,6 +51,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.loopbac
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import (
     BulkCreateGroupKey,
     BulkCreateItem,
+    BulkCreateOutcome,
     NDBaseInterfaceOrchestrator,
     finalize_accepted_intent,
 )
@@ -1250,6 +1251,164 @@ def test_reconcile_absent_delete_empty_preview_is_idempotent(monkeypatch, check_
     assert instance.rest_send.return_code == 207
     assert instance.rest_send.check_mode is check_mode
     assert instance._pending_deploys == []
+
+
+def _staged_delete_tombstone(name: str, interface_type: str, network_os_type: str = "ios-xe") -> dict:
+    """Return the raw record ND lists after an accepted, undeployed `interfaceActions/remove` (lab 2026-11-10, 4.2.1.10)."""
+    return {
+        "interfaceName": name,
+        "interfaceType": interface_type,
+        "switchId": "FDO12345ABC",
+        "configData": {
+            "networkOS": {
+                "networkOSType": network_os_type,
+                "policy": {"policyType": "userDefined", "templateConfig": {"ReadOnlyOnEdit": True}, "templateName": "interface_delete"},
+            }
+        },
+    }
+
+
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("network_os_type", ["ios-xe", "nx-os"])
+def test_reconcile_absent_delete_replays_staged_delete_tombstone(monkeypatch, check_mode: bool, network_os_type: str) -> None:
+    """A delete staged with `deploy: false` is deployed by a later `deploy: true` delete of the same interface."""
+
+    def responses():
+        yield _preview_multistatus([_preview_row("loopback10", "FDO12345ABC", pending_lines=1)])
+
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "_resolve_switch_id", lambda self, switch_ip: "FDO12345ABC")
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "staged_delete_echo_interface_types", frozenset({"loopback"}))
+    instance = _StubInterfaceOrchestrator(rest_send=_build_rest_send(ResponseGenerator(responses())))
+    instance.rest_send.check_mode = check_mode
+    instance.deploy = True
+    _seed_shared_inventory(instance, "FDO12345ABC", {"loopback10": _staged_delete_tombstone("Loopback10", "loopback", network_os_type)})
+    deleted = SimpleNamespace(switch_ip="192.0.2.10", interface_name="loopback10")
+
+    assert instance.reconcile_absent_deletes([deleted]) is True
+    assert instance._pending_deploys == ([] if check_mode else [("loopback10", "FDO12345ABC")])
+
+
+def test_reconcile_absent_delete_ignores_tombstone_of_another_interface_type(monkeypatch) -> None:
+    """A delete tombstone of a type this orchestrator does not manage is not a replay target and costs no preview."""
+
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "_resolve_switch_id", lambda self, switch_ip: "FDO12345ABC")
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "staged_delete_echo_interface_types", frozenset({"loopback"}))
+    instance = _StubInterfaceOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter(()))))
+    instance.deploy = True
+    _seed_shared_inventory(instance, "FDO12345ABC", {"vlan10": _staged_delete_tombstone("Vlan10", "svi")})
+    deleted = SimpleNamespace(switch_ip="192.0.2.10", interface_name="vlan10")
+
+    assert instance.reconcile_absent_deletes([deleted]) is False
+    assert instance._pending_deploys == []
+    assert instance.rest_send.response_count == 0
+
+
+def _policyless_row(name: str, interface_type: str, network_os_type: str = "nx-os") -> dict:
+    """Return the raw record ND lists for a removal staged seconds after the create deploy (lab 2026-11-10, 4.2.1.10 and 4.3.1.175)."""
+    return {
+        "configData": {"mode": "unknown", "networkOS": {"networkOSType": network_os_type}},
+        "interfaceName": name,
+        "interfaceType": interface_type,
+        "operData": {"adminStatus": "up", "ipAddress": "10.100.206.1/32", "operationalStatus": "up", "portChannelId": -1},
+        "switchId": "FDO12345ABC",
+    }
+
+
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_reconcile_absent_delete_replays_policyless_row_with_pending_removal(monkeypatch, check_mode: bool) -> None:
+    """
+    # Summary
+
+    Verify a delete staged seconds after the create deploy is still deployed by a later `deploy: true` delete. ND lists that interface as a
+    row without a policy instead of the `interface_delete` tombstone, while its preview keeps `no interface` pending.
+
+    ## Test
+
+    - The raw inventory holds a policy-less `loopback` row for the requested name
+    - The one-interface preview reports pending lines
+    - `reconcile_absent_deletes()` returns True and queues the deploy outside check mode
+
+    ## Classes and Methods
+
+    - NDBaseInterfaceOrchestrator.reconcile_absent_deletes()
+    - NDBaseInterfaceOrchestrator._can_replay_absent_delete()
+    """
+
+    def responses():
+        yield _preview_multistatus([_preview_row("loopback10", "FDO12345ABC", pending_lines=2)])
+
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "_resolve_switch_id", lambda self, switch_ip: "FDO12345ABC")
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "staged_delete_echo_interface_types", frozenset({"loopback"}))
+    instance = _StubInterfaceOrchestrator(rest_send=_build_rest_send(ResponseGenerator(responses())))
+    instance.rest_send.check_mode = check_mode
+    instance.deploy = True
+    _seed_shared_inventory(instance, "FDO12345ABC", {"loopback10": _policyless_row("Loopback10", "loopback")})
+    deleted = SimpleNamespace(switch_ip="192.0.2.10", interface_name="loopback10")
+
+    assert instance.reconcile_absent_deletes([deleted]) is True
+    assert instance._pending_deploys == ([] if check_mode else [("loopback10", "FDO12345ABC")])
+
+
+def test_reconcile_absent_delete_policyless_row_with_nothing_pending_is_converged(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the stale policy-less row ND keeps after a deployed removal, or lists for an interface it does not manage, queues no deploy.
+
+    ## Test
+
+    - The raw inventory holds a policy-less `loopback` row for the requested name
+    - The one-interface preview reports zero pending lines
+    - `reconcile_absent_deletes()` returns False and queues nothing
+
+    ## Classes and Methods
+
+    - NDBaseInterfaceOrchestrator.reconcile_absent_deletes()
+    - NDBaseInterfaceOrchestrator._can_replay_absent_delete()
+    """
+
+    def responses():
+        yield _preview_multistatus([_preview_row("loopback10", "FDO12345ABC", pending_lines=0)])
+
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "_resolve_switch_id", lambda self, switch_ip: "FDO12345ABC")
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "staged_delete_echo_interface_types", frozenset({"loopback"}))
+    instance = _StubInterfaceOrchestrator(rest_send=_build_rest_send(ResponseGenerator(responses())))
+    instance.deploy = True
+    _seed_shared_inventory(instance, "FDO12345ABC", {"loopback10": _policyless_row("Loopback10", "loopback")})
+    deleted = SimpleNamespace(switch_ip="192.0.2.10", interface_name="loopback10")
+
+    assert instance.reconcile_absent_deletes([deleted]) is False
+    assert instance._pending_deploys == []
+
+
+@pytest.mark.parametrize("opted_in", [frozenset(), frozenset({"loopback"})])
+def test_reconcile_absent_delete_ignores_policyless_row_of_another_interface_type(monkeypatch, opted_in) -> None:
+    """
+    # Summary
+
+    Verify a policy-less row is a replay target only for a family that opted in with that row's `interfaceType`.
+
+    ## Test
+
+    - The raw inventory holds a policy-less `svi` row
+    - The orchestrator opts in for no type, then for `loopback` only
+    - `reconcile_absent_deletes()` returns False and sends no preview
+
+    ## Classes and Methods
+
+    - NDBaseInterfaceOrchestrator.reconcile_absent_deletes()
+    - NDBaseInterfaceOrchestrator._can_replay_absent_delete()
+    """
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "_resolve_switch_id", lambda self, switch_ip: "FDO12345ABC")
+    monkeypatch.setattr(_StubInterfaceOrchestrator, "staged_delete_echo_interface_types", opted_in)
+    instance = _StubInterfaceOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter(()))))
+    instance.deploy = True
+    _seed_shared_inventory(instance, "FDO12345ABC", {"vlan10": _policyless_row("Vlan10", "svi")})
+    deleted = SimpleNamespace(switch_ip="192.0.2.10", interface_name="vlan10")
+
+    assert instance.reconcile_absent_deletes([deleted]) is False
+    assert instance._pending_deploys == []
+    assert instance.rest_send.response_count == 0
 
 
 @pytest.mark.parametrize("check_mode", [False, True])
@@ -3644,6 +3803,33 @@ def test_base_interface_01110() -> None:
     assert len(instance.rest_send.responses) == 0
 
 
+def test_base_interface_01115() -> None:
+    """
+    # Summary
+
+    Verify `_check_xe_removal_discovered` skips ND's staged-delete tombstone (`userDefined` / `interface_delete`). ND flips a
+    tombstone's `operationalStatus` to `unknown` for several seconds after any deploy on the switch (lab 2026-11-10, 4.2.1.10), and
+    its deployment history still ends with the create push, so the guard would refuse a removal ND has already accepted.
+
+    ## Test
+
+    - Candidate vlan983 is an `ios-xe` tombstone with `operationalStatus: unknown`
+    - No exception; no deployment-history request is made
+
+    ## Classes and Methods
+
+    - NDBaseInterfaceOrchestrator._check_xe_removal_discovered()
+    """
+    tombstone = _staged_delete_tombstone("Vlan983", "svi")
+    tombstone["operData"] = {"operationalStatus": "unknown"}
+    instance = _seeded_orchestrator(ResponseGenerator(iter(())), [tombstone])
+
+    with does_not_raise():
+        instance._check_xe_removal_discovered([("vlan983", "CAT9KV1701")])
+
+    assert len(instance.rest_send.responses) == 0
+
+
 def test_base_interface_01120() -> None:
     """
     # Summary
@@ -3916,3 +4102,82 @@ def test_base_interface_01220(monkeypatch: pytest.MonkeyPatch) -> None:
 
     instance._pending_removes.clear()
     assert instance.unaccepted_removals(removed) == []
+
+
+# =============================================================================
+# Test: _send_bulk_create_group (send-and-recover step, issue #595)
+# =============================================================================
+
+
+def test_base_interface_01300() -> None:
+    """
+    # Summary
+
+    Verify `_send_bulk_create_group` returns a success outcome naming every submitted interface and queues no deploy.
+
+    ## Test
+
+    - One group of two items; POST returns an all-success 207
+    - The outcome has no error, lists both names in request order, and carries the response DATA
+    - `_pending_deploys` stays empty: queueing is the caller's decision
+
+    ## Classes and Methods
+
+    - NDBaseInterfaceOrchestrator._send_bulk_create_group()
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_base_interface(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+    instance = _StubBulkCreateOrchestrator(rest_send=rest_send)
+    group_key = BulkCreateGroupKey(switch_id="FDO12345ABC", policy_type="loopback")
+
+    with does_not_raise():
+        outcome = instance._send_bulk_create_group(group_key, _bulk_items("loopback10", "loopback20"))
+
+    assert isinstance(outcome, BulkCreateOutcome)
+    assert outcome.error is None
+    assert outcome.accepted == ["loopback10", "loopback20"]
+    assert outcome.result == {"results": [{"name": "loopback10", "status": "success"}, {"name": "loopback20", "status": "success"}]}
+    assert instance._pending_deploys == []
+
+
+def test_base_interface_01310() -> None:
+    """
+    # Summary
+
+    Verify `_send_bulk_create_group` does not raise on a mixed 207: it returns the error and the names the controller accepted, and
+    queues nothing.
+
+    ## Test
+
+    - One group of two items; POST returns 207 with loopback10 `success` and loopback20 `failed`
+    - The outcome carries an exception, `accepted == ["loopback10"]`, `verb == "accepted"`
+    - `_pending_deploys` stays empty
+
+    ## Classes and Methods
+
+    - NDBaseInterfaceOrchestrator._send_bulk_create_group()
+    - NDBaseInterfaceOrchestrator._accepted_multistatus_names()
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_base_interface(f"{method_name}a")
+
+    gen_responses = ResponseGenerator(responses())
+    rest_send = _build_rest_send(gen_responses)
+    instance = _StubBulkCreateOrchestrator(rest_send=rest_send)
+    group_key = BulkCreateGroupKey(switch_id="FDO12345ABC", policy_type="loopback")
+
+    with does_not_raise():
+        outcome = instance._send_bulk_create_group(group_key, _bulk_items("loopback10", "loopback20"))
+
+    assert isinstance(outcome.error, Exception)
+    assert outcome.result is None
+    assert outcome.accepted == ["loopback10"]
+    assert outcome.verb == "accepted"
+    assert instance._pending_deploys == []
