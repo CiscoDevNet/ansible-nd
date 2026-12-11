@@ -325,8 +325,59 @@ class SmartSwitchHaPairOrchestrator(ConfigActionsMixin, NDBaseOrchestrator[Smart
 
     # Configuration save and deployment
 
+    def pending_config_action_targets(self, state: str, requested_pairs: set[PairKey]) -> tuple[set[str], list[str]]:
+        """Return in-scope pending peers and warnings for unpairs whose scope cannot be determined."""
+        inventory = self._load_ha_inventory()
+        if state == "deleted":
+            return self._pending_requested_unpair_targets(inventory, requested_pairs)
+
+        switch_ids = {
+            switch_id
+            for pair in requested_pairs
+            if (row := inventory.active_rows_by_pair.get(pair)) is not None and row.switch_info.ha_paired == "pairPending"
+            for switch_id in pair
+        }
+        if state != "overridden":
+            return switch_ids, []
+
+        desired_switch_ids = {switch_id for pair in requested_pairs for switch_id in pair}
+        warnings = []
+        for switch_id, row in inventory.rows_by_switch_id.items():
+            info = row.switch_info
+            # Each identifiable pair is indexed under both peers. Protect both if the task keeps either peer.
+            if switch_id != info.switch_id or info.ha_paired != "unpairPending":
+                continue
+            if switch_id in desired_switch_ids or info.peer_id in desired_switch_ids:
+                continue
+            if info.peer_id is not None:
+                switch_ids.update((switch_id, info.peer_id))
+            elif row.pairing_type == "nonVpc":
+                switch_ids.add(switch_id)
+            else:
+                warnings.append(f"Cannot determine the peer for the pending HA unpair of vPC switch {switch_id!r}.")
+        return switch_ids, warnings
+
+    @staticmethod
+    def _pending_requested_unpair_targets(inventory: _SmartSwitchHaInventory, requested_pairs: set[PairKey]) -> tuple[set[str], list[str]]:
+        switch_ids: set[str] = set()
+        warnings = []
+        for pair in sorted(requested_pairs):
+            pending_rows = [
+                row for switch_id in pair if (row := inventory.rows_by_switch_id.get(switch_id)) is not None and row.switch_info.ha_paired == "unpairPending"
+            ]
+            if not pending_rows:
+                continue
+            # Standalone unpair can clear both peer IDs. Require separate pending evidence for both requested serials.
+            if len(pending_rows) == 2 and (
+                all(row.peers == pair for row in pending_rows) or all(row.peers is None and row.pairing_type == "nonVpc" for row in pending_rows)
+            ):
+                switch_ids.update(pair)
+            else:
+                warnings.append(f"Cannot confirm both switches for the requested pending HA unpair {pair!r}.")
+        return switch_ids, warnings
+
     def run_pair_config_actions(self, actions: ConfigActions, switch_ids: tuple[str, ...], *, check_mode: bool) -> ConfigActionsResult:
-        """Return the shared post-action result for the peers identified by the state machine."""
+        """Return the shared save and deploy result for the selected peers."""
         context = ConfigActionsContext(
             fabric_names=(self.fabric_name,),
             switch_ids_by_fabric={self.fabric_name: switch_ids},

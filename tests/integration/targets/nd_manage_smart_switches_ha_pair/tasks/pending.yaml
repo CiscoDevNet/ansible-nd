@@ -88,13 +88,12 @@
           - ss_ha_pending_gather.first_run_result.config_actions_result is not defined
           - ss_ha_pending_gather.first_run_result.api_verbs | default([]) | map('upper') | reject('equalto', 'GET') | list == []
 
-    - name: Verify a second staged deletion is unchanged
+    - name: Verify a second staged deletion with actions disabled is unchanged
       cisco.nd.nd4x_module_test:
         module: cisco.nd.nd_manage_smart_switches_ha_pair
         state: deleted
         config: "{{ ss_ha_pending_pair }}"
         common_args: "{{ ss_ha_common_args }}"
-        module_args: "{{ ss_ha_pending_args }}"
         check_mode: false
         idempotency: false
         expected:

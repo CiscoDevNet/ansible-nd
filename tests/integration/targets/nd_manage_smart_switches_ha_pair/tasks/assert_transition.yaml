@@ -17,6 +17,7 @@
           + (ss_ha_expected_changed_pairs | map(attribute='peer_switch_id') | list))
          | unique(case_sensitive=true) | sort(case_sensitive=true) }}
     ss_ha_config_steps: "{{ ss_ha_expected_config_steps | default([]) }}"
+    ss_ha_config_switches: "{{ ss_ha_expected_config_switches | default(ss_ha_affected_ids) | sort(case_sensitive=true) }}"
     ss_ha_is_preview: "{{ ss_ha_result_status == 'planned' }}"
     ss_ha_step_status: "{{ 'planned' if ss_ha_is_preview else 'completed' }}"
     ss_ha_action_details: "{{ ss_ha_result.config_actions_result | default({}) }}"
@@ -68,7 +69,7 @@
           - ss_ha_action_details.actions | map(attribute='action') | list == ss_ha_config_steps
           - ss_ha_action_details.actions | rejectattr('status', 'equalto', ss_ha_step_status) | list == []
           - ss_ha_action_details.actions | rejectattr('target', 'equalto', nd_test_smart_switch_ha_fabric_name) | list == []
-          - ss_ha_action_details.targets.switches | sort(case_sensitive=true) == ss_ha_affected_ids
+          - ss_ha_action_details.targets.switches | sort(case_sensitive=true) == ss_ha_config_switches
           - "'deploy' not in ss_ha_config_steps or ss_ha_action_details.actions[-1].scope == (ss_ha_expected_scope | default('switch'))"
       when: ss_ha_config_steps | length > 0
 

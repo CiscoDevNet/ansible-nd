@@ -45,31 +45,33 @@ options:
     description:
       - V(replaced) ensures the listed pairs exist and retains other associations.
       - V(overridden) ensures the listed pairs exist and unpairs omitted associations.
-      - V(deleted) unpairs the specified associations. Absent associations are a no-op.
+      - V(deleted) unpairs the specified associations. Requested configuration actions can finish an earlier staged removal.
       - V(gathered) returns each pair whose controller status is C(paired) or C(pairPending) once.
     type: str
     choices: [replaced, overridden, deleted, gathered]
     default: replaced
   config_actions:
     description:
-      - Controls recalculation and deployment after changes made by this task.
-      - Deploy staged intent from an earlier task explicitly through Nexus Dashboard.
+      - Controls recalculation and deployment for accepted HA changes and pending HA intent in the scope of this task.
+      - Retry the same task with the requested actions enabled to finish pending work, including after a failed save or deploy.
+      - For a pending standalone unpair without a reported peer, V(deleted) requires pending removal evidence for both requested switches.
+      - In V(overridden), enabled actions also resume pending unpairs for omitted switches, including standalone switches whose peer is no longer reported.
       - In V(gathered), any enabled save or deploy action is rejected.
     type: dict
     suboptions:
       save:
-        description: Recalculate the fabric configuration after the HA changes.
+        description: Recalculate the fabric configuration for accepted or in-scope pending HA changes.
         type: bool
         default: false
       deploy:
         description:
-          - Deploy pending configuration after this task changes HA intent.
+          - Deploy pending configuration for this task's accepted or in-scope pending HA changes.
           - Set O(config_actions.save=true) to request deployment.
         type: bool
         default: false
       type:
         description:
-          - V(switch) targets both peers of each changed HA pair. It can apply other pending configuration on those switches.
+          - V(switch) targets switches with accepted or in-scope pending HA changes. It can apply other pending configuration on those switches.
           - V(global) deploys pending configuration across the fabric.
         type: str
         choices: [switch, global]
@@ -81,8 +83,10 @@ notes:
   - Requires Nexus Dashboard 4.3.1 or later and a supported NX-OS fabric with Smart Switch HA configured.
   - To change a switch's peer, unpair and deploy the existing association first. Wait until Nexus Dashboard reports the switch as unpaired.
   - An identifiable pending vPC unpair can be reversed with V(replaced). Let a standalone pending unpair finish before pairing again.
-  - Pair, unpair, and gathered report controller intent. Pending HA states can persist until the switches confirm deployment.
+  - Pair, unpair, and gathered report controller intent. Until the switches confirm deployment, a rerun with actions enabled can issue another save or deploy.
   - On partial failure, confirmed effects are retained. When an effect is uncertain, the final snapshot and diff are omitted.
+  - After a partial HA failure, requested save-only or switch-scoped actions are attempted for confirmed changes.
+  - If fabric-wide deployment was requested, both save and deploy wait for a successful retry.
 """
 
 EXAMPLES = r"""
@@ -186,8 +190,10 @@ mutation_errors:
   type: list
   elements: str
 config_actions_result:
-  description: Requested save and deploy steps with status, targets, and available controller responses.
-  returned: when config actions are planned or attempted after a change
+  description:
+    - Requested save and deploy steps with status, targets, and available controller responses.
+    - Planned or completed steps can report a change while the controller intent diff is empty.
+  returned: when config actions are planned or attempted for accepted or pending HA changes
   type: dict
 output_level:
   description: Selected level of result detail.
@@ -251,23 +257,38 @@ def _validate_ha_pair_config(config: list[dict[str, str]] | None, state: str) ->
         seen_switch_ids.update(pair_switch_ids)
 
 
-# Configuration actions for changed HA pairs
+# Configuration actions for accepted and pending HA intent
 
 
-def _run_config_actions_for_changed_peers(state_machine: NDStateMachine, orchestrator: SmartSwitchHaPairOrchestrator, config_actions: ConfigActions) -> None:
-    """Target planned changes in check mode and accepted changes during execution."""
-    if not (config_actions.save or config_actions.deploy):
+def _run_ha_config_actions(
+    state_machine: NDStateMachine, orchestrator: SmartSwitchHaPairOrchestrator, config_actions: ConfigActions, *, accepted_only: bool = False
+) -> None:
+    """Finish in-scope pending and new HA work, or only confirmed writes after a mutation failure."""
+    if not (config_actions.save or config_actions.deploy) or (accepted_only and state_machine.check_mode):
         return
     if state_machine.check_mode:
         changed_pairs = chain(state_machine.plan.creates, state_machine.plan.deletes)
     else:
         changed_pairs = chain(state_machine.sent, state_machine.removed)
-    affected_switch_ids = tuple(sorted({switch_id for pair in changed_pairs for switch_id in pair.peers}))
-    if not affected_switch_ids:
+    switch_ids = {switch_id for pair in changed_pairs for switch_id in pair.peers}
+    if not accepted_only:
+        pending_switch_ids, warnings = orchestrator.pending_config_action_targets(
+            state_machine.plan.state, {pair.peers for pair in state_machine.plan.proposed}
+        )
+        switch_ids.update(pending_switch_ids)
+        for warning in warnings:
+            state_machine.module.warn(warning)
+    if not switch_ids:
         return
-    config_actions_result = orchestrator.run_pair_config_actions(config_actions, affected_switch_ids, check_mode=state_machine.check_mode)
+    if accepted_only and config_actions.deploy and config_actions.type == "global":
+        state_machine.module.warn("Fabric-wide save and deployment were deferred after the partial HA failure. Retry to finish pending HA work.")
+        return
+
+    config_actions_result = orchestrator.run_pair_config_actions(config_actions, tuple(sorted(switch_ids)), check_mode=state_machine.check_mode)
     state_machine.output.assign(config_actions_result=config_actions_result.to_result())
-    if config_actions_result.status == "failed":
+    if config_actions_result.status == "planned" or any(step.status == "completed" for step in config_actions_result.actions):
+        state_machine.output.set_changed(True)
+    if config_actions_result.status == "failed" and not accepted_only:
         failed_step = next(step for step in config_actions_result.actions if step.status == "failed")
         raise NDStateMachineError(f"Config action {failed_step.action!r} failed for fabric {failed_step.target!r}: {failed_step.error}")
 
@@ -306,8 +327,16 @@ def main() -> None:
             rest_send=rest_send, fabric_name=module.params["fabric_name"], cluster_name=module.params.get("cluster_name")
         )
         state_machine = NDStateMachine(module, orchestrator)
-        state_machine.manage_state()
-        _run_config_actions_for_changed_peers(state_machine, orchestrator, config_actions)
+        try:
+            state_machine.manage_state()
+        except Exception:
+            try:
+                _run_ha_config_actions(state_machine, orchestrator, config_actions, accepted_only=True)
+            except Exception:  # pylint: disable=broad-except
+                module_log.exception("Could not finish config actions for confirmed HA changes")
+                module.warn("Could not finish config actions for confirmed HA changes. See debug logs for details.")
+            raise
+        _run_ha_config_actions(state_machine, orchestrator, config_actions)
         module.exit_json(**state_machine.output.format_with_verbosity(getattr(module, "_verbosity", 0), state_machine.results))
     except Exception as error:  # pylint: disable=broad-except
         fail_from_exception(module, module_log, state_machine, error)
