@@ -138,6 +138,48 @@ _REQUEST_ERRORS = (NDModuleError, TypeError, ValueError)
 _MODEL_ERRORS = (ValidationError, TypeError, ValueError)
 _OUTPUT_CONVERSION_ERRORS = (AttributeError, TypeError, ValueError)
 _FABRIC_OPERATION_ERRORS = (NDModuleError, SwitchOperationError, RuntimeError, TypeError, ValueError)
+_ACCEPTED_SWITCH_ACTIONS = frozenset(
+    (
+        "create",
+        "delete",
+        "update_role",
+        "bootstrap",
+        "preprovision",
+        "swap_serial",
+        "save_credentials",
+        "config_save",
+        "deploy_switches",
+        "deploy_config",
+        "rma",
+    )
+)
+
+
+def build_switch_failure_result(results: Results) -> dict[str, Any]:
+    """Return bounded, credential-safe evidence for accepted switch mutations.
+
+    ## Parameters
+
+    - `results`: Shared switch operation results.
+
+    ## Returns
+
+    - Failed module result retaining allowlisted successful mutations.
+    """
+    results.build_final_result()
+    final = results.final_result
+    accepted = [
+        {"action": row["action"], "sequence_number": row["sequence_number"], "changed": True}
+        for row in results.accepted_changes
+        if row.get("action") in _ACCEPTED_SWITCH_ACTIONS
+    ]
+    final.update(
+        failed=True,
+        changed=True in results.changed,
+        accepted_operations=accepted[:100],
+        accepted_operations_truncated=len(accepted) > 100,
+    )
+    return mask_password(final)
 
 
 @dataclass
@@ -151,6 +193,7 @@ class ApiCallSpec:
     diff: dict[str, Any] | None = None
     context: str = ""
     verbosity_level: int = 2
+    raise_on_failure: bool = False
 
 
 @dataclass
@@ -300,6 +343,21 @@ class SwitchServiceContext:
         """
         self.inventory_refresh_needed = True
 
+    def fail_with_accepted_changes(self, msg: str) -> None:
+        """Fail while retaining successful mutations accepted earlier in the run.
+
+        ## Parameters
+
+        - `msg`: Failure message returned to the Ansible task.
+
+        ## Returns
+
+        - None.
+        """
+        if not self.results.accepted_changes:
+            self.nd.module.fail_json(msg=msg)
+        self.nd.module.fail_json(msg=msg, **build_switch_failure_result(self.results))
+
     def api_call(
         self,
         spec: ApiCallSpec,
@@ -324,11 +382,14 @@ class SwitchServiceContext:
         except _REQUEST_ERRORS as e:
             msg = f"{spec.context}: {e}" if spec.context else str(e)
             self.log.error(msg)
-            self.nd.module.fail_json(msg=msg)
+            if spec.raise_on_failure:
+                raise SwitchOperationError(msg) from e
+            self.fail_with_accepted_changes(msg)
 
         response = self.nd.rest_send.response_current
         result = self.nd.rest_send.result_current
-        ApiDataChecker.check(response.get("DATA", {}), spec.context, self.log, self.nd.module.fail_json)
+        fail_callback = None if spec.raise_on_failure else self.fail_with_accepted_changes
+        ApiDataChecker.check(response.get("DATA", {}), spec.context, self.log, fail_callback)
 
         recorded_payload = mask_password(spec.payload)
         self.results.action = spec.action
@@ -345,7 +406,9 @@ class SwitchServiceContext:
         if not result.get("success"):
             msg = f"{spec.context} failed: {response}" if spec.context else f"API call failed: {response}"
             self.log.error(msg)
-            self.nd.module.fail_json(msg=msg)
+            if spec.raise_on_failure:
+                raise SwitchOperationError(msg)
+            self.fail_with_accepted_changes(msg)
 
         if spec.op_type.changes_state():
             self.mark_inventory_refresh_needed()
@@ -1357,7 +1420,7 @@ class SwitchFabricOps:
             if missing_fields:
                 msg = f"Switch missing required fields from discovery: " f"{', '.join(missing_fields)}. Cannot add to fabric."
                 log.error(msg)
-                nd.module.fail_json(msg=msg)
+                raise SwitchOperationError(msg)
 
             switch_role = switch_config.role if hasattr(switch_config, "role") else None
 
@@ -1408,6 +1471,7 @@ class SwitchFabricOps:
                 action="create",
                 op_type=OperationType.CREATE,
                 context=f"Bulk add switches to fabric '{self.ctx.fabric}' ({', '.join(serial_numbers)})",
+                raise_on_failure=True,
             )
         )
 
@@ -1734,7 +1798,6 @@ class SwitchFabricOps:
 
         - None.
         """
-        nd = self.ctx.nd
         log = self.ctx.log
         all_serials = [sn for sn, _cfg in spec.switch_actions]
         wait_sets = self._split_post_add_wait_sets(spec.switch_actions)
@@ -1758,7 +1821,7 @@ class SwitchFabricOps:
         if not success:
             msg = self._post_add_wait_failure_message(spec.context, spec.switch_actions)
             log.error(msg)
-            nd.module.fail_json(msg=msg)
+            self.ctx.fail_with_accepted_changes(msg)
 
         self.bulk_save_credentials(spec.switch_actions)
 
@@ -1770,7 +1833,7 @@ class SwitchFabricOps:
         except _FABRIC_OPERATION_ERRORS as e:
             msg = f"Failed to finalize (config-save/deploy) for " f"{spec.context} switches {all_serials}: {e}"
             log.error(msg)
-            nd.module.fail_json(msg=msg)
+            self.ctx.fail_with_accepted_changes(msg)
 
     @staticmethod
     def _requires_reload_observation(cfg: "SwitchConfigModel", platform_type: PlatformType) -> bool:
@@ -3762,9 +3825,11 @@ class NDSwitchResourceModule:
     ) -> list[tuple[str, "SwitchConfigModel"]]:
         """Shared credential-group → bulk_add → migration → post-processing logic.
 
-        Groups ``add_configs`` by credentials, runs ``bulk_add`` for each group,
-        appends migration-mode switches, and executes post-add processing
-        (wait, credentials, roles, finalize).
+        Groups ``add_configs`` by credentials and submits each ``bulk_add``.
+        Successful runs retain one combined post-add pass. If a later group
+        fails, already accepted groups complete post-add processing before the
+        original add failure is returned. Migration-mode switches join only
+        the all-success pass.
 
         ## Parameters
 
@@ -3779,6 +3844,7 @@ class NDSwitchResourceModule:
         - List of ``(serial_number, SwitchConfigModel)`` pairs that were processed.
         """
         switch_actions: list[tuple[str, SwitchConfigModel]] = []
+        add_failure: SwitchOperationError | None = None
         have_migration = bool(spec.plan.migration_mode)
 
         if spec.add_configs and spec.discovered_data:
@@ -3793,29 +3859,46 @@ class NDSwitchResourceModule:
                         [cfg.seed_ip for cfg in group_switches],
                     )
                     continue
-                self.fabric_ops.bulk_add(
-                    BulkAddSpec(
-                        switches=pairs,
-                        username=username,
-                        password=password,
-                        auth_proto=auth_proto,
-                        platform_type=platform_type,
-                        preserve_config=preserve_config,
-                        use_credential_for_write=use_credential_for_write,
+                try:
+                    self.fabric_ops.bulk_add(
+                        BulkAddSpec(
+                            switches=pairs,
+                            username=username,
+                            password=password,
+                            auth_proto=auth_proto,
+                            platform_type=platform_type,
+                            preserve_config=preserve_config,
+                            use_credential_for_write=use_credential_for_write,
+                        )
                     )
-                )
+                except SwitchOperationError as exc:
+                    add_failure = exc
+                    break
                 for cfg, disc in pairs:
                     sn = disc.get("serialNumber")
                     if sn:
-                        switch_actions.append((sn, cfg))
+                        action = (sn, cfg)
+                        switch_actions.append(action)
                         self._log_operation("add", cfg.seed_ip)
                         self.sent_adds.append(cfg)
+
+        if add_failure is not None:
+            if switch_actions:
+                self.fabric_ops.post_add_processing(
+                    PostAddProcessingSpec(
+                        switch_actions=switch_actions,
+                        wait_utils=self.wait_utils,
+                        context=spec.context,
+                    )
+                )
+            self.ctx.fail_with_accepted_changes(str(add_failure))
 
         # Migration-mode switches — no add needed, but role + finalize applies
         for cfg in spec.plan.migration_mode:
             sw = spec.existing_by_ip.get(cfg.seed_ip)
             if sw and sw.switch_id:
-                switch_actions.append((sw.switch_id, cfg))
+                action = (sw.switch_id, cfg)
+                switch_actions.append(action)
                 self._log_operation("migrate", cfg.seed_ip)
                 self.sent_adds.append(cfg)
 

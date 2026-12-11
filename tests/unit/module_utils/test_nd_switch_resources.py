@@ -497,6 +497,69 @@ def test_switch_service_context_api_call_fails_on_request_error_and_unsuccessful
     assert failed_ctx.results.verbosity_level == [2]
 
 
+@pytest.mark.parametrize("failure_mode", ["response", "request", "embedded"])
+def test_switch_service_context_api_call_reports_prior_accepted_change(failure_mode):
+    """A later API failure retains accepted mutation evidence and truthful change status."""
+    first_secret = "SyntheticAcceptedSecret!"
+    second_secret = "SyntheticRejectedSecret!"
+    nd = FakeND(
+        response_current={
+            "DATA": {"switchPassword": first_secret},
+            "MESSAGE": "first add accepted",
+            "RETURN_CODE": 200,
+        }
+    )
+    ctx = _ctx(nd=nd, results=Results())
+
+    ctx.api_call(
+        ApiCallSpec(
+            endpoint=SimpleNamespace(path="/api/add/first", verb="POST"),
+            payload={"switchIds": ["SERIAL1"], "password": first_secret},
+            action="create",
+            op_type=OperationType.CREATE,
+            context="add first switch",
+        )
+    )
+
+    if failure_mode == "response":
+        nd._response_current = {"DATA": {}, "MESSAGE": "second add rejected", "RETURN_CODE": 500}
+        nd._result_current = {"success": False, "changed": False}
+    elif failure_mode == "request":
+        nd._exc = ValueError("second add transport failure")
+    else:
+        nd._response_current = {
+            "DATA": {"code": 400, "message": "second add embedded failure"},
+            "MESSAGE": "request completed",
+            "RETURN_CODE": 200,
+        }
+
+    with pytest.raises(FailJsonError):
+        ctx.api_call(
+            ApiCallSpec(
+                endpoint=SimpleNamespace(path="/api/add/second", verb="POST"),
+                payload={"switchIds": ["SERIAL2"], "password": second_secret},
+                action="create",
+                op_type=OperationType.CREATE,
+                context="add second switch",
+            )
+        )
+
+    failure = nd.module.fail_kwargs
+    assert failure["changed"] is True
+    assert failure["failed"] is True
+    assert failure["accepted_operations"] == [{"action": "create", "sequence_number": 1, "changed": True}]
+    assert failure["accepted_operations_truncated"] is False
+    assert failure["metadata"][0]["action"] == "create"
+    assert failure["result"][0]["success"] is True
+    if failure_mode == "response":
+        assert failure["metadata"][1]["action"] == "create"
+        assert failure["result"][1]["success"] is False
+    else:
+        assert len(failure["metadata"]) == 1
+    assert first_secret not in str(failure)
+    assert second_secret not in str(failure)
+
+
 def test_validate_configs_accepts_dict_and_rejects_duplicates():
     """Raw config validation normalizes dict input and rejects duplicate seed IPs."""
     nd = FakeND()
@@ -1456,7 +1519,7 @@ def test_switch_fabric_ops_bulk_delete_without_serial_is_noop_and_bulk_add_valid
 
     assert fabric_ops.bulk_delete([SimpleNamespace(fabric_management_ip="192.0.2.10")]) == []
 
-    with pytest.raises(FailJsonError, match="Switch missing required fields"):
+    with pytest.raises(SwitchOperationError, match="Switch missing required fields"):
         fabric_ops.bulk_add(
             BulkAddSpec(
                 switches=[(_cfg("192.0.2.10"), {"ip": "192.0.2.10"})],
@@ -2126,7 +2189,121 @@ def test_execute_add_phase_handles_bulk_add_migration_and_wait_processing():
 
     assert actions == [("ADD1", cfg_add), ("MIGRATE", cfg_migrate)]
     assert len(resource.fabric_ops.bulk_adds) == 1
+    assert resource.fabric_ops.post_add_calls[0].switch_actions == [("ADD1", cfg_add), ("MIGRATE", cfg_migrate)]
     assert resource.fabric_ops.post_add_calls[0].update_roles is True
+
+
+@pytest.mark.parametrize("failure_mode", ["response", "request", "embedded"])
+def test_execute_add_phase_recovers_accepted_credential_group_after_later_failure(failure_mode):
+    """A failed later add cannot strand credential completion for an accepted subgroup."""
+
+    class AddController(FakeND):
+        """Accept adds unless their write-credential choice matches the failure selector."""
+
+        def __init__(self, fail_use_credential_for_write=None, failure_mode="response"):
+            super().__init__()
+            self.fail_use_credential_for_write = fail_use_credential_for_write
+            self.failure_mode = failure_mode
+
+        def request(self, path=None, *, verb, data=None):
+            is_add = path.endswith("/switches") and "/credentials/" not in path
+            should_fail = is_add and data.get("useCredentialForWrite") is self.fail_use_credential_for_write
+            self._data = {}
+            if should_fail and self.failure_mode == "request":
+                self._exc = ValueError("transport add rejection")
+                try:
+                    return super().request(path=path, verb=verb, data=data)
+                finally:
+                    self._exc = None
+            if should_fail and self.failure_mode == "embedded":
+                self._data = {"code": 400, "message": "embedded add rejection"}
+            self._response_current = {
+                "DATA": self._data,
+                "MESSAGE": "add rejected" if should_fail else "OK",
+                "RETURN_CODE": 500 if should_fail and self.failure_mode == "response" else 200,
+            }
+            result_failure = should_fail and self.failure_mode == "response"
+            self._result_current = {"success": not result_failure, "changed": not result_failure}
+            return super().request(path=path, verb=verb, data=data)
+
+    def build_resource(controller):
+        context = _ctx(nd=controller, results=Results())
+        resource = NDSwitchResourceModule.__new__(NDSwitchResourceModule)
+        resource.log = ListLogger()
+        resource.ctx = context
+        resource.wait_utils = RecordingWait()
+        resource.fabric_ops = SwitchFabricOps(context, SimpleNamespace())
+        resource.sent_adds = []
+        resource.nd_logs = []
+        resource._log_operation = lambda operation, identifier: resource.nd_logs.append({"operation": operation, "identifier": identifier})
+        return resource, context
+
+    first = _cfg("192.0.2.10", platform_type="nx-os", preserve_config=False, use_credential_for_write=False)
+    second = _cfg("192.0.2.11", platform_type="nx-os", preserve_config=False, use_credential_for_write=True)
+    discovered = {
+        first.seed_ip: {
+            "hostname": "leaf1",
+            "ip": first.seed_ip,
+            "serialNumber": "SERIAL1",
+            "model": "N9K-C93180YC-EX",
+            "softwareVersion": "10.3(1)",
+        },
+        second.seed_ip: {
+            "hostname": "leaf2",
+            "ip": second.seed_ip,
+            "serialNumber": "SERIAL2",
+            "model": "N9K-C93180YC-EX",
+            "softwareVersion": "10.3(1)",
+        },
+    }
+    first_controller = AddController(fail_use_credential_for_write=True, failure_mode=failure_mode)
+    first_attempt, first_context = build_resource(first_controller)
+
+    with pytest.raises(FailJsonError, match="add"):
+        first_attempt._execute_add_phase(
+            AddPhaseSpec(
+                add_configs=[first, second],
+                plan=_empty_plan(),
+                discovered_data=discovered,
+                existing_by_ip={},
+                context="merged",
+            )
+        )
+
+    assert [call["path"] for call in first_controller.calls] == [
+        "/api/v1/manage/fabrics/FAB1/switches",
+        "/api/v1/manage/fabrics/FAB1/switches",
+        "/api/v1/manage/credentials/switches",
+    ]
+    assert first_controller.calls[2]["data"]["switchIds"] == ["SERIAL1"]
+    assert first_controller.module.fail_kwargs["changed"] is True
+    assert first_controller.module.fail_kwargs["failed"] is True
+    assert [entry["action"] for entry in first_controller.module.fail_kwargs["accepted_operations"]] == ["create", "save_credentials"]
+    assert first_context.inventory_refresh_needed is True
+    assert [cfg.seed_ip for cfg in first_attempt.sent_adds] == [first.seed_ip]
+
+    first_inventory_row = _sw(first.seed_ip, "SERIAL1")
+    retry_plan = SwitchDiffEngine.compute_changes([first, second], [first_inventory_row], ListLogger())
+    assert retry_plan.idempotent == [first]
+    assert retry_plan.to_add == [second]
+
+    retry_controller = AddController()
+    retry, _retry_context = build_resource(retry_controller)
+    retry._execute_add_phase(
+        AddPhaseSpec(
+            add_configs=retry_plan.to_add,
+            plan=retry_plan,
+            discovered_data=discovered,
+            existing_by_ip={first.seed_ip: first_inventory_row},
+            context="merged",
+        )
+    )
+
+    assert [call["path"] for call in retry_controller.calls] == [
+        "/api/v1/manage/fabrics/FAB1/switches",
+        "/api/v1/manage/credentials/switches",
+    ]
+    assert retry_controller.calls[1]["data"]["switchIds"] == ["SERIAL2"]
 
 
 def test_manage_state_routes_gathered_deleted_and_required_config_paths():
