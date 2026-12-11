@@ -1,11 +1,26 @@
 # `nd_manage_tor` Harness Parity
 
 This document maps every scenario in the original `tasks/main.yml` suite to
-the ND 4.x harness replacement. The original suite remains the default target
-execution while harness parity is validated through the `never`-tagged
-scenarios.
+the ND 4.x harness. On supported Nexus Dashboard versions, the harness runs
+alongside the original suite by default. The fabric-wide harness
+`overridden` scenario requires explicit opt-in.
 
-Run the harness scenarios with:
+Run the target with its default selection:
+
+```bash
+ansible-test network-integration nd_manage_tor \
+  --inventory /absolute/path/to/inventory.networking
+```
+
+Run the original suite only:
+
+```bash
+ansible-test network-integration nd_manage_tor \
+  --inventory /absolute/path/to/inventory.networking \
+  --skip-tags nd4x_demo
+```
+
+Run only the harness scenarios that do not use the fabric-wide override:
 
 ```bash
 ansible-test network-integration nd_manage_tor \
@@ -24,14 +39,15 @@ ansible-test network-integration nd_manage_tor \
 ```
 
 For that run, set `nd4x_tor_destructive_tests_enabled=true` under the
-inventory host or group variables. `ansible-test` does not pass Ansible
-`-e/--extra-vars` arguments through to the generated integration playbook.
+inventory host or group variables. An explicit overridden run fails with
+instructions if the flag is missing or false. `ansible-test` does not pass
+Ansible `-e/--extra-vars` arguments through to the generated integration playbook.
 
 ## Scenario mapping
 
 | Original scenario | Harness replacement | Coverage |
 |---|---|---|
-| Remove reserved associations before testing | Scenario-local setup and `always` cleanup in every harness file | Cleanup is isolated per scenario |
+| Remove reserved associations before testing | Scenario-local setup and `always` cleanup in every mutating harness file | Cleanup is isolated per scenario |
 | Gather associations before changes | `GATHERED EMPTY` in `nd4x_demo_gathered.yaml` | `gathered`, unchanged result, before/after equality |
 | Create a single ToR/leaf association in check, normal, and idempotent modes | `MERGED CREATE` in `nd4x_demo_merged.yaml` | Harness check-mode snapshot, apply, idempotency, returned resource IDs, REST membership |
 | Create a ToR VPC pair/leaf VPC pair in check, normal, and idempotent modes | `MERGED CREATE VPC` | VPC topology, all four switch IDs, apply/idempotency, REST membership |
@@ -74,8 +90,9 @@ harness scenarios on that version and leaves the original suite unchanged.
 
 ## Latest live validation
 
-Validated on 2026-12-03 against Nexus Dashboard, fabric
-`[fabrice_name]`, using the approved ToR/leaf and VPC topology:
+Revalidated on 2026-12-11 after the review fixes against Nexus Dashboard
+4.3.1.175 using Ansible Core 2.18.20. Each scenario ran separately with
+its harness tags on the reserved ToR/leaf and vPC topology.
 
 | Harness scenario | Play recap | Result |
 |---|---:|---|
@@ -83,8 +100,11 @@ Validated on 2026-12-03 against Nexus Dashboard, fabric
 | `merged` | `ok=28 changed=5 failed=0 skipped=3` | Passed |
 | `negative` | `ok=11 changed=1 failed=0 skipped=2` | Passed |
 | `deleted` | `ok=23 changed=3 failed=0 skipped=10` | Passed |
-| `overridden` | `ok=21 changed=2 failed=0 skipped=4` | Passed |
+| `overridden` | `ok=22 changed=2 failed=0 skipped=4` | Passed with explicit opt-in and scope preflight |
 
-All reserved test associations were removed after testing; the final
-controller query returned an empty association list. The original legacy
-suite was not rerun during this live harness validation pass.
+All five runs reported zero unreachable, rescued, and ignored tasks. A
+separate guard check with the destructive flag disabled failed as expected
+before any controller call.
+
+The final controller query returned an empty association list. This
+validation pass covered the harness scenarios only.

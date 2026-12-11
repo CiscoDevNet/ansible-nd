@@ -1,5 +1,5 @@
 ---
-- name: Run nd_manage_tor overridden harness scenario
+- name: Check nd_manage_tor overridden testbed scope
   block:
     - name: "OVERRIDDEN PREFLIGHT: Define the reserved association scope"
       ansible.builtin.set_fact:
@@ -61,6 +61,8 @@
           scope. No overridden operation was applied. Unexpected associations:
           {{ nd4x_tor_overridden_unsafe_associations | default([]) }}
 
+- name: Run nd_manage_tor overridden harness scenario
+  block:
     - name: "OVERRIDDEN SETUP: Create single and VPC associations"
       cisco.nd.nd_manage_tor:
         output_level: "{{ nd_info.output_level }}"
