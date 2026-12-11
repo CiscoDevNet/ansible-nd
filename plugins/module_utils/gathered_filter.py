@@ -10,6 +10,8 @@ from enum import Enum
 import re
 from typing import Any, Callable, Mapping
 
+from ansible.module_utils.basic import AnsibleModule, _load_params
+from ansible.module_utils.common.validation import check_type_dict, check_type_list, check_type_str
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 
 FieldPath = tuple[str, ...]
@@ -173,26 +175,58 @@ def _extract_active_leaf_paths(data: dict[str, Any], prefix: str = "") -> set[st
     return paths
 
 
+def _reject_conflicting_filter_aliases(
+    filter_item: Mapping[str, Any],
+    supported_aliases: Mapping[str, str],
+    index: int,
+) -> None:
+    for alias, canonical in supported_aliases.items():
+        if alias not in filter_item or canonical not in filter_item:
+            continue
+
+        alias_value = filter_item[alias]
+        canonical_value = filter_item[canonical]
+        if canonical == "tenant_name" and isinstance(alias_value, (str, int, float)) and isinstance(canonical_value, (str, int, float)):
+            alias_value = check_type_str(alias_value)
+            canonical_value = check_type_str(canonical_value)
+
+        if alias_value != canonical_value:
+            raise ValueError(f"Gathered filter at index {index} contains conflicting values " f"for '{canonical}' and its alias '{alias}'.")
+
+
 def _normalize_supported_filter_aliases(
     filter_item: dict[str, Any],
     supported_aliases: Mapping[str, str],
     index: int,
 ) -> dict[str, Any]:
     """Replace supported aliases with their canonical gathered-filter keys."""
+    _reject_conflicting_filter_aliases(filter_item, supported_aliases, index)
+
     normalized = deepcopy(filter_item)
-
     for alias, canonical in supported_aliases.items():
-        if alias not in normalized:
-            continue
-
-        alias_value = normalized.pop(alias)
-
-        if canonical in normalized and normalized[canonical] != alias_value:
-            raise ValueError(f"Gathered filter at index {index} contains conflicting values " f"for '{canonical}' and its alias '{alias}'.")
-
-        normalized[canonical] = alias_value
+        if alias in normalized:
+            alias_value = normalized.pop(alias)
+            normalized.setdefault(canonical, alias_value)
 
     return normalized
+
+
+def validate_gathered_module_aliases(
+    module: AnsibleModule,
+    supported_aliases: Mapping[str, str],
+) -> None:
+    """Reject conflicting aliases using the original Ansible arguments."""
+    if module.params.get("state") != "gathered" or not module.params.get("config"):
+        return
+
+    try:
+        raw_config = check_type_list(_load_params()["config"])
+        for index, item in enumerate(raw_config):
+            _reject_conflicting_filter_aliases(check_type_dict(item), supported_aliases, index)
+    except (KeyError, TypeError):
+        module.fail_json(msg="Unable to read the original gathered config.", changed=False)
+    except ValueError as error:
+        module.fail_json(msg=str(error), changed=False)
 
 
 def _reject_unsupported_filter_properties(

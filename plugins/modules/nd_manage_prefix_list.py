@@ -75,6 +75,7 @@ options:
         - For O(state=merged), O(state=replaced), O(state=overridden), and
           O(state=deleted), omitting this option uses the default tenant.
         - For O(state=gathered), omitting this option matches resources in any tenant.
+        - For O(state=gathered), numeric tenant names are converted to strings before comparing O(config.tenant_name) and its alias.
         - Prefix lists with the same O(config.ip_version) and O(config.name) but different
           O(config.tenant_name) values are treated as independent resources.
         - Allowed characters are C([A-Za-z0-9_-]).
@@ -359,6 +360,7 @@ import logging
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import require_pydantic
+from ansible_collections.cisco.nd.plugins.module_utils.gathered_filter import validate_gathered_module_aliases
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_prefix_list.manage_prefix_list import PrefixListModel
 from ansible_collections.cisco.nd.plugins.module_utils.module_failure import fail_from_exception
 from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
@@ -395,6 +397,7 @@ def main():
             ("state", "deleted", ["config"]),
         ],
     )
+    validate_gathered_module_aliases(module, PrefixListModel.gathered_filter_aliases)
     require_pydantic(module)
     setup_logging(module)
     module_log = logging.getLogger("nd.nd_manage_prefix_list")

@@ -67,6 +67,7 @@ options:
         - For O(state=merged), O(state=replaced), O(state=overridden), and
           O(state=deleted), omitting this option uses the default tenant.
         - For O(state=gathered), omitting this option matches resources in any tenant.
+        - For O(state=gathered), numeric tenant names are converted to strings before comparing O(config.tenant_name) and its alias.
         - Allowed characters are C([A-Za-z0-9_-]). Max 63 characters.
         - When set, O(config.name) may be the bare list name or the fully qualified C(tenant~name) API name.
         - The module reports the bare O(config.name) and uses C(tenant~name) for API lookups, updates, and deletes.
@@ -386,6 +387,7 @@ import logging
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import require_pydantic
+from ansible_collections.cisco.nd.plugins.module_utils.gathered_filter import validate_gathered_module_aliases
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_extended_community_list.manage_extended_community_list import ExtendedCommunityListModel
 from ansible_collections.cisco.nd.plugins.module_utils.module_failure import fail_from_exception
 from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
@@ -407,6 +409,7 @@ def main():
             ("state", "deleted", ["config"]),
         ],
     )
+    validate_gathered_module_aliases(module, ExtendedCommunityListModel.gathered_filter_aliases)
     require_pydantic(module)
     setup_logging(module)
     module_log = logging.getLogger("nd.nd_manage_extended_community_list")
