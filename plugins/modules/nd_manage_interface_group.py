@@ -512,11 +512,11 @@ import logging
 import traceback
 from typing import Any
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import (
     NDStateMachineError,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import log_masked_exception, setup_logging
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     ValidationError,
     require_pydantic,
@@ -616,6 +616,7 @@ def _finalize_accepted_intent(
     nd_state_machine: NDStateMachine | None,
     check_mode: bool,
     module_log: logging.Logger,
+    params: dict[str, Any],
 ) -> str:
     """Deploy NDFC-accepted Interface Group changes before returning a failure."""
     if nd_state_machine is None or check_mode:
@@ -628,7 +629,7 @@ def _finalize_accepted_intent(
     try:
         deployed = deploy_accepted_mutations()
     except Exception as deploy_error:  # pylint: disable=broad-except
-        module_log.exception("Failure-path deployment of NDFC-accepted Interface Group changes failed")
+        log_masked_exception(module_log, "Failure-path deployment of NDFC-accepted Interface Group changes failed", params)
         return (
             " NOTE: NDFC accepted some Interface Group changes before the failure, "
             "but deploying those changes also failed and the deployment outcome could not be confirmed; "
@@ -704,7 +705,7 @@ def _format_failure_output(
         output["diff"] = []
         return output, reconciliation_note
     except Exception as reconciliation_error:  # pylint: disable=broad-except
-        module_log.exception("Failed to reconcile Interface Group output with confirmed NDFC state")
+        log_masked_exception(module_log, "Failed to reconcile Interface Group output with confirmed NDFC state", module.params)
         try:
             before = getattr(nd_state_machine, "before", None)
             safe_before = before if isinstance(before, NDConfigCollection) else None
@@ -799,9 +800,9 @@ def main():
         module.exit_json(**_format_success_output(module, nd_state_machine))
 
     except (ValidationError, ValueError) as exc:
-        module_log.exception("Interface Group input validation failed")
+        log_masked_exception(module_log, "Interface Group input validation failed", module.params)
         error_msg = f"Module validation failed: {exc}"
-        error_msg += _finalize_accepted_intent(nd_state_machine, module.check_mode, module_log)
+        error_msg += _finalize_accepted_intent(nd_state_machine, module.check_mode, module_log, module.params)
         output, reconciliation_note = _format_failure_output(module, nd_state_machine, module_log)
         error_msg += reconciliation_note
         module.fail_json(
@@ -810,9 +811,9 @@ def main():
         )
 
     except NDStateMachineError as exc:
-        module_log.exception("NDStateMachineError during Interface Group execution")
+        log_masked_exception(module_log, "NDStateMachineError during Interface Group execution", module.params)
         error_msg = f"Module execution failed: {exc}"
-        error_msg += _finalize_accepted_intent(nd_state_machine, module.check_mode, module_log)
+        error_msg += _finalize_accepted_intent(nd_state_machine, module.check_mode, module_log, module.params)
         output, reconciliation_note = _format_failure_output(module, nd_state_machine, module_log)
         error_msg += reconciliation_note
         if module.params.get("output_level") == "debug":
@@ -820,9 +821,9 @@ def main():
         module.fail_json(msg=error_msg, **output)
 
     except Exception as exc:  # pylint: disable=broad-except
-        module_log.exception("Unhandled exception during Interface Group execution")
+        log_masked_exception(module_log, "Unhandled exception during Interface Group execution", module.params)
         error_msg = f"Module failed: {exc}"
-        error_msg += _finalize_accepted_intent(nd_state_machine, module.check_mode, module_log)
+        error_msg += _finalize_accepted_intent(nd_state_machine, module.check_mode, module_log, module.params)
         output, reconciliation_note = _format_failure_output(module, nd_state_machine, module_log)
         error_msg += reconciliation_note
         if module.params.get("output_level") == "debug":

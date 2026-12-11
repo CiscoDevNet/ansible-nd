@@ -209,6 +209,40 @@ def _ctx(nd=None, results=None, log=None):
     )
 
 
+def test_switch_api_failure_masks_request_and_response_secrets_in_log():
+    response = {"DATA": {"discoveryPassword": "controllerSecret"}, "MESSAGE": "failure controllerSecret", "RETURN_CODE": 400}
+    nd = FakeND(response_current=response, result_current={"success": False})
+    nd.module.params = {"password": "inputSecret"}
+    logger = ListLogger()
+    ctx = _ctx(nd=nd, log=logger)
+    payload = {"password": "inputSecret", "name": "leaf"}
+    endpoint = SimpleNamespace(path="/test", verb="POST")
+
+    with pytest.raises(FailJsonError):
+        ctx.api_call(ApiCallSpec(endpoint=endpoint, payload=payload, action="test", op_type=OperationType.CREATE, context="test"))
+
+    logged = str(logger.messages)
+    assert "inputSecret" not in logged
+    assert "controllerSecret" not in logged
+    assert "********" in logged
+    assert nd.calls[0]["data"] == payload
+    assert response["DATA"]["discoveryPassword"] == "controllerSecret"
+
+
+def test_switch_api_embedded_error_masks_input_secret_in_log():
+    response = {"DATA": {"code": 400, "message": "failed for inputSecret"}, "RETURN_CODE": 200}
+    nd = FakeND(response_current=response)
+    nd.module.params = {"password": "inputSecret"}
+    logger = ListLogger()
+    ctx = _ctx(nd=nd, log=logger)
+    endpoint = SimpleNamespace(path="/test", verb="POST")
+
+    with pytest.raises(FailJsonError):
+        ctx.api_call(ApiCallSpec(endpoint=endpoint, payload={"name": "leaf"}, action="test", op_type=OperationType.CREATE, context="test"))
+    assert "inputSecret" not in str(logger.messages)
+    assert "********" in str(logger.messages)
+
+
 def _empty_plan(**overrides):
     data = {
         "to_add": [],
@@ -488,6 +522,19 @@ def test_switch_service_context_api_call_fails_on_request_error_and_unsuccessful
     assert failed_ctx.results.path == ["/api/test"]
     assert failed_ctx.results.verb == [HttpVerbEnum.POST]
     assert failed_ctx.results.verbosity_level == [2]
+
+
+def test_validate_configs_masks_secret_in_validation_error_log():
+    nd = FakeND()
+    log = ListLogger()
+    config = {"username": "admin", "password": "validation-secret"}
+
+    with pytest.raises(FailJsonError):
+        SwitchDiffEngine.validate_configs(config, "merged", nd, log)
+
+    assert "validation-secret" not in str(log.messages)
+    assert "********" in str(log.messages)
+    assert config["password"] == "validation-secret"
 
 
 def test_validate_configs_accepts_dict_and_rejects_duplicates():
@@ -2363,7 +2410,7 @@ def test_exit_json_reports_post_mutation_inventory_refresh_failure(monkeypatch, 
         assert final["api_payload"][-1] == {"serialNumber": "SERIAL2", "password": "********"}
         assert final["api_diff"][-1] == final["diff"][-1]
     assert resource.module.exit_kwargs is None
-    assert any(level == "error" and "during finalization" in args[0] for level, args in resource.log.messages)
+    assert any(level == "error" and "during finalization" in args[1] for level, args in resource.log.messages)
 
 
 def test_exit_json_normal_reuses_inventory_when_no_mutation(monkeypatch):

@@ -11,8 +11,11 @@ from __future__ import absolute_import, annotations, division, print_function
 
 __metaclass__ = type  # pylint: disable=invalid-name
 
+import json
 from unittest.mock import patch
 
+import pytest
+from ansible.module_utils import basic as ansible_basic
 from ansible_collections.cisco.nd.plugins.modules import nd_manage_vrfs
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.argument_spec import config_actions_spec
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.policies import RESOURCE_CONFIG_ACTIONS
@@ -70,3 +73,65 @@ def test_nd_manage_vrfs_requires_pydantic_immediately_after_module_creation():
     assert events[0][1].kwargs["supports_check_mode"] is True
     assert events[0][1].kwargs["argument_spec"]["config_actions"] == config_actions_spec(RESOURCE_CONFIG_ACTIONS)["config_actions"]
     assert "deploy_type" not in events[0][1].kwargs["argument_spec"]["config"]["options"]
+
+
+def test_vrf_output_masks_controller_secrets_without_modifying_result(monkeypatch, capsys):
+    result = {
+        "changed": True,
+        "gathered": [{"bgp_password": "aabbccdd"}],
+        "response": [{"fabricData": {"bgpPassword": 11223344}}],
+        "payload": {"vrfTemplateConfig": json.dumps({"bgpPassword": "fedcba98"})},
+        "message": "Controller returned password aabbccdd",
+    }
+    class FakeCoordinator:
+        def __init__(self, module):
+            pass
+
+        def run(self):
+            return result
+
+    args = {"fabric_name": "fab1", "state": "gathered", "config": []}
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
+    with (
+        patch.object(nd_manage_vrfs, "require_pydantic"),
+        patch.object(nd_manage_vrfs, "setup_logging"),
+        patch.object(nd_manage_vrfs, "VrfWorkflowCoordinator", FakeCoordinator),
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        nd_manage_vrfs.main()
+
+    assert exit_info.value.code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["gathered"][0]["bgp_password"] == "********"
+    assert output["response"][0]["fabricData"]["bgpPassword"] == "********"
+    assert json.loads(output["payload"]["vrfTemplateConfig"])["bgpPassword"] == "********"
+    assert output["message"] == "Controller returned password ********"
+    assert result["gathered"][0]["bgp_password"] == "aabbccdd"
+
+
+def test_vrf_failure_masks_input_password(monkeypatch, capsys):
+    class FakeCoordinator:
+        def __init__(self, module):
+            pass
+
+        def run(self):
+            raise nd_manage_vrfs.NDStateMachineError("Failed for aabbccdd")
+
+    args = {
+        "fabric_name": "fab1",
+        "state": "merged",
+        "config": [{"vrf_name": "BLUE", "bgp_password": "aabbccdd", "bgp_passwd_encrypt": "3des"}],
+    }
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
+    with (
+        patch.object(nd_manage_vrfs, "require_pydantic"),
+        patch.object(nd_manage_vrfs, "setup_logging"),
+        patch.object(nd_manage_vrfs, "VrfWorkflowCoordinator", FakeCoordinator),
+        pytest.raises(SystemExit) as exit_info,
+    ):
+        nd_manage_vrfs.main()
+
+    assert exit_info.value.code == 1
+    output = capsys.readouterr().out
+    assert "aabbccdd" not in output
+    assert json.loads(output)["failed"] is True

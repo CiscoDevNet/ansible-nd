@@ -9,7 +9,168 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
+from ansible.module_utils import basic as ansible_basic
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields, mask_sensitive_fields
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import BaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.utils import has_removals, issubset, prune_to_spec
+
+
+def test_mask_sensitive_fields_handles_nested_data_and_serialized_json_without_mutating_input():
+    data = {
+        "items": [{"password": "short", "secret": "!2SW#@$12", "other": "visible"}, {"password": None}],
+        "template": json.dumps({"nested": [{"password": 12345678}]}),
+    }
+    original = json.loads(json.dumps(data))
+    result = mask_sensitive_fields(data, ["password", "secret"], "########")
+    assert result["items"] == [{"password": "########", "secret": "########", "other": "visible"}, {"password": None}]
+    assert json.loads(result["template"]) == {"nested": [{"password": "########"}]}
+    assert data == original
+
+
+def test_mask_sensitive_fields_leaves_non_json_strings_untouched_and_rejects_empty_mask():
+    assert mask_sensitive_fields({"message": "{not json", "password": ""}, ["password"]) == {
+        "message": "{not json",
+        "password": "********",
+    }
+    with pytest.raises(ValueError, match="non-empty"):
+        mask_sensitive_fields({}, ["password"], "")
+
+
+def test_mask_sensitive_fields_accepts_pydantic_models_without_mutating_them():
+    class Credentials(BaseModel):
+        password: str
+        name: str
+
+    model = Credentials(password="secret", name="vrf")
+    assert mask_sensitive_fields(model, ["password"]) == {"password": "********", "name": "vrf"}
+    assert model.password == "secret"
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "password",
+        "discoveryPassword",
+        "md5AuthenticationKey",
+        "ospf_authentication_key",
+        "bgpAuthenticationKey",
+        "bfdAuthenticationKey",
+        "pimHelloAuthenticationKey",
+        "isisAuthenticationKey",
+        "macsecKeyString",
+        "macsecFallbackKeyString",
+        "vrfLiteMacsecKeyString",
+        "vrfLiteMacsecFallbackKeyString",
+        "multisiteInterConnectBgpKey",
+        "cloudSecKey",
+        "user_password",
+        "authKey",
+        "ebgpPassword",
+        "defaultVrfEbgpNeighborPassword",
+        "macsecPrimaryKeyString",
+    ],
+)
+def test_shared_masking_covers_listed_secret_fields_and_aliases(field):
+    data = {"nested": [{field: "knownSecret", "keyType": "type6"}]}
+    assert mask_log_fields(data) == {"nested": [{field: "********", "keyType": "type6"}]}
+    assert data["nested"][0][field] == "knownSecret"
+
+
+def test_freeform_masking_recognizes_cli_secrets_and_keeps_other_content():
+    cli = "interface Ethernet1/1\n description password rotation\n username alice password 7 mypass\n snmp-server community private group network-operator\n feature bgp"
+    payload = {"templateInputs": {"CONFIG": cli, "PASSWORD": "different"}, "extraConfigLeaf": "key-string 6 mykey"}
+    masked = mask_log_fields(payload)
+    assert masked["templateInputs"]["CONFIG"] == (
+        "interface Ethernet1/1\n description password rotation\n username alice password 7 ********\n snmp-server community ******** group network-operator\n feature bgp"
+    )
+    assert masked["templateInputs"]["PASSWORD"] == "********"
+    assert masked["extraConfigLeaf"] == "key-string 6 ********"
+    assert payload["extraConfigLeaf"] == "key-string 6 mykey"
+
+
+@pytest.mark.parametrize(
+    "checker",
+    [
+        "ansible_collections.cisco.nd.plugins.module_utils.utils",
+        "ansible_collections.cisco.nd.plugins.module_utils.manage_switches.utils",
+    ],
+)
+def test_api_error_logging_masks_structured_secrets_without_changing_callback(checker, caplog):
+    import importlib
+    import logging
+
+    checker_class = importlib.import_module(checker).ApiDataChecker
+    data = {"error": {"code": 400, "message": "failed for controllerSecret", "password": "controllerSecret", "name": "leaf"}}
+    calls = []
+    with caplog.at_level(logging.DEBUG):
+        checker_class.check(data, "discover", logging.getLogger("nd.test_api_error"), lambda **kwargs: calls.append(kwargs))
+    assert "controllerSecret" not in caplog.text
+    assert "leaf" in caplog.text
+    assert "controllerSecret" in calls[0]["msg"]
+    assert data["error"]["password"] == "controllerSecret"
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "peer1_port_channel_configuration",
+        "peer1PortChannelConfiguration",
+        "peer2_port_channel_configuration",
+        "peer2PortChannelConfiguration",
+        "switch_domain_config",
+        "switchDomainConfig",
+        "peer_switch_domain_config",
+        "peerSwitchDomainConfig",
+        "switch_po_config",
+        "switchPoConfig",
+        "peer_switch_po_config",
+        "peerSwitchPoConfig",
+    ],
+)
+def test_vpc_cli_fields_mask_secrets_without_mutating_input(field):
+    cli = "description uplink\nusername alice password 7 vpcSecret"
+    payload = {field: cli}
+    assert mask_log_fields(payload) == {field: "description uplink\nusername alice password 7 ********"}
+    assert payload[field] == cli
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_module_masks_invocation_and_output_without_changing_request(monkeypatch, capsys, fail):
+    cli = "username alice secret 5 mySecret\nfeature bgp"
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": {"config": {"extra_config": cli}}}).encode())
+    logs = []
+    monkeypatch.setattr(ansible_basic.AnsibleModule, "log", lambda self, msg, **kwargs: logs.append(msg))
+    module = SecretAwareAnsibleModule(argument_spec={"config": {"type": "dict"}}, supports_check_mode=True)
+    assert module.params["config"]["extra_config"] == cli
+    assert "mySecret" not in str(logs)
+
+    with pytest.raises(SystemExit):
+        if fail:
+            module.fail_json(msg="error mySecret", data={"ospfAuthenticationKey": "controllerSecret"})
+        else:
+            module.exit_json(data={"ospfAuthenticationKey": "controllerSecret", "extraConfig": cli})
+
+    output = capsys.readouterr().out
+    assert "mySecret" not in output
+    assert "controllerSecret" not in output
+    assert "feature bgp" in output
+
+
+def test_module_masks_invocation_when_argument_validation_fails(monkeypatch, capsys):
+    args = {"config": {"extra_config": "username alice password 7 mySecret"}, "count": "invalid"}
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
+
+    with pytest.raises(SystemExit):
+        SecretAwareAnsibleModule(argument_spec={"config": {"type": "dict"}, "count": {"type": "int"}})
+
+    output = capsys.readouterr().out
+    assert "mySecret" not in output
+    assert "failed" in output
 
 
 class TestPruneToSpec:

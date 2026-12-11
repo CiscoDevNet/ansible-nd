@@ -18,11 +18,55 @@ auto-assign tests monkeypatch the orchestrator's `query_all` / `propose` so no c
 
 from __future__ import annotations
 
+import json
+import logging
+from types import SimpleNamespace
+
 import pytest
+from ansible.module_utils import basic as ansible_basic
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
 from ansible_collections.cisco.nd.plugins.module_utils.nd_output import NDOutput
 from ansible_collections.cisco.nd.plugins.modules import nd_fabric_update_group as mod
 from ansible_collections.cisco.nd.tests.unit.module_utils.common_utils import does_not_raise
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_main_masks_registered_result_and_failure_logs(monkeypatch, capsys, caplog, fail):
+    password = "connectionSecret"
+    result = {"changed": False, "response": {"password": "controllerSecret", "name": "group1"}}
+
+    class FakeStateMachine:
+        def __init__(self, module, model_orchestrator):
+            self.module = module
+            self.model_orchestrator = None
+            self.output = SimpleNamespace(format=lambda: result)
+
+        def manage_state(self):
+            assert self.module.params["password"] == password
+            if fail:
+                raise RuntimeError(f"failure {self.module.params['password']}")
+
+        def reconcile_after_failure(self):
+            pass
+
+    args = {"fabric_name": "fab1", "state": "gathered", "password": password, "output_level": "debug"}
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
+    monkeypatch.setattr(mod, "require_pydantic", lambda module: None)
+    monkeypatch.setattr(mod, "setup_logging", lambda module: None)
+    monkeypatch.setattr(mod, "NDStateMachine", FakeStateMachine)
+
+    with caplog.at_level(logging.DEBUG, logger="nd.nd_fabric_update_group"), pytest.raises(SystemExit):
+        mod.main()
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["response"] == {"password": "********", "name": "group1"}
+    assert password not in json.dumps(output)
+    assert password not in caplog.text
+    assert result["response"]["password"] == "controllerSecret"
+    if fail:
+        assert output["failed"] is True
+        assert "failure ********" in output["msg"]
+        assert "failure ********" in caplog.text
 
 
 class _FailJson(Exception):

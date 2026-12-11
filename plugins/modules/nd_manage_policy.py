@@ -700,8 +700,9 @@ msg:
 # pylint: disable=logging-fstring-interpolation
 import logging
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.log import Log
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     require_pydantic,
 )
@@ -787,7 +788,7 @@ def _format_failure_result(
             kwargs = {**policy_module.result_kwargs(failed=True), **kwargs}
         return _format_module_result(module, output_level, results, **kwargs)
     except Exception as error:  # Last-resort reporting must not hide the failure.
-        log.error("Failed to format error result: %s", error)
+        log.error("Failed to format error result: %s", mask_log_fields(str(error), module.params))
         changed = True in results.changed
         if policy_module is not None:
             changed = policy_module._module_changed() or policy_module._accepted_config_change
@@ -857,7 +858,7 @@ def _record_nd_module_error_result(
         results.response_current = nd.rest_send.response_current
         results.result_current = nd.rest_send.result_current
     except (AttributeError, ValueError) as exc:
-        log.debug("rest_send.response_current unavailable: %s", exc)
+        log.debug("rest_send.response_current unavailable: %s", mask_log_fields(str(exc), error.response_payload))
         results.response_current = {
             "RETURN_CODE": error.status if error.status else -1,
             "MESSAGE": error.msg,
@@ -936,12 +937,12 @@ def main():
         policy_module.exit_json()
 
     except NDModuleError as error:
-        log.error("NDModule error: %s", error.msg)
+        log.error("NDModule error: %s", mask_log_fields(error.msg, module.params, error.response_payload))
 
         try:
             _record_nd_module_error_result(results, nd, error, log)
         except Exception as reporting_error:
-            log.error("Failed to register error result: %s", reporting_error)
+            log.error("Failed to register error result: %s", mask_log_fields(str(reporting_error), module.params, error.response_payload))
 
         # ``error_details`` is debug-only; everything else flows through
         # the standard NDOutput shape so the failure looks like a normal
@@ -951,7 +952,7 @@ def main():
             extra_kwargs["error_details"] = error.to_dict()
 
         final_result = _format_failure_result(module, output_level, results, policy_module, log, **extra_kwargs)
-        log.error("Module failed: %s", final_result)
+        log.error("Module failed: %s", mask_log_fields(final_result, module.params))
         module.fail_json(msg=error.msg, **final_result)
 
     except Exception as error:
@@ -959,7 +960,7 @@ def main():
 
         tb_str = traceback.format_exc()
 
-        log.error("Unexpected error during module execution: %s", str(error))
+        log.error("Unexpected error during module execution: %s", mask_log_fields(str(error), module.params))
         log.error("Error type: %s", error.__class__.__name__)
 
         try:
@@ -968,7 +969,7 @@ def main():
                 message=f"Unexpected error: {str(error)}",
             )
         except Exception as reporting_error:  # pragma: no cover — last-resort safety net
-            log.error("Failed to register error result: %s", reporting_error)
+            log.error("Failed to register error result: %s", mask_log_fields(str(reporting_error), module.params))
         extra_kwargs: dict = {}
         if output_level == "debug":
             extra_kwargs["traceback"] = tb_str

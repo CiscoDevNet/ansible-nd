@@ -615,11 +615,12 @@ bootstrap_wait_failure:
 
 import logging
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     require_pydantic,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.common.log import Log
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.parser import (
     parse_config_actions,
 )
@@ -748,12 +749,12 @@ def main():
         sw_module.exit_json()
 
     except BootstrapWaitError as error:
-        log.error("Bootstrap candidate wait failed: %s", error)
+        log.error("Bootstrap candidate wait failed: %s", mask_log_fields(str(error), module.params, error.to_dict()))
         _fail_bootstrap_wait(module, results, error)
 
     except NDModuleError as error:
         # NDModule-specific errors (API failures, authentication issues, etc.)
-        log.error("NDModule error: %s", error.msg)
+        log.error("NDModule error: %s", mask_log_fields(error.msg, module.params, error.response_payload))
 
         # Try to get response from RestSend if available
         try:
@@ -779,12 +780,12 @@ def main():
         if output_level == "debug":
             results.final_result["error_details"] = error.to_dict()
 
-        log.error("Module failed: %s", results.final_result)
+        log.error("Module failed: %s", mask_log_fields(results.final_result, module.params))
         module.fail_json(msg=error.msg, **results.final_result)
 
     except Exception as error:
         # Unexpected errors
-        log.error("Unexpected error during module execution: %s", str(error))
+        log.error("Unexpected error during module execution: %s", mask_log_fields(str(error), module.params))
         log.error("Error type: %s", error.__class__.__name__)
 
         # Build failed result

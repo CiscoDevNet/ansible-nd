@@ -511,11 +511,24 @@ def test_mixed_success_failure_207_keeps_queue_and_skips_preview(entrypoint):
 def test_module_finalizer_reports_deployed_only_after_preview_proof(confirmed):
     preview = _preview_body(lines=0 if confirmed else 1)
     orchestrator, sender = _build([_response(DEPLOY, {"results": [_deploy_body()["results"][0]]}), _response(PREVIEW, preview)])
-    note = nd_manage_interface_group._finalize_accepted_intent(SimpleNamespace(model_orchestrator=orchestrator), False, logging.getLogger(__name__))
+    note = nd_manage_interface_group._finalize_accepted_intent(SimpleNamespace(model_orchestrator=orchestrator), False, logging.getLogger(__name__), {})
     assert ("those changes were deployed" in note) is confirmed
     assert ("outcome could not be confirmed" in note) is not confirmed
     assert orchestrator._pending_interfaces == (set() if confirmed else TARGETS)
     assert [call["path"] for call in sender.calls] == [DEPLOY, PREVIEW]
+
+
+def test_module_finalizer_masks_secrets_in_failure_traceback(caplog):
+    def fail_deploy():
+        raise RuntimeError("deploy failed for interfaceSecret")
+
+    machine = SimpleNamespace(model_orchestrator=SimpleNamespace(deploy_accepted_mutations=fail_deploy))
+    params = {"config": [{"extra_config": "username alice password 7 interfaceSecret"}]}
+    with caplog.at_level(logging.ERROR):
+        note = nd_manage_interface_group._finalize_accepted_intent(machine, False, logging.getLogger(__name__), params)
+    assert "interfaceSecret" not in caplog.text
+    assert "deploy failed for ********" in caplog.text
+    assert "interfaceSecret" in note
 
 
 @pytest.mark.parametrize("confirmed", [False, True])

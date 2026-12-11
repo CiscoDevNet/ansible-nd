@@ -661,6 +661,50 @@ def test_sender_nd_00710():
     )
 
 
+def test_sender_masks_logged_vrf_payload_but_sends_original(caplog):
+    import json
+    import logging
+
+    mock_module = MagicMock()
+    mock_module._socket_path = "/tmp/test_socket"
+    mock_module.params = {}
+    connection = MagicMock()
+    connection.send_request.return_value = {"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {}}
+    sender = Sender()
+    sender.ansible_module = mock_module
+    sender.path = "/api/v1/test"
+    sender.verb = HttpVerbEnum.POST
+    sender.payload = {"fabricData": {"bgpPassword": "aabbccdd"}}
+
+    with caplog.at_level(logging.DEBUG, logger="nd.Sender"), patch(
+        "ansible_collections.cisco.nd.plugins.module_utils.rest.sender_nd.Connection", return_value=connection
+    ):
+        sender.commit()
+
+    assert "aabbccdd" not in caplog.text
+    assert "********" in caplog.text
+    assert json.loads(connection.send_request.call_args.args[2])["fabricData"]["bgpPassword"] == "aabbccdd"
+
+
+def test_sender_registers_controller_password_for_ansible_no_log():
+    mock_module = MagicMock()
+    mock_module._socket_path = "/tmp/test_socket"
+    mock_module.params = {}
+    mock_module.no_log_values = set()
+    connection = MagicMock()
+    connection.send_request.return_value = {"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {"fabricData": {"bgpPassword": 11223344}}}
+    sender = Sender()
+    sender.ansible_module = mock_module
+    sender.path = "/api/v1/test"
+    sender.verb = HttpVerbEnum.GET
+
+    with patch("ansible_collections.cisco.nd.plugins.module_utils.rest.sender_nd.Connection", return_value=connection):
+        sender.commit()
+
+    assert "11223344" in mock_module.no_log_values
+    assert sender.response["DATA"]["fabricData"]["bgpPassword"] == 11223344
+
+
 def test_sender_nd_00720():
     """
     # Summary

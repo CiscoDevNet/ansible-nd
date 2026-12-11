@@ -370,7 +370,7 @@ def test_main_valueerror_path_fails_with_validation_message():
     assert dummy_module.fail_payload["failed"] is True
 
 
-def test_main_generic_exception_debug_includes_traceback():
+def test_main_generic_exception_debug_includes_traceback(caplog):
     """main() catches unexpected exceptions and includes traceback at debug output level."""
 
     class _FailFastAnsibleModule(_DummyAnsibleModule):
@@ -386,10 +386,11 @@ def test_main_generic_exception_debug_includes_traceback():
         "config": [],
         "host": "198.51.100.10",
         "username": "admin",
+        "password": "connectionSecret",
     }
 
     mocked_rm_module = MagicMock()
-    mocked_rm_module.manage_state.side_effect = RuntimeError("boom")
+    mocked_rm_module.manage_state.side_effect = RuntimeError("boom connectionSecret")
 
     with (
         patch.object(manage_resource_manager_module, "nd_argument_spec", return_value={}),
@@ -417,10 +418,12 @@ def test_main_generic_exception_debug_includes_traceback():
         with pytest.raises(RuntimeError, match="fail_json_called"):
             manage_resource_manager_module.main()
 
-    assert dummy_module.fail_payload["msg"] == "boom"
+    assert dummy_module.fail_payload["msg"] == "boom connectionSecret"
     assert dummy_module.fail_payload["failed"] is True
     assert "traceback" in dummy_module.fail_payload
-    assert "RuntimeError: boom" in dummy_module.fail_payload["traceback"]
+    assert "RuntimeError: boom connectionSecret" in dummy_module.fail_payload["traceback"]
+    assert "connectionSecret" not in caplog.text
+    assert "boom ********" in caplog.text
 
 
 def test_resource_manager_config_rejects_unknown_id_pool_name():

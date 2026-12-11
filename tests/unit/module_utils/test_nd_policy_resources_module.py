@@ -167,6 +167,25 @@ def _make_module(
     return module, nd, logger
 
 
+def test_build_want_logs_masked_template_inputs_without_changing_request():
+    module, _nd, logger = _make_module()
+    entry = {
+        "name": "feature_enable",
+        "switch": "FDO111",
+        "template_inputs": {
+            "PASSWORD": "policySecret",
+            "CONFIG": "username alice secret 5 cliSecret\nfeature bgp",
+        },
+    }
+
+    want = module._build_want(entry, state="merged")
+
+    assert want["templateInputs"] == entry["template_inputs"]
+    assert "policySecret" not in str(logger.debug_msgs)
+    assert "cliSecret" not in str(logger.debug_msgs)
+    assert "feature bgp" in str(logger.debug_msgs)
+
+
 class FakeEndpoint:
     """Endpoint stand-in exposing the two attributes ``_record_call`` reads."""
 

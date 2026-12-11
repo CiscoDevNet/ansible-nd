@@ -5,12 +5,14 @@
 # pylint: disable=protected-access
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
+from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDModuleError
 from ansible_collections.cisco.nd.plugins.module_utils.manage_switches import nd_switch_resources as resources
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
 from ansible_collections.cisco.nd.plugins.modules import nd_manage_switches as module_entry
@@ -171,6 +173,35 @@ class BoundaryModule:
 
     def exit_json(self, **kwargs):
         raise AssertionError(f"Unexpected successful module exit: {kwargs}")
+
+
+def test_switch_module_failure_masks_error_and_result_logs(monkeypatch, caplog):
+    module = BoundaryModule([], "merged")
+    module.params["password"] = "inputSecret"
+    controller = fixtures.FakeND()
+    controller.module = module
+    response = {"RETURN_CODE": 400, "MESSAGE": "failure inputSecret", "DATA": {"discoveryPassword": "controllerSecret"}}
+    controller.rest_send.response_current = response
+    controller.rest_send.result_current = {"success": False}
+    error = NDModuleError(msg="failure inputSecret", status=400, response_payload=response)
+
+    def fail_state():
+        raise error
+
+    monkeypatch.setattr(module_entry, "AnsibleModule", lambda **kwargs: module)
+    monkeypatch.setattr(module_entry, "require_pydantic", lambda supplied: None)
+    monkeypatch.setattr(module_entry, "parse_config_actions", lambda **kwargs: {})
+    monkeypatch.setattr(module_entry, "NDModule", lambda supplied: controller)
+    monkeypatch.setattr(module_entry, "NDSwitchResourceModule", lambda **kwargs: SimpleNamespace(manage_state=fail_state))
+    monkeypatch.setattr(module_entry, "Log", lambda: SimpleNamespace(commit=lambda: None))
+
+    with caplog.at_level(logging.ERROR, logger="nd.nd_manage_switches"), pytest.raises(ModuleFinished):
+        module_entry.main()
+
+    assert "inputSecret" not in caplog.text
+    assert "controllerSecret" not in caplog.text
+    assert "********" in caplog.text
+    assert response["DATA"]["discoveryPassword"] == "controllerSecret"
 
 
 class EmptyBootstrapController(fixtures.FakeND):

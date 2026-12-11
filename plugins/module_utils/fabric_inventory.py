@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_fabrics_switches import (
     EpManageFabricsSwitchesGet,
 )
@@ -135,7 +136,7 @@ class FabricSwitchInventory:
             response = nd.request(path=endpoint.path, verb=endpoint.verb)
         except Exception as exc:
             msg = f"Failed to retrieve switch inventory for fabric '{fabric}': {exc}"
-            log.error(msg)
+            log.error("%s", mask_log_fields(msg, nd.module.params))
             nd.module.fail_json(msg=msg)
             return []
 
@@ -147,6 +148,7 @@ class FabricSwitchInventory:
             f"Switch inventory query for fabric '{fabric}'",
             log,
             nd.module.fail_json,
+            nd.module.params,
         )
 
         if isinstance(response, list):

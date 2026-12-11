@@ -29,6 +29,8 @@ deleted / query) is **not** exercised here -- it requires the full
 
 from __future__ import annotations
 
+import logging
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -82,6 +84,22 @@ class FakeModule:
 
     def warn(self, msg: str) -> None:
         self.warnings.append(msg)
+
+
+def test_policy_group_masks_known_secret_in_error_and_traceback(monkeypatch, caplog):
+    module = FakeModule({"state": "gathered", "password": "policyGroupSecret"})
+    monkeypatch.setattr(nd_manage_policy_group, "AnsibleModule", lambda **kwargs: module)
+    monkeypatch.setattr(nd_manage_policy_group, "require_pydantic", lambda supplied: None)
+    monkeypatch.setattr(nd_manage_policy_group, "Log", lambda: SimpleNamespace(commit=lambda: None))
+
+    def fail_sender():
+        raise RuntimeError("controller echoed policyGroupSecret")
+
+    monkeypatch.setattr(nd_manage_policy_group, "Sender", fail_sender)
+    with caplog.at_level(logging.ERROR, logger="nd.nd_manage_policy_group"), pytest.raises(FailJsonError):
+        nd_manage_policy_group.main()
+    assert "policyGroupSecret" not in caplog.text
+    assert "controller echoed ********" in caplog.text
 
 
 class ListLogger:

@@ -399,9 +399,10 @@ gathered:
 import logging
 import traceback
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import require_pydantic
 from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_error, mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.nd_v2 import (
     NDModule,
     nd_argument_spec,
@@ -567,7 +568,7 @@ def main():
         log.error(
             "main: NDModuleError caught — error_type=NDModuleError, status=%s, msg='%s', fabric='%s', state='%s'",
             getattr(error, "status", None),
-            error.msg,
+            mask_log_fields(error.msg, module.params, error.response_payload),
             fabric_name,
             state,
         )
@@ -582,7 +583,7 @@ def main():
         if output_level == "debug":
             log.debug(
                 "main: output_level='debug' — attaching error_details to failure output (error_type=NDModuleError, msg='%s')",
-                error.msg,
+                mask_log_fields(error.msg, module.params, error.response_payload),
             )
             failure_output["error_details"] = error.to_dict()
         else:
@@ -595,7 +596,7 @@ def main():
 
         log.error(
             "main: module failing with NDModuleError — msg='%s', final_result_keys=%s",
-            error.msg,
+            mask_log_fields(error.msg, module.params, error.response_payload),
             list(final.keys()),
         )
         module.fail_json(msg=error.msg, **final)
@@ -605,7 +606,7 @@ def main():
         # mandatory field missing, pool/scope mismatch, API field mismatch).
         log.error(
             "main: ValueError caught — msg='%s', fabric='%s', state='%s'",
-            str(error),
+            mask_log_error(str(error), module.params),
             fabric_name,
             state,
         )
@@ -618,7 +619,7 @@ def main():
         log.error(
             "main: unexpected exception caught — error_type='%s', msg='%s', fabric='%s', state='%s'",
             type(error).__name__,
-            str(error),
+            mask_log_error(str(error), module.params),
             fabric_name,
             state,
         )
@@ -651,7 +652,7 @@ def main():
         log.error(
             "main: module failing with unexpected error — error_type='%s', msg='%s'",
             type(error).__name__,
-            str(error),
+            mask_log_error(str(error), module.params),
         )
         module.fail_json(msg=str(error), **final)
 
