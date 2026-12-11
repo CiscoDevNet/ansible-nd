@@ -8,6 +8,7 @@ import logging
 from copy import deepcopy
 from typing import Any
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_fabrics_actions_config_save import (
     EpFabricConfigSavePost,
 )
@@ -377,16 +378,16 @@ class ApiDataChecker:
         # Check for error object in response (some APIs return this structure)
         if isinstance(data, dict) and "error" in data:
             error_obj = data.get("error", {})
-            log.debug(f"ApiDataChecker.check: Found error object: {error_obj}")
+            log.debug("ApiDataChecker.check: Found error object: %s", mask_log_fields(error_obj, data))
             if isinstance(error_obj, dict) and "code" in error_obj:
                 # Extract message from nested structure
                 error_msg = error_obj.get("message", "Unknown error")
                 if isinstance(error_msg, dict):
                     error_msg = error_msg.get("message") or error_msg.get("status") or str(error_msg)
                 msg = f"{context} failed \u2014 controller returned error: " f"{error_msg} (code={error_obj['code']})"
-                log.error(msg)
+                log.error("%s", mask_log_fields(msg, data))
                 if fail_callback is not None:
-                    log.debug(f"ApiDataChecker.check: Calling fail_callback with msg: {msg}")
+                    log.debug("ApiDataChecker.check: Calling fail_callback with msg: %s", mask_log_fields(msg, data))
                     fail_callback(msg=msg)
                     return  # Should not reach here
                 else:
@@ -396,9 +397,9 @@ class ApiDataChecker:
         if isinstance(data, dict) and "code" in data:
             error_msg = data.get("message", "Unknown error")
             msg = f"{context} failed \u2014 controller returned error: " f"{error_msg} (code={data['code']})"
-            log.error(msg)
+            log.error("%s", mask_log_fields(msg, data))
             if fail_callback is not None:
-                log.debug(f"ApiDataChecker.check: Calling fail_callback with msg: {msg}")
+                log.debug("ApiDataChecker.check: Calling fail_callback with msg: %s", mask_log_fields(msg, data))
                 fail_callback(msg=msg)
                 return  # Should not reach here
             else:

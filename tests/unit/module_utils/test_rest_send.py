@@ -71,6 +71,32 @@ def test_max_attempts_rejects_invalid_limits(value):
         RestSend({}).max_attempts = value
 
 
+def test_rest_logging_masks_vrf_input_and_controller_response(caplog):
+    import logging
+
+    response = {
+        "RETURN_CODE": 200,
+        "MESSAGE": "OK",
+        "DATA": {"fabricData": {"bgpPassword": "11223344"}, "message": "request password aabbccdd"},
+    }
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = ResponseGenerator(iter([response]))
+    with caplog.at_level(logging.DEBUG, logger="nd"):
+        instance = RestSend({"config": [{"bgp_password": "aabbccdd"}]})
+        instance.sender = sender
+        instance.response_handler = ResponseHandler()
+        instance.path = "/api/v1/test"
+        instance.verb = HttpVerbEnum.GET
+        instance.payload = {"bgpPassword": "aabbccdd"}
+        instance.commit()
+
+    assert "aabbccdd" not in caplog.text
+    assert "11223344" not in caplog.text
+    assert "********" in caplog.text
+    assert instance.response_current["DATA"]["fabricData"]["bgpPassword"] == "11223344"
+
+
 def responses_rest_send(key: str):
     """
     Load fixture data for rest_send tests

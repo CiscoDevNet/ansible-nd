@@ -15,6 +15,7 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import (
     NDStateMachineError,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import log_masked_exception
 from ansible_collections.cisco.nd.plugins.module_utils.gathered_filter import (
     filter_gathered_response,
     validate_gathered_filters,
@@ -902,7 +903,7 @@ class NDStateMachine:
         try:
             return list(getattr(self.model_orchestrator, name)(list(items)))
         except Exception:  # pylint: disable=broad-exception-caught
-            log.exception("%s.%s hook failed; its answer is unknown", type(self.model_orchestrator).__name__, name)
+            log_masked_exception(log, f"{type(self.model_orchestrator).__name__}.{name} hook failed; its answer is unknown", self.module.params)
             return None
 
     def reconcile_after_failure(self) -> None:

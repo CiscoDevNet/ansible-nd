@@ -33,6 +33,7 @@ from typing import Any, ClassVar
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     ValidationError,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.common.template_validation import (
     fetch_template_params as _shared_fetch_template_params,
 )
@@ -1011,7 +1012,7 @@ class NDPolicyModule:
                 validation_errors = self._validate_template_inputs(template_name, template_inputs)
                 if validation_errors:
                     error_msg = f"Template input validation failed for '{template_name}': " + "; ".join(validation_errors)
-                    self.log.error(error_msg)
+                    self.log.error("%s", mask_log_fields(error_msg, self.module.params, want))
                     diff_results.append(
                         {
                             "action": "fail",
@@ -1027,7 +1028,7 @@ class NDPolicyModule:
             have_list, error_msg = self._build_have(want)
 
             if error_msg:
-                self.log.error(f"Build have failed: {error_msg}")
+                self.log.error("Build have failed: %s", mask_log_fields(error_msg, self.module.params, want))
                 diff_results.append(
                     {
                         "action": "fail",
@@ -1052,7 +1053,7 @@ class NDPolicyModule:
                 validation_errors = self._validate_template_inputs(template_name, effective_inputs)
                 if validation_errors:
                     error_msg = f"Template input validation failed for '{template_name}': " + "; ".join(validation_errors)
-                    self.log.error(error_msg)
+                    self.log.error("%s", mask_log_fields(error_msg, self.module.params, payload))
                     diff_entry.update(action="fail", error_msg=error_msg)
             self.log.debug(f"Diff result for {want.get('templateName', want.get('policyId', 'unknown'))}: " f"action={diff_entry['action']}")
             diff_results.append(diff_entry)
@@ -1118,7 +1119,7 @@ class NDPolicyModule:
             have_list, error_msg = self._build_have(want)
 
             if error_msg:
-                self.log.error(f"Build have failed: {error_msg}")
+                self.log.error("Build have failed: %s", mask_log_fields(error_msg, self.module.params, want))
                 diff_results.append(
                     {
                         "action": "fail",
@@ -1184,7 +1185,7 @@ class NDPolicyModule:
                 have_list, error_msg = self._build_have(want)
 
                 if error_msg:
-                    self.log.warning(f"Gathered: build_have error: {error_msg}")
+                    self.log.warning("Gathered: build_have error: %s", mask_log_fields(error_msg, self.module.params, want))
                     # Keep the GET stash from _build_have so the failed
                     # lookup path/verb is reflected on the result row.
                     self._register_result(
@@ -1260,7 +1261,7 @@ class NDPolicyModule:
             try:
                 model = PolicyGathered.from_api_policy(pol)
             except Exception as exc:
-                self.log.warning(f"Failed to parse policy {pid} for gathered output: {exc}")
+                self.log.warning("Failed to parse policy %s for gathered output: %s", pid, mask_log_fields(str(exc), self.module.params, pol))
                 skipped += 1
                 continue
             # NDConfigCollection.add() raises ValueError on duplicate key;
@@ -1314,13 +1315,13 @@ class NDPolicyModule:
         try:
             inventory = self._get_inventory()
         except Exception as exc:
-            self.log.warning(f"Failed to fetch fabric switches: {exc}")
+            self.log.warning("Failed to fetch fabric switches: %s", mask_log_fields(str(exc), self.module.params))
             return []
 
         switches = [sw.switch_id for sw in inventory.switches if sw.switch_id]
 
         self.log.info(f"Found {len(switches)} switches in fabric '{self.fabric_name}'")
-        self.log.debug(f"EXIT: _get_fabric_switches() -> {switches}")
+        self.log.debug("EXIT: _get_fabric_switches() -> %s", mask_log_fields(switches, self.module.params))
         return switches
 
     def _clean_template_inputs(self, template_name: str, raw_inputs: dict[str, Any]) -> dict[str, Any]:
@@ -1742,7 +1743,7 @@ class NDPolicyModule:
             if description:
                 want["description"] = description
 
-        self.log.debug(f"Built want: {want}")
+        self.log.debug("Built want: %s", mask_log_fields(want))
         return want
 
     # =========================================================================
@@ -2411,7 +2412,7 @@ class NDPolicyModule:
             try:
                 created_ids = self._api_bulk_create_policies(want_list)
             except NDModuleError as bulk_err:
-                self.log.error(f"Bulk {batch_label} failed entirely: {bulk_err.msg}")
+                self.log.error("Bulk %s failed entirely: %s", batch_label, mask_log_fields(bulk_err.msg, self.module.params, want_list, bulk_err.response_payload))
                 for diff_entry in batch_entries:
                     want = diff_entry["want"]
                     action_label = "policy_replace" if diff_entry["action"] == "delete_and_create" else "policy_create"
@@ -2525,7 +2526,7 @@ class NDPolicyModule:
             try:
                 self._api_update_policy(want, have, policy_id)
             except NDModuleError as update_err:
-                self.log.error(f"Update failed for {policy_id}: {update_err.msg}")
+                self.log.error("Update failed for %s: %s", policy_id, mask_log_fields(update_err.msg, self.module.params, update_err.response_payload))
                 self._after.append(have)
                 self._register_result(
                     action="policy_update",
@@ -2741,7 +2742,7 @@ class NDPolicyModule:
 
             # --- FAIL ---
             if action == "fail":
-                self.log.warning(f"Delete failed: {error_msg}")
+                self.log.warning("Delete failed: %s", mask_log_fields(error_msg, self.module.params, want))
                 self._proposed.append(want)
                 # Restore the GET path/verb captured in Phase 1 so the row
                 # reflects the actual lookup that surfaced this failure.
@@ -2992,14 +2993,14 @@ class NDPolicyModule:
             pid = p.get("policyId", "?")
             msg = p.get("message", "")
             wmsg = f"pushConfig: ND warning for {pid}: {msg}"
-            self.log.warning(wmsg)
+            self.log.warning("%s", mask_log_fields(wmsg, self.module.params, data))
             self._warnings.append(wmsg)
 
         deploy_success = len(failed_policies) == 0
 
         if failed_policies:
             failed_msgs = [f"{p.get('policyId', '?')}: {p.get('message', 'unknown error')}" for p in failed_policies]
-            self.log.error(f"pushConfig failed for {len(failed_policies)} policy(ies): " + "; ".join(failed_msgs))
+            self.log.error("pushConfig failed for %s policy(ies): %s", len(failed_policies), mask_log_fields("; ".join(failed_msgs), self.module.params, data))
 
         self.results.response_current = self.nd.rest_send.response_current
         self.results.result_current = {
@@ -3148,7 +3149,8 @@ class NDPolicyModule:
         bulk = PolicyCreateBulk(policies=policy_models)
         payload = bulk.to_request_dict()
 
-        self.log.info(f"Bulk create payload templateInputs: " f"{[{k: v for k, v in (w.get('templateInputs') or {}).items()} for w in want_list]}")
+        logged_inputs = {"templateInputs": [w.get("templateInputs") or {} for w in want_list]}
+        self.log.info("Bulk create payload templateInputs: %s", mask_log_fields(logged_inputs)["templateInputs"])
 
         ep = EpManagePoliciesPost()
         ep.fabric_name = self.fabric_name
@@ -3181,16 +3183,18 @@ class NDPolicyModule:
                         f"switch={want.get('switchId')}, "
                         f"policy_id={pid}: {nd_msg}"
                     )
-                    self.log.warning(wmsg)
+                    self.log.warning("%s", mask_log_fields(wmsg, self.module.params, want, entry))
                     self._warnings.append(wmsg)
                     results.append({"policy_id": pid, "nd_error": None})
                 elif entry_status != "success":
                     nd_msg = nd_msg or "Policy creation failed"
                     self.log.error(
-                        f"Bulk create: policy {idx} failed "
-                        f"(status={entry.get('status')!r}) — "
-                        f"template={want.get('templateName')}, "
-                        f"switch={want.get('switchId')}: {nd_msg}"
+                        "Bulk create: policy %s failed (status=%r) — template=%s, switch=%s: %s",
+                        idx,
+                        entry.get("status"),
+                        want.get("templateName"),
+                        want.get("switchId"),
+                        mask_log_fields(nd_msg, self.module.params, want, entry),
                     )
                     results.append({"policy_id": None, "nd_error": nd_msg})
                 else:
@@ -3496,12 +3500,12 @@ class NDPolicyModule:
         for pid in mark_succeeded:
             if pid in warning_messages:
                 wmsg = f"{context_label}: ND warning for {pid}: {warning_messages[pid]}"
-                self.log.warning(wmsg)
+                self.log.warning("%s", mask_log_fields(wmsg, self.module.params, mark_delete_data))
                 self._warnings.append(wmsg)
         for pid in mark_failed_python:
             self.log.info(f"markDelete failed for {pid} (PYTHON content type) " "— will retry via direct DELETE")
         for pid in mark_failed_other:
-            self.log.error(f"markDelete failed for {pid}: {messages[pid]}")
+            self.log.error("markDelete failed for %s: %s", pid, mask_log_fields(messages[pid], self.module.params, mark_delete_data))
         return mark_succeeded, mark_failed_python, mark_failed_other, validation_errors
 
     def _direct_delete_policies(
@@ -3537,7 +3541,7 @@ class NDPolicyModule:
                     "Direct DELETE also failed for %s (%s: %s)",
                     pid,
                     type(exc).__name__,
-                    exc,
+                    mask_log_fields(str(exc), self.module.params),
                 )
                 failed_direct.append(pid)
         return deleted_direct, failed_direct
@@ -3566,7 +3570,11 @@ class NDPolicyModule:
             if status_str:
                 self.log.info(f"{context_label}: switchActions/deploy status: {status_str}")
             else:
-                self.log.warning(f"{context_label}: switchActions/deploy returned non-empty body " f"but no 'status' field: {deploy_data}")
+                self.log.warning(
+                    "%s: switchActions/deploy returned non-empty body but no 'status' field: %s",
+                    context_label,
+                    mask_log_fields(deploy_data, self.module.params),
+                )
         else:
             self.log.warning(f"{context_label}: switchActions/deploy returned empty body — " "treating as success (ND commonly returns {} for this endpoint)")
 

@@ -17,6 +17,7 @@ import traceback
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import log_masked_exception
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import finalize_accepted_intent
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ def fail_from_exception(module: AnsibleModule, module_log: logging.Logger, nd_st
 
     Log `error`, then call `module.fail_json` with the standard failure message and the state machine's formatted output.
 
-    Must be called from inside the `except` clause that caught `error`, so `module_log.exception` and the debug traceback see the
+    Must be called from inside the `except` clause that caught `error`, so the logged and debug tracebacks see the
     active exception. The tier is inferred from the exception type: an `NDStateMachineError` is reported as
     `Module execution failed: ...` (controller- or validation-reported), anything else as `Module failed: ...` (unhandled).
 
@@ -55,10 +56,10 @@ def fail_from_exception(module: AnsibleModule, module_log: logging.Logger, nd_st
     - If `module.fail_json` returns instead of exiting the module (unreachable with a real `AnsibleModule`; guards the `NoReturn` contract)
     """
     if isinstance(error, NDStateMachineError):
-        module_log.exception(STATE_MACHINE_ERROR_LOG)
+        log_masked_exception(module_log, STATE_MACHINE_ERROR_LOG, module.params)
         prefix = STATE_MACHINE_ERROR_PREFIX
     else:
-        module_log.exception(UNHANDLED_ERROR_LOG)
+        log_masked_exception(module_log, UNHANDLED_ERROR_LOG, module.params)
         prefix = UNHANDLED_ERROR_PREFIX
 
     output: dict[str, Any] = {}
@@ -68,11 +69,11 @@ def fail_from_exception(module: AnsibleModule, module_log: logging.Logger, nd_st
         try:
             nd_state_machine.reconcile_after_failure()
         except Exception:  # pylint: disable=broad-except
-            module_log.exception(RECONCILE_FAILURE_LOG)
+            log_masked_exception(module_log, RECONCILE_FAILURE_LOG, module.params)
         try:
             output = nd_state_machine.output.format()
         except Exception:  # pylint: disable=broad-except
-            module_log.exception(FORMAT_FAILURE_LOG)
+            log_masked_exception(module_log, FORMAT_FAILURE_LOG, module.params)
             output = {}
 
     error_msg = f"{prefix}: {str(error)}"

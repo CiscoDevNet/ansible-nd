@@ -34,6 +34,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manag
 )
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_fabrics import EpManageFabricsGet
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDModuleError
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import log_masked_exception
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.switch_data_models import (
     SwitchDataModel,
 )
@@ -1218,11 +1219,11 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
             try:
                 remove_resp_data = self.nd.request(remove_ep.path, remove_ep.verb, data=remove_req.to_payload())
             except Exception:
-                self.log.exception(
-                    "manage_merged: Update delete API call failed after %.3f second(s) (path=%s, resource_count=%s)",
-                    time.monotonic() - api_start,
-                    remove_ep.path,
-                    len(update_resource_ids),
+                log_masked_exception(
+                    self.log,
+                    "manage_merged: Update delete API call failed after %.3f second(s) (path=%s, resource_count=%s)"
+                    % (time.monotonic() - api_start, remove_ep.path, len(update_resource_ids)),
+                    self.nd.module.params,
                 )
                 raise ValueError(
                     f"manage_merged: Update delete API call failed {time.monotonic() - api_start:.3f} second(s) "
@@ -1273,11 +1274,11 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
         try:
             resp_data = self.nd.request(create_ep.path, create_ep.verb, data=batch.to_payload())
         except Exception:
-            self.log.exception(
-                "manage_merged: Batch create API call failed after %.3f second(s) (path=%s, resource_count=%s)",
-                time.monotonic() - api_start,
-                create_ep.path,
-                len(pending_payloads),
+            log_masked_exception(
+                self.log,
+                "manage_merged: Batch create API call failed after %.3f second(s) (path=%s, resource_count=%s)"
+                % (time.monotonic() - api_start, create_ep.path, len(pending_payloads)),
+                self.nd.module.params,
             )
             raise ValueError(
                 f"manage_merged: Batch create API call failed {time.monotonic() - api_start:.3f} second(s)"
@@ -1470,11 +1471,11 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
         try:
             resp_data = self.nd.request(ep.path, ep.verb, data=remove_req.to_payload())
         except Exception:
-            self.log.exception(
-                "manage_deleted: Delete API call failed after %.3f second(s) (path=%s, resource_count=%s)",
-                time.monotonic() - api_start,
-                ep.path,
-                len(resource_ids),
+            log_masked_exception(
+                self.log,
+                "manage_deleted: Delete API call failed after %.3f second(s) (path=%s, resource_count=%s)"
+                % (time.monotonic() - api_start, ep.path, len(resource_ids)),
+                self.nd.module.params,
             )
             raise ValueError(
                 f"manage_deleted: Delete API call failed {time.monotonic() - api_start:.3f} second(s) (path={ep.path}, resource_count={len(resource_ids)})"

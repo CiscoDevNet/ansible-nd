@@ -25,6 +25,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import (
     NDModuleError,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.controller import (
     ConfigActionsController,
@@ -381,7 +382,7 @@ class SwitchServiceContext:
             )
         except _REQUEST_ERRORS as e:
             msg = f"{spec.context}: {e}" if spec.context else str(e)
-            self.log.error(msg)
+            self.log.error("%s", mask_log_fields(msg, self.nd.module.params, spec.payload))
             if spec.raise_on_failure:
                 raise SwitchOperationError(msg) from e
             self.fail_with_accepted_changes(msg)
@@ -405,7 +406,7 @@ class SwitchServiceContext:
 
         if not result.get("success"):
             msg = f"{spec.context} failed: {response}" if spec.context else f"API call failed: {response}"
-            self.log.error(msg)
+            self.log.error("%s", mask_log_fields(msg, self.nd.module.params, spec.payload, response))
             if spec.raise_on_failure:
                 raise SwitchOperationError(msg)
             self.fail_with_accepted_changes(msg)
@@ -1133,7 +1134,7 @@ class SwitchDiscoveryService:
             except _REQUEST_ERRORS as e:
                 seed_ips = [sw.seed_ip for sw in switches]
                 msg = f"Discovery failed for credential group " f"(username={username}, IPs={seed_ips}): {e}"
-                log.error(msg)
+                log.error("%s", mask_log_fields(msg, self.ctx.nd.module.params, {"password": password}))
                 self.ctx.nd.module.fail_json(msg=msg)
 
         log.debug("Total discovered: %s switches", len(all_discovered))
@@ -1184,7 +1185,7 @@ class SwitchDiscoveryService:
         payload = discovery_request.to_payload()
         log.info("Bulk discovering %s switches: %s", len(seed_ips), ", ".join(seed_ips))
         log.debug("Discovery endpoint: %s", endpoint.path)
-        log.debug("Discovery payload (password masked): %s", mask_password(payload))
+        log.debug("Discovery payload (password masked): %s", mask_log_fields(mask_password(payload), payload))
 
         try:
             _request_with_retry_policy(
@@ -1219,7 +1220,7 @@ class SwitchDiscoveryService:
 
             log.debug("Extracted %s switches from discovery response", len(switches_data))
 
-            ApiDataChecker.check(response_data, f"Switch discovery for {seed_ips}", log, nd.module.fail_json)
+            ApiDataChecker.check(response_data, f"Switch discovery for {seed_ips}", log, nd.module.fail_json, [nd.module.params, payload])
 
             # Fail early for any unreachable switches — before data touches models.
             # The API returns status="notReachable" with an empty serialNumber and
@@ -1228,7 +1229,7 @@ class SwitchDiscoveryService:
             if unreachable:
                 api_warning = response_data.get("warning", "").strip()
                 msg = f"Switch discovery failed: {api_warning}"
-                log.error(msg)
+                log.error("%s", mask_log_fields(msg, nd.module.params, payload, response_data))
                 nd.module.fail_json(msg=msg)
 
             discovered_results: dict[str, dict[str, Any]] = {}
@@ -1246,7 +1247,7 @@ class SwitchDiscoveryService:
                 if status == "notmanageable":
                     reason = discovered.get("statusReason", "Unknown reason")
                     msg = f"Switch {ip} is not manageable: {reason}. " f"Verify connectivity and credentials before retrying."
-                    log.error(msg)
+                    log.error("%s", mask_log_fields(msg, nd.module.params, payload, discovered))
                     nd.module.fail_json(msg=msg)
 
                 if not serial_number:
@@ -1275,13 +1276,13 @@ class SwitchDiscoveryService:
                         "Switch %s discovery failed - status: %s, reason: %s",
                         ip,
                         status,
-                        reason,
+                        mask_log_fields(reason, nd.module.params, payload, discovered),
                     )
 
             missing_seed_ips = [seed_ip for seed_ip in seed_ips if seed_ip not in discovered_results]
             if missing_seed_ips:
                 msg = f"Switch discovery did not return usable data for: {missing_seed_ips}. Cannot add these switches."
-                log.error(msg)
+                log.error("%s", mask_log_fields(msg, nd.module.params, payload))
                 nd.module.fail_json(msg=msg)
 
             log.info(
@@ -1295,7 +1296,7 @@ class SwitchDiscoveryService:
 
         except _REQUEST_ERRORS as e:
             msg = f"Bulk discovery failed for switches " f"{', '.join(seed_ips)}: {e}"
-            log.error(msg)
+            log.error("%s", mask_log_fields(msg, nd.module.params, payload))
             nd.module.fail_json(msg=msg)
 
     def build_proposed(
@@ -1462,7 +1463,7 @@ class SwitchFabricOps:
             ", ".join(serial_numbers),
         )
         log.debug("Add endpoint: %s", endpoint.path)
-        log.debug("Add payload (password masked): %s", mask_password(payload))
+        log.debug("Add payload (password masked): %s", mask_log_fields(mask_password(payload), payload))
 
         response = self.ctx.api_call(
             ApiCallSpec(
@@ -1537,7 +1538,7 @@ class SwitchFabricOps:
             serial_numbers,
         )
         log.debug("Delete endpoint: %s", endpoint.path)
-        log.debug("Delete payload: %s", payload)
+        log.debug("Delete payload: %s", mask_log_fields(payload))
 
         try:
             self.ctx.api_call(
@@ -1556,7 +1557,7 @@ class SwitchFabricOps:
             return serial_numbers
 
         except Exception as e:
-            log.error("Bulk delete failed: %s", e)
+            log.error("Bulk delete failed: %s", mask_log_fields(str(e), self.ctx.nd.module.params))
             raise SwitchOperationError(f"Bulk delete failed for {serial_numbers}: {e}") from e
 
     def bulk_save_credentials(
@@ -1605,7 +1606,7 @@ class SwitchFabricOps:
                 serial_numbers,
             )
             log.debug("Credentials endpoint: %s", endpoint.path)
-            log.debug("Credentials payload (masked): %s", mask_password(payload))
+            log.debug("Credentials payload (masked): %s", mask_log_fields(mask_password(payload), payload))
 
             self.ctx.api_call(
                 ApiCallSpec(
@@ -1657,7 +1658,7 @@ class SwitchFabricOps:
 
         log.info("Bulk updating roles for %s switch(es)", len(switch_roles))
         log.debug("ChangeRoles endpoint: %s", endpoint.path)
-        log.debug("ChangeRoles payload: %s", payload)
+        log.debug("ChangeRoles payload: %s", mask_log_fields(payload))
 
         self.ctx.api_call(
             ApiCallSpec(
@@ -2079,7 +2080,7 @@ class POAPHandler:
                 model = self._build_bootstrap_import_model(switch_cfg, poap_cfg, bootstrap_data)
             except ValidationError as exc:
                 msg = f"Bootstrap import model validation failed for serial {serial}: {exc}"
-                log.error(msg)
+                log.error("%s", mask_log_fields(msg, nd.module.params, switch_cfg, bootstrap_data))
                 nd.module.fail_json(msg=msg)
             import_models.append(model)
             log.info(
@@ -2242,7 +2243,7 @@ class POAPHandler:
         payload = request_model.to_payload()
 
         log.debug("importBootstrap endpoint: %s", endpoint.path)
-        log.debug("importBootstrap payload (masked): %s", mask_password(payload))
+        log.debug("importBootstrap payload (masked): %s", mask_log_fields(mask_password(payload), payload))
         log.info(
             "Importing %s bootstrap switch(es): %s",
             len(models),
@@ -2341,7 +2342,7 @@ class POAPHandler:
         payload = request_model.to_payload()
 
         log.debug("preProvision endpoint: %s", endpoint.path)
-        log.debug("preProvision payload (masked): %s", mask_password(payload))
+        log.debug("preProvision payload (masked): %s", mask_log_fields(mask_password(payload), payload))
         log.info(
             "Pre-provisioning %s switch(es): %s",
             len(models),
@@ -2467,7 +2468,7 @@ class POAPHandler:
             payload = request_body.to_payload()
 
             log.debug("changeSwitchSerialNumber endpoint: %s", endpoint.path)
-            log.debug("changeSwitchSerialNumber payload: %s", payload)
+            log.debug("changeSwitchSerialNumber payload: %s", mask_log_fields(payload))
 
             self.ctx.api_call(
                 ApiCallSpec(
@@ -2522,7 +2523,7 @@ class POAPHandler:
             self._import_bootstrap_switches(import_models)
         except _REQUEST_ERRORS as e:
             msg = f"importBootstrap failed after serial swap: {e}"
-            log.error(msg)
+            log.error("%s", mask_log_fields(msg, nd.module.params))
             nd.module.fail_json(msg=msg)
 
         # ------------------------------------------------------------------
@@ -2678,7 +2679,7 @@ class RMAHandler:
                 )
             except ValidationError as exc:
                 msg = f"RMA model validation failed for serial {new_serial}: {exc}"
-                log.error(msg)
+                log.error("%s", mask_log_fields(msg, nd.module.params, switch_cfg, bootstrap_data))
                 nd.module.fail_json(msg=msg)
             log.info(
                 "Built RMA model: replacing %s with %s",
@@ -2713,7 +2714,7 @@ class RMAHandler:
             self.fabric_ops.finalize(serial_numbers=all_new_serials)
         except _FABRIC_OPERATION_ERRORS as e:
             msg = f"Failed to finalize (config-save/deploy) for RMA " f"switches {all_new_serials}: {e}"
-            log.error(msg)
+            log.error("%s", mask_log_fields(msg, nd.module.params))
             nd.module.fail_json(msg=msg)
 
         log.debug("EXIT: RMAHandler.handle()")
@@ -2907,7 +2908,7 @@ class RMAHandler:
 
         log.info("RMA: Replacing %s with %s", rma_model.old_switch_id, rma_model.new_switch_id)
         log.debug("RMA endpoint: %s", endpoint.path)
-        log.debug("RMA payload (masked): %s", mask_password(payload))
+        log.debug("RMA payload (masked): %s", mask_log_fields(mask_password(payload), payload))
 
         self.ctx.api_call(
             ApiCallSpec(
@@ -3078,7 +3079,7 @@ class NDSwitchResourceModule:
                 entry["password"] = "<password>"
                 result.append(entry)
             except _OUTPUT_CONVERSION_ERRORS as exc:
-                self.log.warning("Could not convert config %s for output: %s", cfg.seed_ip, exc)
+                self.log.warning("Could not convert config %s for output: %s", cfg.seed_ip, mask_log_fields(str(exc), self.module.params, cfg))
         return result
 
     def _validate_fabric_capabilities(self, configs: list["SwitchConfigModel"]) -> None:
@@ -3100,7 +3101,7 @@ class NDSwitchResourceModule:
             self.nd.module.fail_json(msg=msg)
         except _FABRIC_OPERATION_ERRORS as exc:
             msg = f"Failed to query fabric '{self.fabric}' capabilities: {exc}"
-            self.log.error(msg)
+            self.log.error("%s", mask_log_fields(msg, self.module.params))
             self.nd.module.fail_json(msg=msg)
 
     def _validate_supported_fabric(self) -> None:
@@ -3124,7 +3125,7 @@ class NDSwitchResourceModule:
             self.nd.module.fail_json(msg=msg)
         except _FABRIC_OPERATION_ERRORS as exc:
             msg = f"Failed to query fabric '{self.fabric}' capabilities: {exc}"
-            self.log.error(msg)
+            self.log.error("%s", mask_log_fields(msg, self.module.params))
             self.nd.module.fail_json(msg=msg)
 
     @staticmethod
@@ -3418,7 +3419,7 @@ class NDSwitchResourceModule:
                     entry["_action"] = "updated" if id(cfg) in identity_replacement_ids or cfg.seed_ip in recovery_ips else "added"
                     diff_list.append(entry)
                 except _OUTPUT_CONVERSION_ERRORS as exc:
-                    self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, exc)
+                    self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, mask_log_fields(str(exc), self.module.params, cfg))
 
             # Normal switches that would be removed and re-added.
             for cfg in plan.to_update:
@@ -3429,7 +3430,7 @@ class NDSwitchResourceModule:
                     entry["_action"] = "updated"
                     diff_list.append(entry)
                 except _OUTPUT_CONVERSION_ERRORS as exc:
-                    self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, exc)
+                    self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, mask_log_fields(str(exc), self.module.params, cfg))
 
             # Existing POAP/swap identities with role drift use only the
             # switch-role endpoint. Do not preview unrelated onboarding fields.
@@ -3550,7 +3551,7 @@ class NDSwitchResourceModule:
                     self.inventory = self._load_fabric_switch_inventory(refresh=True)
                 except _FABRIC_OPERATION_ERRORS as exc:
                     msg = f"Failed to query fabric '{self.fabric}' inventory during finalization: {exc}"
-                    self.log.error(msg)
+                    self.log.error("%s", mask_log_fields(msg, self.module.params))
                     final["msg"] = msg
                     final["changed"] = True
                     final["failed"] = True
@@ -3586,7 +3587,7 @@ class NDSwitchResourceModule:
                     entry["_action"] = "added"
                     diff_list.append(entry)
                 except _OUTPUT_CONVERSION_ERRORS as exc:
-                    self.log.warning("Could not convert added config for diff: %s", exc)
+                    self.log.warning("Could not convert added config for diff: %s", mask_log_fields(str(exc), self.module.params, cfg))
             output_level = self.module.params.get("output_level", "normal")
             fmt_kwargs: dict[str, Any] = {
                 "before": self._inventory_to_config_list(self.before),

@@ -21,6 +21,8 @@ import logging
 from copy import deepcopy
 from typing import TYPE_CHECKING, ClassVar
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
+
 log = logging.getLogger("nd.PolicyGroupOrchestrator")
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
@@ -1214,7 +1216,7 @@ class PolicyGroupOrchestrator(NDBaseOrchestrator[PolicyGroupCreate]):
                 # fallback is visible even when the fallback ultimately succeeds.
                 log.warning(
                     "delete_bulk: markDelete reported failures (will retry via direct DELETE): %s",
-                    "; ".join(mark_failure_messages),
+                    mask_log_fields("; ".join(mark_failure_messages), self.rest_send.params, mark_result),
                 )
 
             log.debug(

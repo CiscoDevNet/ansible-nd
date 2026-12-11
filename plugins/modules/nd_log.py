@@ -22,6 +22,8 @@ options:
   msg:
     description:
     - The message to log.
+    - Recognizable secrets in JSON fields and common CLI commands are masked; do not include other secrets in this message.
+    - The complete message is hidden from the Ansible invocation log.
     required: true
     type: str
   severity:
@@ -70,8 +72,9 @@ RETURN = r"""
 
 import logging
 
-from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 
 
 def log_message(severity: str, msg: str) -> None:
@@ -88,7 +91,8 @@ def log_message(severity: str, msg: str) -> None:
 
     None
     """
-    getattr(logging.getLogger("nd.nd_log"), severity.lower())(msg)
+    safe_message = mask_log_fields({"freeform_config": msg})["freeform_config"]
+    getattr(logging.getLogger("nd.nd_log"), severity.lower())(safe_message)
 
 
 def main() -> None:
@@ -102,7 +106,7 @@ def main() -> None:
     None
     """
     argument_spec = {
-        "msg": {"required": True, "type": "str"},
+        "msg": {"required": True, "type": "str", "no_log": True},
         "severity": {
             "required": False,
             "default": "DEBUG",

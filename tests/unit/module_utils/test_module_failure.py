@@ -189,7 +189,7 @@ def test_module_failure_00000(caplog: pytest.LogCaptureFixture) -> None:
 
     - `fail_from_exception` is called with an `NDStateMachineError`
     - `fail_json` receives `Module execution failed: <error>`
-    - The log carries `NDStateMachineError during module execution` at ERROR level with the exception attached
+    - The log carries `NDStateMachineError during module execution` and its traceback at ERROR level
 
     ## Classes and Methods
 
@@ -202,9 +202,10 @@ def test_module_failure_00000(caplog: pytest.LogCaptureFixture) -> None:
 
     assert kwargs == {"msg": "Module execution failed: controller said no"}
     records = [record for record in caplog.records if record.name == module_log.name]
-    assert [record.getMessage() for record in records] == ["NDStateMachineError during module execution"]
+    assert len(records) == 1
+    assert records[0].getMessage().startswith("NDStateMachineError during module execution\nTraceback")
     assert records[0].levelno == logging.ERROR
-    assert records[0].exc_info is not None
+    assert "controller said no" in records[0].getMessage()
 
 
 def test_module_failure_00010(caplog: pytest.LogCaptureFixture) -> None:
@@ -217,7 +218,7 @@ def test_module_failure_00010(caplog: pytest.LogCaptureFixture) -> None:
 
     - `fail_from_exception` is called with a `RuntimeError`
     - `fail_json` receives `Module failed: <error>`
-    - The log carries `Unhandled exception during module execution` at ERROR level with the exception attached
+    - The log carries `Unhandled exception during module execution` and its traceback at ERROR level
 
     ## Classes and Methods
 
@@ -230,9 +231,20 @@ def test_module_failure_00010(caplog: pytest.LogCaptureFixture) -> None:
 
     assert kwargs == {"msg": "Module failed: unexpected"}
     records = [record for record in caplog.records if record.name == module_log.name]
-    assert [record.getMessage() for record in records] == ["Unhandled exception during module execution"]
+    assert len(records) == 1
+    assert records[0].getMessage().startswith("Unhandled exception during module execution\nTraceback")
     assert records[0].levelno == logging.ERROR
-    assert records[0].exc_info is not None
+    assert "unexpected" in records[0].getMessage()
+
+
+def test_module_failure_masks_vpc_cli_secret_in_traceback(caplog):
+    module = _FakeAnsibleModule()
+    module.params["config"] = [{"peer1_port_channel_configuration": "username alice password 7 vpcSecret"}]
+    logger = logging.getLogger("nd.test_vpc_failure")
+    with caplog.at_level(logging.ERROR, logger=logger.name):
+        _fail(module, None, RuntimeError("controller echoed vpcSecret"), logger)
+    assert "controller echoed ********" in caplog.text
+    assert "vpcSecret" not in caplog.text
 
 
 def test_module_failure_00020() -> None:
@@ -287,7 +299,7 @@ def test_module_failure_00040(caplog: pytest.LogCaptureFixture) -> None:
 
     - The state machine's `output.format()` raises
     - `fail_json` still receives the original error message, with no output keys
-    - The formatting failure is logged with its exception attached
+    - The formatting failure is logged with its traceback
 
     ## Classes and Methods
 
@@ -300,11 +312,11 @@ def test_module_failure_00040(caplog: pytest.LogCaptureFixture) -> None:
 
     assert kwargs == {"msg": "Module execution failed: original"}
     records = [record for record in caplog.records if record.name == module_log.name]
-    assert [record.getMessage() for record in records] == [
-        "NDStateMachineError during module execution",
-        "Formatting module output for the failure result failed; reporting the original error without it",
-    ]
-    assert records[1].exc_info is not None
+    assert len(records) == 2
+    assert records[0].getMessage().startswith("NDStateMachineError during module execution\nTraceback")
+    assert records[1].getMessage().startswith(
+        "Formatting module output for the failure result failed; reporting the original error without it\nTraceback"
+    )
 
 
 def test_module_failure_00050() -> None:
@@ -438,6 +450,6 @@ def test_module_failure_00090(caplog: pytest.LogCaptureFixture) -> None:
 
     assert nd_state_machine.reconcile_calls == ["reconcile", "format"]
     assert kwargs == {"msg": "Module execution failed: remove failed", "changed": False}
-    records = [record for record in caplog.records if record.getMessage() == RECONCILE_FAILURE_LOG]
+    records = [record for record in caplog.records if record.getMessage().startswith(RECONCILE_FAILURE_LOG)]
     assert len(records) == 1
     assert "hook exploded" in caplog.text

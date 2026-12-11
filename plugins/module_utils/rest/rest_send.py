@@ -18,6 +18,7 @@ import logging
 from time import monotonic, process_time, sleep
 from typing import Any, Optional, Union
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.response_handler import ResponseHandlerProtocol
 from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.sender import SenderProtocol
@@ -324,7 +325,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
         except (TypeError, ValueError) as error:
             msg = f"{self.class_name}.{method_name}: "
             msg += "Error building response/result. "
-            msg += f"Error detail: {error}"
+            msg += f"Error detail: {mask_log_fields(str(error), self.payload, self.response_current)}"
             raise ValueError(msg) from error
 
     def _commit_normal_mode(self) -> None:
@@ -409,13 +410,13 @@ class RestSend:  # pylint: disable=too-many-public-methods
             if not sensitive and self.log.isEnabledFor(logging.DEBUG):
                 msg = f"{self.class_name}.{method_name}: "
                 msg += f"timeout: {timeout}. "
-                msg += f"result_current: {json.dumps(self.result_current, indent=4, sort_keys=True)}."
+                msg += f"result_current: {json.dumps(mask_log_fields(self.result_current, self.payload, self.response_current), indent=4, sort_keys=True)}."
                 self.log.debug(msg)
 
                 msg = f"{self.class_name}.{method_name}: "
                 msg += f"timeout: {timeout}. "
                 msg += "response_current: "
-                msg += f"{json.dumps(self.response_current, indent=4, sort_keys=True)}."
+                msg += f"{json.dumps(mask_log_fields(self.response_current, self.payload), indent=4, sort_keys=True)}."
                 self.log.debug(msg)
 
             success = self.result_current["success"]

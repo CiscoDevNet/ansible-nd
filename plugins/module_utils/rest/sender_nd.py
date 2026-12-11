@@ -27,6 +27,11 @@ from typing import Any, Optional, Union
 from ansible.module_utils.basic import AnsibleModule  # type: ignore
 from ansible.module_utils.connection import Connection  # type: ignore
 from ansible.module_utils.connection import ConnectionError as AnsibleConnectionError
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import (
+    collect_log_secret_values,
+    mask_log_error,
+    mask_log_fields,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 
 
@@ -149,7 +154,7 @@ class Sender:
                 response = connection.send_request(self.verb.value, self.path)
             else:
                 msg += ", payload: "
-                msg += f"{json.dumps(self.payload, indent=4, sort_keys=True)}"
+                msg += f"{json.dumps(mask_log_fields(self.payload), indent=4, sort_keys=True)}"
                 self.log.debug(msg)
                 response = connection.send_request(
                     self.verb.value,
@@ -158,6 +163,9 @@ class Sender:
                 )
             # Normalize response: if JSON parsing failed, DATA will be None
             # and raw content will be in the "raw" key. Convert to consistent format.
+            no_log_values = getattr(self.ansible_module, "no_log_values", None)
+            if isinstance(no_log_values, set):
+                no_log_values.update(collect_log_secret_values(response))
             response = self._normalize_response(response)
             self.response = response
         except Exception as error:
@@ -169,6 +177,8 @@ class Sender:
                 raise ValueError(msg) from None
             msg += f": {error}"
             self.log.error(msg)
+            if detail != str(error):
+                raise ValueError(msg) from None
             raise ValueError(msg) from error
 
     def _get_connection(self) -> Connection:
