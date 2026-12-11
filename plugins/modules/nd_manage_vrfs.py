@@ -456,6 +456,8 @@ options:
           - Parent/standalone switch attachment entries for this VRF.
           - Switches are identified by management IP address and resolved before
             attachment changes are applied.
+          - ND may identify a vPC peer to attach automatically. List each member
+            explicitly to set its attachment options or free-form configuration.
           - On External and Inter-fabric Connectivity fabrics, specify only C(ip_address)
             for each switch. The switch must belong to the target fabric.
             C(attachment_options) and C(freeform_config) are not supported on these fabrics.

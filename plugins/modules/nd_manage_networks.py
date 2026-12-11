@@ -168,6 +168,8 @@ options:
             attachment changes are applied.
           - If C(attach) entries are present, the module attaches the Network to
             those switches.
+          - ND may identify a vPC peer to attach automatically. List each member
+            explicitly to set its attachment VLAN, ports, or switch-local options.
           - In C(state=replaced), omitting C(attach) deattaches existing
             attachments for the matching Network.
           - In C(state=overridden), attachments not specified in the desired

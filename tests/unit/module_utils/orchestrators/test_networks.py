@@ -621,7 +621,6 @@ def test_network_attachment_manager_expands_desired_vpc_peer_with_empty_interfac
     assert expanded[("BLUE_NET", "SW2")] == {
         "networkName": "BLUE_NET",
         "switchId": "SW2",
-        "vlanId": 3001,
         "interfaces": [],
         "attach": True,
     }

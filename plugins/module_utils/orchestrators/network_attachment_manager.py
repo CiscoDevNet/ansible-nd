@@ -53,6 +53,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.etherne
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.port_channel_common import normalize_port_channel_interface_name
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import (
     expand_desired_attachments_with_vpc_peers,
+    single_member_first_attach_payloads,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_state import effective_attachment, instance_values, instance_values_match
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.delete_readiness import (
@@ -159,7 +160,8 @@ class NetworkAttachmentManager:
                 current_count=len(current),
             )
 
-        explicit_interface_keys = {key for key, payload in desired.items() if state != "merged" or "interfaces" in payload}
+        requested = desired
+        explicit_interface_keys = {key for key, payload in requested.items() if state != "merged" or "interfaces" in payload}
         if desired:
             desired = self.expand_desired_attachments_with_vpc_peers(
                 desired,
@@ -178,7 +180,7 @@ class NetworkAttachmentManager:
 
         deploy_enabled = deploy_enabled_by_network(config, getattr(self.coordinator, "config_actions", None))
         deploy_targets: dict[str, set[str]] = {}
-        reattach_desired = dict(desired)
+        reattach_desired = dict(requested)
         prepared: set[tuple[str, str]] = set()
         inactive_keys: set[tuple[str, str]] | None = None
         for payload in payloads:
@@ -213,6 +215,9 @@ class NetworkAttachmentManager:
                     NetworkAttachmentModel(**reattach)
                 reattach_desired[affected] = reattach
                 prepared.add(affected)
+
+        if phase == "post":
+            payloads = single_member_first_attach_payloads(payloads, requested, raw_attachment_details, "networkName")
 
         trace = self.post_network_attachments(
             module_args, strategy, payloads, deploy_targets, OperationType.DELETE if phase == "pre" else OperationType.CREATE
@@ -475,16 +480,14 @@ class NetworkAttachmentManager:
     ) -> dict[tuple[str, str], dict[str, Any]]:
         """Add vPC peer attachments from attachment-query rows."""
 
-        def preserve_peer_binding(peer_payload: dict[str, Any], peer_detail: dict[str, Any]) -> None:
+        def preserve_peer_binding(peer_payload: dict[str, Any], peer_detail: dict[str, Any], source_payload: dict[str, Any]) -> None:
             saved_interfaces = peer_detail.get("interfaces")
             if peer_detail.get("attach") is True:
                 # Keep the attached peer's own ports and VLAN, including during reattachment.
                 peer_payload["interfaces"] = deepcopy(saved_interfaces) if isinstance(saved_interfaces, list) else None
-                if peer_detail.get("vlanId") is None:
-                    peer_payload.pop("vlanId", None)
-                else:
+                if peer_detail.get("vlanId") is not None:
                     peer_payload["vlanId"] = peer_detail["vlanId"]
-            elif "interfaces" in peer_payload:
+            elif "interfaces" in source_payload:
                 peer_payload["interfaces"] = deepcopy(saved_interfaces or [])
 
         return expand_desired_attachments_with_vpc_peers(

@@ -541,6 +541,96 @@ def test_vpc_merged_omission_is_a_noop_for_both_peers():
     assert not pre.get("payloads") and not post.get("payloads") and not controller.calls
 
 
+@pytest.mark.parametrize("kind", ["network", "vrf"])
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize("peer_in_readback", [False, True])
+def test_inferred_unattached_vpc_peer_never_inherits_switch_local_settings(kind, state, peer_in_readback):
+    name_field = f"{kind}Name"
+    source = {key: value for key, value in attachment(kind).items() if key not in ("status", "switchName")}
+    source_key = ("BLUE", "SW1")
+    peer_key = ("BLUE", "SW2")
+    desired = {source_key: source}
+    readback = [{name_field: "BLUE", "switchId": "SW1", "peerSwitchId": "SW2", "attach": False}]
+    if peer_in_readback:
+        readback.append(
+            {
+                name_field: "BLUE",
+                "switchId": "SW2",
+                "peerSwitchId": "SW1",
+                "attach": False,
+                "vlanId": 2101,
+                "instanceValues": source["instanceValues"],
+                "extraConfig": "! not an active binding",
+            }
+        )
+    manager = NetworkAttachmentManager if kind == "network" else VrfAttachmentManager
+    expected_peer = {name_field: "BLUE", "switchId": "SW2", "attach": True}
+    if kind == "network":
+        expected_peer["interfaces"] = []
+    else:
+        expected_peer["vlanId"] = source["vlanId"]
+
+    expanded = manager.expand_desired_attachments_with_vpc_peers(desired, readback)
+
+    assert plan(kind, {}, expanded, state) == [source, expected_peer]
+
+    saved = {
+        source_key: {**source, "peerSwitchId": "SW2"},
+        peer_key: {**expected_peer, "peerSwitchId": "SW1", "vlanId": expected_peer.get("vlanId", 2101)},
+    }
+    assert plan(kind, saved, manager.expand_desired_attachments_with_vpc_peers(desired, saved.values()), state) == []
+
+
+def test_inferred_unattached_vrf_peer_keeps_resource_wide_no_vlan_intent():
+    intent = VrfAttachmentManager.clear_vlan_id_intent_key
+    source = {"vrfName": "BLUE", "switchId": "SW1", "attach": True, intent: True, "extraConfig": "! only SW1"}
+    details = [{"vrfName": "BLUE", "switchId": "SW1", "peerSwitchId": "SW2", "attach": False}]
+
+    expanded = VrfAttachmentManager.expand_desired_attachments_with_vpc_peers({("BLUE", "SW1"): source}, details)
+
+    assert expanded[("BLUE", "SW2")] == {"vrfName": "BLUE", "switchId": "SW2", "attach": True, intent: True}
+
+
+@pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("deploy", [False, True])
+def test_confirmed_first_network_vpc_attach_posts_only_source_on_apply_and_preview(scope, check_mode, deploy):
+    source_key, peer_key = ("BLUE", "A"), ("BLUE", "B")
+    inventory = {
+        source_key: {"networkName": "BLUE", "switchId": "A", "peerSwitchId": "B", "attach": False, "status": "notApplicable"},
+        peer_key: {"networkName": "BLUE", "switchId": "B", "peerSwitchId": "A", "attach": False, "status": "notApplicable"},
+    }
+    source = {
+        "networkName": "BLUE",
+        "switchId": "A",
+        "attach": True,
+        "vlanId": 2450,
+        "interfaces": [{"mode": "trunk", "interfaceRange": "Ethernet1/1", "nativeVlan": False}],
+        "instanceValues": {"sviEnabled": False},
+        "extraConfig": "! only A",
+    }
+    desired = {source_key: source}
+    controller = _NetworkOptionMergeController(inventory, scope, check=check_mode)
+
+    post = controller.manager.apply_phase(
+        {"state": "merged", "config": [{"network_name": "BLUE", "deploy": deploy}]},
+        controller.strategy,
+        "post",
+        desired,
+        ["BLUE"],
+        {},
+        list(inventory.values()),
+    )
+
+    if check_mode:
+        assert not controller.calls
+        assert post["check_mode_attachment_payloads"] == [source]
+    else:
+        (payloads,) = [call["data"]["attachments"] for call in controller.calls if not call["operation_type"].is_read_only()]
+        assert payloads == [source]
+    assert post["deploy_targets"] == ({"BLUE": {"A", "B"}} if deploy else {})
+
+
 def test_vpc_missing_inferred_peer_ports_never_become_a_clear():
     current = _vpc_attachments()
     current[("BLUE", "A")]["interfaces"] = []

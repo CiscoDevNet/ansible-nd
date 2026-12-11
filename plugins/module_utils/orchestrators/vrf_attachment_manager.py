@@ -42,6 +42,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_at
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import (
     expand_desired_attachments_with_vpc_peers,
+    single_member_first_attach_payloads,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_state import effective_attachment, instance_values_match
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.delete_readiness import (
@@ -171,6 +172,7 @@ class VrfAttachmentManager:
                 current_count=len(current),
             )
 
+        requested = desired
         is_external_connectivity = self._is_external_connectivity_fabric(strategy)
         if desired and not is_external_connectivity:
             desired = self.coordinator._expand_desired_attachments_with_vpc_peers(
@@ -203,6 +205,7 @@ class VrfAttachmentManager:
                 if not self.attachment_has_pending_delete_work(current[key]):
                     self.record_deploy_target(peer_replay_deploy_exclusions, *key)
             payloads += saved_peers
+            payloads = single_member_first_attach_payloads(payloads, requested, raw_attachment_details, "vrfName")
 
         trace = self.coordinator._post_vrf_attachments(
             module_args,
@@ -214,7 +217,7 @@ class VrfAttachmentManager:
         self._trace("vrf_attachment_phase_end", phase=phase, payload_count=len(payloads), deploy_target_count=len(deploy_targets))
         trace["current"] = current
         trace["payloads"] = payloads
-        trace["desired"] = desired
+        trace["desired"] = requested if phase == "pre" else desired
         trace["attachment_details"] = raw_attachment_details
         if peer_replay_deploy_exclusions:
             trace["peer_replay_deploy_exclusions"] = peer_replay_deploy_exclusions
@@ -381,7 +384,13 @@ class VrfAttachmentManager:
         attachment_details: Any,
     ) -> dict[tuple[str, str], dict[str, Any]]:
         """Add vPC peer attachments from existing attachment-query rows."""
-        return expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName", instance_values_model=VrfAttachmentInstanceValuesModel)
+        return expand_desired_attachments_with_vpc_peers(
+            desired,
+            attachment_details,
+            "vrfName",
+            instance_values_model=VrfAttachmentInstanceValuesModel,
+            resource_fields=("vlanId", VrfAttachmentManager.clear_vlan_id_intent_key),
+        )
 
     def resolve_switch_ids(
         self,

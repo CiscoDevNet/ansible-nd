@@ -1309,7 +1309,6 @@ def test_vrf_replaced_first_create_with_attachment_skips_missing_pre_query():
     assert ("manage_state", "replaced") in coordinator.calls
     assert coordinator.posted_payloads[-1]["payloads"] == [
         {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True},
-        {"vrfName": "BLUE", "switchId": "SERIAL2", "attach": True},
     ]
 
 
@@ -1332,12 +1331,12 @@ def test_vrf_feature_preflight_rejects_before_replaced_attachment_or_crud(check_
     assert not any(call[0] in ("pre", "post", "manage_state") for call in coordinator.calls)
 
 
-def test_vrf_replaced_existing_unattached_vpc_expands_peer_from_raw_rows():
+def test_vrf_replaced_existing_unattached_vpc_posts_only_named_member():
     """
     # Summary
 
     Verify state=replaced preserves attach=false vPC query rows for existing
-    VRFs so one selected vPC member expands to both peers.
+    VRFs so ND can add the unnamed peer from the named member's POST.
     """
     coordinator = _ReplacedVrfCoordinator(
         existing=[_ExistingVrf("BLUE")],
@@ -1355,7 +1354,24 @@ def test_vrf_replaced_existing_unattached_vpc_expands_peer_from_raw_rows():
     assert ("post_query", ["BLUE"]) not in coordinator.calls
     assert coordinator.posted_payloads[-1]["payloads"] == [
         {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True},
-        {"vrfName": "BLUE", "switchId": "SERIAL2", "attach": True},
+    ]
+
+
+def test_vrf_first_attach_preserves_named_member_after_staged_detach():
+    coordinator = _ReplacedVrfCoordinator(
+        existing=[_ExistingVrf("BLUE")],
+        initial_attachment_details=_unattached_vpc_attachment_rows() + [{"vrfName": "BLUE", "switchId": "SERIAL9", "attach": True}],
+    )
+
+    result = VrfStateMachine(coordinator).run(
+        {"state": "staged", "config": [{"vrf_name": "BLUE", "attach": [{"switch_id": "SERIAL1"}]}]},
+        _StandaloneStrategy(),
+    )
+
+    assert result["changed"] is True
+    assert [post["payloads"] for post in coordinator.posted_payloads] == [
+        [{"vrfName": "BLUE", "switchId": "SERIAL9", "attach": False}],
+        [{"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True}],
     ]
 
 
@@ -1506,7 +1522,7 @@ def test_vrf_vpc_preservation_does_not_replay_an_observed_unattached_peer():
     assert not VrfAttachmentManager._saved_peers_for_vpc_updates([update], current, [source, peer])
 
 
-def test_vrf_replaced_mixed_existing_and_new_vpc_expands_all_peers():
+def test_vrf_replaced_mixed_existing_and_new_vpc_posts_only_named_members():
     """
     # Summary
 
@@ -1536,9 +1552,7 @@ def test_vrf_replaced_mixed_existing_and_new_vpc_expands_all_peers():
     assert ("post_query", ["GREEN"]) in coordinator.calls
     assert coordinator.posted_payloads[-1]["payloads"] == [
         {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True},
-        {"vrfName": "BLUE", "switchId": "SERIAL2", "attach": True},
         {"vrfName": "GREEN", "switchId": "SERIAL3", "attach": True},
-        {"vrfName": "GREEN", "switchId": "SERIAL4", "attach": True},
     ]
     assert coordinator.posted_payloads[-1]["deploy_targets"] == {
         "BLUE": {"SERIAL1", "SERIAL2"},
@@ -1546,12 +1560,12 @@ def test_vrf_replaced_mixed_existing_and_new_vpc_expands_all_peers():
     }
 
 
-def test_vrf_replaced_check_mode_existing_unattached_vpc_expands_peer_from_raw_rows():
+def test_vrf_replaced_check_mode_existing_unattached_vpc_previews_only_named_member():
     """
     # Summary
 
-    Verify check mode keeps existing vPC peer expansion when current attachment
-    rows are attach=false.
+    Verify check mode previews the same single attachment row for a confirmed
+    unbound pair.
     """
     coordinator = _ReplacedVrfCoordinator(
         existing=[_ExistingVrf("BLUE")],
@@ -1569,7 +1583,6 @@ def test_vrf_replaced_check_mode_existing_unattached_vpc_expands_peer_from_raw_r
     assert ("post_query", ["BLUE"]) not in coordinator.calls
     assert coordinator.posted_payloads[-1]["payloads"] == [
         {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True},
-        {"vrfName": "BLUE", "switchId": "SERIAL2", "attach": True},
     ]
 
 
@@ -4007,11 +4020,6 @@ def test_vrf_workflow_coordinator_00085_overridden_new_vrf_queries_attachments_a
         {
             "vrfName": "ansible-new-vrf",
             "switchId": "SERIAL1",
-            "attach": True,
-        },
-        {
-            "vrfName": "ansible-new-vrf",
-            "switchId": "SERIAL2",
             "attach": True,
         },
     ]
