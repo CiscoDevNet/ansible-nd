@@ -7,6 +7,28 @@
 # Called from main.yaml before the merged/replaced/deleted state blocks.
 # Ensures no test L3Outs exist on the target fabric before the state tests run.
 
+# PREREQUISITE: Create DCI link between fabric1 and fabric2 (required for L3Out BGP)
+- name: "SETUP: Create DCI link prerequisite for L3Out tests"
+  cisco.nd.nd_manage_links:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric1_name }}"
+    state: merged
+    config:
+      - name: "ANSIBLE_L3OUT_DCI_LINK_SETUP"
+        link_type: ext_l3_dci_link
+        link_template: ext_l3_dci_link
+        source_fabric: "{{ test_fabric1_name }}"
+        dest_fabric: "{{ test_fabric2_name }}"
+        source_switch:
+          switch_id: "{{ test_switch1_id }}"
+          interface_name: "{{ test_switch1_interface }}"
+        dest_switch:
+          switch_id: "{{ test_switch2_id }}"
+          interface_name: "{{ test_switch2_interface }}"
+  ignore_errors: true
+  tags: always
+
+# Pre-test cleanup for existing L3Outs
 - name: "SETUP: Remove test L3Outs before state tests"
   cisco.nd.nd_manage_l3out:
     output_level: "{{ nd_info.output_level }}"
