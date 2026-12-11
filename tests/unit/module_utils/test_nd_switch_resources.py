@@ -2315,6 +2315,87 @@ def test_check_mode_onboarding_controls_match_selected_request_models():
     assert "use_credential_for_write" not in diff_by_ip[swap.seed_ip]
 
 
+@pytest.mark.parametrize("fabric_type", ["aimlVxlanIbgp", "aimlVxlanEbgp", "aimlRouted"])
+@pytest.mark.parametrize("operation", ["swap", "rma"])
+def test_check_mode_identity_replacement_updates_one_existing_row(fabric_type, operation):
+    """AI serial swap and RMA previews replace one identity instead of adding inventory."""
+    seed_ip = "192.0.2.30"
+    old_serial = "OLD1"
+    new_serial = "NEW1"
+    config = {
+        "seed_ip": seed_ip,
+        "role": "leaf",
+        "username": "admin",
+        "password": "password",
+    }
+    if operation == "swap":
+        config.update(
+            {
+                "poap": {"serial_number": new_serial, "hostname": "leaf-03"},
+                "preprovision": {
+                    "serial_number": old_serial,
+                    "model": "N9K-C93180YC-EX",
+                    "version": "10.3(1)",
+                    "hostname": "leaf-03",
+                    "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+                },
+            }
+        )
+        serial_keys = ("old_serial", "new_serial")
+    else:
+        config["rma"] = [{"new_serial_number": new_serial}]
+        serial_keys = ("old_switch_id", "new_switch_id")
+
+    existing = [_sw(seed_ip, old_serial)]
+    resource = _resource(state="merged", config=[config], check_mode=True, existing=existing)
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: fabric_type)
+
+    resource.manage_state()
+    output = resource._build_check_mode_output()
+
+    assert [entry["seed_ip"] for entry in output["before"]] == [seed_ip]
+    assert [entry["seed_ip"] for entry in output["after"]] == [seed_ip]
+    assert len(output["diff"]) == 1
+    assert output["diff"][0]["_action"] == "updated"
+    assert output["diff"][0][serial_keys[0]] == old_serial
+    assert output["diff"][0][serial_keys[1]] == new_serial
+    assert resource.nd.calls == []
+    assert [switch.switch_id for switch in resource.before] == [old_serial]
+    assert [switch.switch_id for switch in resource.existing] == [old_serial]
+
+
+@pytest.mark.parametrize("operation", ["swap", "rma"])
+def test_check_mode_identity_replacement_coexists_with_real_addition(operation):
+    """Mixed previews retain one replacement row and one genuinely added switch."""
+    replacement_ip = "192.0.2.30"
+    replacement = _cfg(
+        replacement_ip,
+        poap={"serial_number": "NEW1", "hostname": "leaf-03"},
+        preprovision={
+            "serial_number": "OLD1",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "hostname": "leaf-03",
+            "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+        },
+    )
+    plan_bucket = "to_swap"
+    if operation == "rma":
+        replacement = _cfg(replacement_ip, rma=[{"new_serial_number": "NEW1"}])
+        plan_bucket = "to_rma"
+    addition = _cfg("192.0.2.40")
+    resource = _resource(check_mode=True, existing=[_sw(replacement_ip, "OLD1")])
+    resource._plan = _empty_plan(to_add=[addition], **{plan_bucket: [replacement]})
+
+    output = resource._build_check_mode_output()
+
+    assert [entry["seed_ip"] for entry in output["after"]] == [replacement_ip, addition.seed_ip]
+    assert [(entry["seed_ip"], entry["_action"]) for entry in output["diff"]] == [
+        (addition.seed_ip, "added"),
+        (replacement_ip, "updated"),
+    ]
+
+
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
 @pytest.mark.parametrize("check_mode", [False, True])
 @pytest.mark.parametrize("operation", ["poap", "preprovision"])

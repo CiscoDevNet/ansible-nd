@@ -3241,6 +3241,9 @@ class NDSwitchResourceModule:
             )
             normal_import_ids = {id(cfg) for cfg in list(plan.to_add) + list(plan.normal_readd)}
             swap_ids = {id(cfg) for cfg in plan.to_swap}
+            rma_ids = {id(cfg) for cfg in plan.to_rma}
+            identity_replacement_ids = swap_ids | rma_ids
+            existing_by_ip = {sw.fabric_management_ip: sw for sw in self.before if sw.fabric_management_ip}
             recovery_ips = {cfg.seed_ip for cfg in plan.bootstrap_recovery}
             for cfg in adds:
                 try:
@@ -3255,8 +3258,18 @@ class NDSwitchResourceModule:
                         # Serial swap retains the placeholder's write-credential
                         # policy and omits useCredentialForWrite from its request.
                         entry.pop("use_credential_for_write", None)
+                    existing_switch = existing_by_ip.get(cfg.seed_ip)
+                    old_serial = None
+                    if existing_switch is not None:
+                        old_serial = existing_switch.serial_number or existing_switch.switch_id
+                    if id(cfg) in swap_ids:
+                        entry["old_serial"] = old_serial or cfg.preprovision.serial_number
+                        entry["new_serial"] = cfg.poap.serial_number
+                    elif id(cfg) in rma_ids and cfg.rma:
+                        entry["old_switch_id"] = old_serial
+                        entry["new_switch_id"] = cfg.rma[0].new_serial_number
                     entry["password"] = "<password>"
-                    entry["_action"] = "updated" if cfg.seed_ip in recovery_ips else "added"
+                    entry["_action"] = "updated" if id(cfg) in identity_replacement_ids or cfg.seed_ip in recovery_ips else "added"
                     diff_list.append(entry)
                 except _OUTPUT_CONVERSION_ERRORS as exc:
                     self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, exc)
@@ -3293,6 +3306,10 @@ class NDSwitchResourceModule:
                     # Import recovery keeps the already replaced physical
                     # identity; it does not add a second inventory record.
                     continue
+                if id(cfg) in identity_replacement_ids and cfg.seed_ip in existing_by_ip:
+                    # Serial swap and RMA replace the identity of the existing
+                    # switch at this management IP; they do not add inventory.
+                    continue
                 # Mirror the format produced by _inventory_to_config_list — no
                 # poap/preprovision sub-blocks since those reflect the user's
                 # desired discovery method, not the resulting inventory state.
@@ -3313,7 +3330,10 @@ class NDSwitchResourceModule:
                         entry["preserve_config"] = preserve_config
                 after_list.append(entry)
             # Apply role updates in-place
-            update_role_map = {cfg.seed_ip: cfg for cfg in list(plan.to_update) + list(plan.role_updates) + list(plan.bootstrap_recovery)}
+            update_role_map = {
+                cfg.seed_ip: cfg
+                for cfg in list(plan.to_update) + list(plan.role_updates) + list(plan.bootstrap_recovery) + list(plan.to_swap) + list(plan.to_rma)
+            }
             for entry in after_list:
                 ip = entry.get("seed_ip")
                 if ip in update_role_map:
