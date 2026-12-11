@@ -26,6 +26,18 @@ from ansible_collections.cisco.nd.tests.unit.module_utils.smart_switch_ha_pair_h
 # Module invocation
 
 
+@pytest.fixture
+def module_warnings(monkeypatch) -> list[str]:
+    """Capture warnings before Ansible routes or serializes them."""
+    messages: list[str] = []
+
+    def record_warning(_module: basic.AnsibleModule, warning: str) -> None:
+        messages.append(warning)
+
+    monkeypatch.setattr(ha_module.AnsibleModule, "warn", record_warning)
+    return messages
+
+
 def invoke_ha_module(monkeypatch, capsys, responses=(), **module_args):
     """Run the Ansible entry point and record every scripted controller call."""
     params = {"fabric_name": "HA/Fabric", "cluster_name": "remote & west", **module_args}
@@ -278,7 +290,7 @@ def test_pending_ha_intent_resumes_config_actions(monkeypatch, capsys, state, in
 
 
 @pytest.mark.parametrize("keep_pending_pair", [True, False], ids=["keep-pending-pair", "empty-override"])
-def test_override_resumes_pending_creates_and_omitted_unpairs(monkeypatch, capsys, keep_pending_pair):
+def test_override_resumes_pending_creates_and_omitted_unpairs(monkeypatch, capsys, module_warnings, keep_pending_pair):
     rows = [
         ha_switch_row("C", "D", "unpairPending", topology="vpc"),
         ha_switch_row("E", status="unpairPending"),
@@ -300,7 +312,7 @@ def test_override_resumes_pending_creates_and_omitted_unpairs(monkeypatch, capsy
     assert result["changed"] is True
     assert result["action_results"] == result["diff"] == []
     assert posted_action_payloads(calls) == [("configSave", None), ("deploy", {"switchIds": targets})]
-    assert any("pending HA unpair" in warning for warning in result["warnings"])
+    assert any("pending HA unpair" in warning for warning in module_warnings)
 
 
 @pytest.mark.parametrize(
@@ -311,7 +323,7 @@ def test_override_resumes_pending_creates_and_omitted_unpairs(monkeypatch, capsy
         pytest.param([ha_switch_row("A", status="unpairPending", topology="vpc"), ha_switch_row("B", status="unpairPending")], id="unidentified-vpc-peer"),
     ],
 )
-def test_deleted_warns_when_pending_unpair_scope_cannot_be_confirmed(monkeypatch, capsys, rows):
+def test_deleted_warns_when_pending_unpair_scope_cannot_be_confirmed(monkeypatch, capsys, module_warnings, rows):
     result, calls = invoke_ha_module(
         monkeypatch,
         capsys,
@@ -322,7 +334,7 @@ def test_deleted_warns_when_pending_unpair_scope_cannot_be_confirmed(monkeypatch
     )
     assert result["changed"] is False
     assert "config_actions_result" not in result
-    assert any("pending HA unpair" in warning and "('A', 'B')" in warning for warning in result["warnings"])
+    assert any("pending HA unpair" in warning and "('A', 'B')" in warning for warning in module_warnings)
     assert not posted_action_payloads(calls)
 
 
@@ -411,7 +423,7 @@ def test_config_action_failure_keeps_accepted_intent_and_is_not_retried(monkeypa
         pytest.param({"save": False, "deploy": False}, [], id="actions-disabled"),
     ],
 )
-def test_partial_create_finalizes_only_confirmed_pairs(monkeypatch, capsys, actions, expected_steps, second_result, second_outcome):
+def test_partial_create_finalizes_only_confirmed_pairs(monkeypatch, capsys, module_warnings, actions, expected_steps, second_result, second_outcome):
     responses = [
         *inventory_responses(*(ha_switch_row(switch_id) for switch_id in "ABCDEF"), ha_switch_row("G", "H", "pairPending")),
         *(recommendations_response(ha_switch_row(peer)) for peer in "BDF"),
@@ -445,7 +457,7 @@ def test_partial_create_finalizes_only_confirmed_pairs(monkeypatch, capsys, acti
     else:
         assert "config_actions_result" not in result
     if actions.get("deploy") and actions.get("type") == "global":
-        assert any("Fabric-wide save and deployment were deferred" in warning for warning in result["warnings"])
+        assert any("Fabric-wide save and deployment were deferred" in warning for warning in module_warnings)
 
 
 def test_partial_unpair_reports_failed_save_without_hiding_mutation_failure(monkeypatch, capsys):
