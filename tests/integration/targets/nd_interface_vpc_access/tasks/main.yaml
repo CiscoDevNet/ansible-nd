@@ -31,6 +31,24 @@
     nd_info: &nd_info
       output_level: '{{ api_key_output_level | default("debug") }}'
 
+- name: Read test fabric type
+  cisco.nd.nd_rest:
+    path: "/api/v1/manage/fabrics/{{ test_fabric_name | urlencode }}"
+    method: get
+  register: nd_vpc_access_fabric_query
+
+- name: Select vPC pair config for the fabric type
+  ansible.builtin.set_fact:
+    nd_vpc_access_pair_setup: "{{ vpc_pair_setup if nd_vpc_access_fabric_query.current.management.type | default('') == 'externalConnectivity' else vpc_pair_setup_no_details }}"
+
+- name: Report that vpc_pair_details is skipped for the fabric type
+  ansible.builtin.debug:
+    msg: >-
+      nd_interface_vpc_access: fabric {{ test_fabric_name }} is type
+      {{ nd_vpc_access_fabric_query.current.management.type | default('unknown') }};
+      omitting vpc_pair_details from the vPC pair setup.
+  when: nd_vpc_access_fabric_query.current.management.type | default('') != 'externalConnectivity'
+
 - name: Run nd_interface_vpc_access state tests
   block:
     - name: Pre-test setup (create vPC pair, clean any prior vPC interfaces)
