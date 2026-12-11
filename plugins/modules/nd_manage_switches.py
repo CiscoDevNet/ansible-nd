@@ -371,9 +371,20 @@ notes:
 - When C(preserve_config) is omitted, the module derives C(false) for Campus,
   Data Center VXLAN iBGP/eBGP, AI VXLAN eBGP, and AI Routed fabrics. It derives
   C(true) for AI VXLAN iBGP and External and Inter-Fabric Connectivity fabrics.
-- AI VXLAN iBGP/eBGP supports C(leaf), C(spine), C(border),
+- Data Center VXLAN iBGP greenfield onboarding with C(preserve_config=false)
+  supports C(leaf), C(spine), C(border), C(border_spine), C(border_gateway),
+  C(border_gateway_spine), C(super_spine), C(border_super_spine),
+  C(border_gateway_super_spine), and C(tor). Brownfield onboarding with
+  C(preserve_config=true) rejects all three Super Spine roles. Brownfield ToR
+  onboarding is supported only as an incremental import into an existing
+  Data Center VXLAN iBGP fabric.
+- AI VXLAN eBGP and AI VXLAN iBGP greenfield onboarding with
+  C(preserve_config=false) support C(leaf), C(spine), C(border),
   C(border_gateway), C(border_gateway_spine), C(super_spine),
   C(border_super_spine), C(border_gateway_super_spine), and C(tor) roles.
+- AI VXLAN iBGP brownfield onboarding with C(preserve_config=true) supports
+  C(leaf), C(spine), C(border), C(border_spine), C(border_gateway), and
+  C(border_gateway_spine). It rejects C(tor) and all three Super Spine roles.
 - AI Routed supports C(leaf), C(spine), C(border), C(super_spine), and
   C(border_super_spine) roles.
 - Campus VXLAN supports C(leaf), C(spine), and C(border) roles for IOS-XE switches

@@ -51,10 +51,14 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch
     _request_with_retry_policy,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.fabric_switch_capabilities import (
+    AI_VXLAN_IBGP_BROWNFIELD_ROLES,
     CAPABILITY_BY_FABRIC_TYPE,
     CAMPUS_VXLAN_IOS_XE_ROLES,
     CAMPUS_VXLAN_NX_OS_ROLES,
     CAMPUS_VXLAN_ROLES,
+    DATA_CENTER_VXLAN_IBGP_BROWNFIELD_ROLES,
+    DATA_CENTER_VXLAN_IBGP_GREENFIELD_ROLES,
+    SUPER_SPINE_ROLES,
     SUPPORTED_SWITCH_ONBOARDING_FABRIC_TYPES,
     SwitchFabricCapabilityError,
     validate_switch_configs_for_fabric_type,
@@ -62,6 +66,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.fabric_sw
 from ansible_collections.cisco.nd.plugins.module_utils.nd_config_collection import NDConfigCollection
 from ansible_collections.cisco.nd.plugins.module_utils.nd_output import NDOutput
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.config_models import SwitchConfigModel
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.enums import SwitchRole
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.switch_data_models import SwitchDataModel
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
 
@@ -866,6 +871,104 @@ def test_fabric_capability_validation_defaults_preserve_config_by_fabric(fabric_
     validate_switch_configs_for_fabric_type("FAB1", fabric_type, [cfg])
 
     assert cfg.preserve_config is expected
+
+
+def test_ibgp_role_sets_separate_greenfield_and_brownfield_contracts():
+    """The two dual-mode VXLAN families encode their documented role differences."""
+    assert SUPER_SPINE_ROLES <= DATA_CENTER_VXLAN_IBGP_GREENFIELD_ROLES
+    assert SUPER_SPINE_ROLES.isdisjoint(DATA_CENTER_VXLAN_IBGP_BROWNFIELD_ROLES)
+    assert SwitchRole.TOR in DATA_CENTER_VXLAN_IBGP_BROWNFIELD_ROLES
+    assert SwitchRole.BORDER_SPINE in AI_VXLAN_IBGP_BROWNFIELD_ROLES
+    assert SwitchRole.TOR not in AI_VXLAN_IBGP_BROWNFIELD_ROLES
+    assert SUPER_SPINE_ROLES.isdisjoint(AI_VXLAN_IBGP_BROWNFIELD_ROLES)
+
+
+@pytest.mark.parametrize("role", ["border_spine", "border_gateway_spine", "tor"])
+def test_data_center_ibgp_brownfield_allows_documented_roles(role):
+    """Data Center iBGP brownfield accepts spine combinations and incremental ToR."""
+    capability = validate_switch_configs_for_fabric_type(
+        "DC1",
+        "vxlanIbgp",
+        [_cfg(role=role, preserve_config=True)],
+    )
+
+    assert capability.family == "Data Center VXLAN iBGP"
+
+
+@pytest.mark.parametrize("role", ["super_spine", "border_super_spine", "border_gateway_super_spine"])
+def test_data_center_ibgp_brownfield_rejects_super_spine_roles(role):
+    """Preserved Data Center iBGP imports reject every Super Spine variant."""
+    with pytest.raises(SwitchFabricCapabilityError, match="with preserve_config 'true'"):
+        validate_switch_configs_for_fabric_type(
+            "DC1",
+            "vxlanIbgp",
+            [_cfg(role=role, preserve_config=True)],
+        )
+
+
+@pytest.mark.parametrize("role", ["super_spine", "border_super_spine", "border_gateway_super_spine", "tor"])
+def test_data_center_ibgp_greenfield_allows_documented_roles(role):
+    """Data Center iBGP greenfield retains Super Spine and ToR support."""
+    cfg = _cfg(role=role)
+
+    validate_switch_configs_for_fabric_type("DC1", "vxlanIbgp", [cfg])
+
+    assert cfg.preserve_config is False
+
+
+@pytest.mark.parametrize("role", ["access", "aggregation", "edge_router", "core_router"])
+def test_data_center_ibgp_rejects_non_vxlan_roles(role):
+    """Data Center iBGP does not inherit Classic or External router roles."""
+    with pytest.raises(SwitchFabricCapabilityError, match="with preserve_config 'false'"):
+        validate_switch_configs_for_fabric_type(
+            "DC1",
+            "vxlanIbgp",
+            [_cfg(role=role, preserve_config=False)],
+        )
+
+
+@pytest.mark.parametrize("preserve_config", [None, True])
+@pytest.mark.parametrize("role", ["border_spine", "border_gateway_spine"])
+def test_ai_ibgp_brownfield_allows_documented_spine_roles(role, preserve_config):
+    """AI iBGP omitted and explicit preservation use the brownfield role set."""
+    cfg = _cfg(role=role) if preserve_config is None else _cfg(role=role, preserve_config=preserve_config)
+
+    capability = validate_switch_configs_for_fabric_type("AI1", "aimlVxlanIbgp", [cfg])
+
+    assert capability.family == "AI VXLAN iBGP"
+    assert cfg.preserve_config is True
+
+
+@pytest.mark.parametrize("preserve_config", [None, True])
+@pytest.mark.parametrize("role", ["tor", "super_spine", "border_super_spine", "border_gateway_super_spine"])
+def test_ai_ibgp_brownfield_rejects_tor_and_super_spine_roles(role, preserve_config):
+    """AI iBGP defaults and explicit preservation reject unsupported brownfield roles."""
+    cfg = _cfg(role=role) if preserve_config is None else _cfg(role=role, preserve_config=preserve_config)
+
+    with pytest.raises(SwitchFabricCapabilityError, match="with preserve_config 'true'"):
+        validate_switch_configs_for_fabric_type("AI1", "aimlVxlanIbgp", [cfg])
+
+
+@pytest.mark.parametrize("role", ["tor", "super_spine", "border_super_spine", "border_gateway_super_spine"])
+def test_ai_ibgp_greenfield_allows_documented_roles(role):
+    """AI iBGP greenfield retains ToR and Super Spine support."""
+    capability = validate_switch_configs_for_fabric_type(
+        "AI1",
+        "aimlVxlanIbgp",
+        [_cfg(role=role, preserve_config=False)],
+    )
+
+    assert capability.family == "AI VXLAN iBGP"
+
+
+def test_ai_ibgp_greenfield_rejects_brownfield_only_border_spine():
+    """AI iBGP Border Spine is accepted only for preserved brownfield import."""
+    with pytest.raises(SwitchFabricCapabilityError, match="with preserve_config 'false'"):
+        validate_switch_configs_for_fabric_type(
+            "AI1",
+            "aimlVxlanIbgp",
+            [_cfg(role="border_spine", preserve_config=False)],
+        )
 
 
 @pytest.mark.parametrize("fabric_type", ["externalConnectivity", "external"])

@@ -97,6 +97,12 @@ def test_preserve_config_documentation_and_payload_sample_match_runtime_contract
     assert "defaults to C(false) for Campus VXLAN, Data Center VXLAN iBGP/eBGP" in description
     assert "POAP, pre-provision, serial-swap, and RMA request payloads do not include this control" in description
 
+    notes = " ".join(documentation["notes"])
+    assert "Data Center VXLAN iBGP greenfield onboarding with C(preserve_config=false)" in notes
+    assert "Brownfield ToR onboarding is supported only as an incremental import" in notes
+    assert "AI VXLAN iBGP brownfield onboarding with C(preserve_config=true)" in notes
+    assert "It rejects C(tor) and all three Super Spine roles" in notes
+
     auth_description = " ".join(config_options["auth_proto"]["description"])
     username_description = " ".join(config_options["username"]["description"])
     assert "POAP, pre-provision, serial-swap, and RMA operations" in auth_description
