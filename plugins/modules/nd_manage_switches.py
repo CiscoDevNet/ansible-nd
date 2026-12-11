@@ -124,8 +124,21 @@ options:
                 type: str
             use_credential_for_write:
                 description:
-                - Use the supplied discovery credential for LAN access and configuration deployment.
+                - Request that ND use the discovery credential supplied by the selected
+                  onboarding request for LAN access and configuration deployment.
                 - Supported for normal discovery, POAP, pre-provision, and RMA operations.
+                - Normal discovery and normal re-add requests use the top-level
+                  C(username) and C(password). Direct POAP, pre-provision, and RMA
+                  requests send their nested C(discovery_username) and
+                  C(discovery_password) when that pair is provided. When it is
+                  omitted, no separate nested discovery pair is sent.
+                - A reachable POAP or pre-provision mismatch can require a normal
+                  re-add. If its explicit nested discovery credential differs from
+                  the top-level pair, the module fails before discovery or removal
+                  because the normal re-add endpoint cannot honor the nested pair.
+                - After normal add, POAP, and RMA processing, the module stores the
+                  top-level credential through the switch-credential endpoint before
+                  optional configuration save and deployment.
                 - Serial-swap operations do not support this option. An explicit C(true)
                   value is rejected for a swap.
                 type: bool

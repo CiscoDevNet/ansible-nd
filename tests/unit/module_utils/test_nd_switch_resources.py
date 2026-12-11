@@ -2213,6 +2213,89 @@ def test_check_mode_onboarding_controls_match_selected_request_models():
 
 
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("operation", ["poap", "preprovision"])
+def test_normal_readd_rejects_different_nested_credentials_before_mutation(state, check_mode, operation):
+    """A selected normal re-add fails before discovery or deletion when it would change credential source."""
+    nested = {"discovery_username": "nested-user", "discovery_password": "nested-password-canary"}
+    if operation == "poap":
+        operation_config = {
+            "poap": {
+                "serial_number": "NEW1",
+                "hostname": "new1-host",
+                **nested,
+            }
+        }
+    else:
+        operation_config = {
+            "preprovision": {
+                "serial_number": "OLD1",
+                "model": "N9K-C93180YC-EX",
+                "version": "10.3(1)",
+                "hostname": "renamed-host",
+                "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+                **nested,
+            }
+        }
+    cfg = _cfg(
+        "192.0.2.10",
+        state=state,
+        username="admin",
+        password="top-level-password-canary",
+        use_credential_for_write=True,
+        **operation_config,
+    )
+    resource = _resource(
+        state=state,
+        config=[cfg.to_config()],
+        check_mode=check_mode,
+        existing=[_sw("192.0.2.10", "OLD1", discovery_status="ok")],
+    )
+    discovery_calls = []
+    resource.discovery.discover = lambda configs: discovery_calls.append(configs)
+
+    with pytest.raises(FailJsonError, match="requires a normal re-add") as outcome:
+        resource.manage_state()
+
+    assert len(resource._plan.normal_readd) == 1
+    assert discovery_calls == []
+    assert resource.fabric_ops.deleted == []
+    assert resource.nd.calls == []
+    assert "top-level-password-canary" not in str(outcome.value)
+    assert "nested-password-canary" not in str(outcome.value)
+
+
+@pytest.mark.parametrize("operation", ["poap", "preprovision"])
+@pytest.mark.parametrize("nested_credentials", [None, ("admin", "password")])
+def test_normal_readd_accepts_omitted_or_matching_nested_credentials(operation, nested_credentials):
+    """The guard leaves existing successful normal re-add credential contracts unchanged."""
+    nested = {}
+    if nested_credentials is not None:
+        nested = {
+            "discovery_username": nested_credentials[0],
+            "discovery_password": nested_credentials[1],
+        }
+    if operation == "poap":
+        cfg = _cfg(poap={"serial_number": "NEW1", "hostname": "new1-host", **nested})
+    else:
+        cfg = _cfg(
+            preprovision={
+                "serial_number": "OLD1",
+                "model": "N9K-C93180YC-EX",
+                "version": "10.3(1)",
+                "hostname": "renamed-host",
+                "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+                **nested,
+            }
+        )
+    resource = _resource()
+
+    resource._validate_normal_readd_credentials(_empty_plan(normal_readd=[cfg]))
+
+    assert resource.module.fail_kwargs is None
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
 def test_check_mode_matching_placeholder_reports_orphan_removal_only_for_overridden(state):
     """A targeted placeholder replay must preserve unrelated inventory in its forecast."""
     cfg = _cfg(

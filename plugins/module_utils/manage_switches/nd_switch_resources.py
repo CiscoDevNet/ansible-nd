@@ -3157,6 +3157,36 @@ class NDSwitchResourceModule:
             + list(plan.role_updates)
         )
 
+    def _validate_normal_readd_credentials(self, plan: "SwitchPlan") -> None:
+        """Reject nested credentials that the normal re-add path cannot honor.
+
+        Reachable POAP and pre-provision mismatches are routed through shallow
+        discovery and the normal bulk-add endpoint. Those requests use the
+        top-level ``username`` and ``password``. Failing here prevents a later
+        state handler from deleting the existing switch before discovering that
+        an explicitly different nested credential cannot be used.
+
+        ## Raises
+
+        - Terminates the module through ``fail_json`` when a normal re-add has
+          an explicit nested discovery credential that differs from the
+          top-level credential.
+        """
+        for cfg in plan.normal_readd:
+            nested_config = cfg.poap if cfg.operation_type == "poap" else cfg.preprovision
+            if nested_config is None or nested_config.discovery_username is None:
+                continue
+            if (nested_config.discovery_username, nested_config.discovery_password) == (cfg.username, cfg.password):
+                continue
+            self.nd.module.fail_json(
+                msg=(
+                    f"Switch '{cfg.seed_ip}' requires a normal re-add, which uses "
+                    "config[].username and config[].password for discovery and import, "
+                    "but its nested discovery credentials are different. Align the "
+                    "credential pairs or omit the nested pair. No switch changes were made."
+                )
+            )
+
     def _build_check_mode_output(self) -> dict[str, Any]:
         """Build before/after/diff/changed output for check mode.
 
@@ -3482,6 +3512,7 @@ class NDSwitchResourceModule:
         self._plan = plan
         existing_by_ip = self.inventory.by_ip()
         self._refine_onboarding_plan(plan, existing_by_ip)
+        self._validate_normal_readd_credentials(plan)
         self._apply_existing_platform_types(plan, existing_by_ip)
         capability_configs = self._capability_validation_configs(plan)
         self._validate_actionable_existing_platforms(capability_configs, existing_by_ip)

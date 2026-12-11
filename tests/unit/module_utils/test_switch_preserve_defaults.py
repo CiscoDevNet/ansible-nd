@@ -112,6 +112,17 @@ def test_preserve_config_documentation_and_payload_sample_match_runtime_contract
     assert "omitted default is derived from the fabric type" in field_description
 
 
+def test_write_credential_documentation_defines_operation_sources_and_guard():
+    """Public help defines request credential sources without promising an unsupported re-add fallback."""
+    documentation = yaml.safe_load(module_entry.DOCUMENTATION)
+    description = " ".join(documentation["options"]["config"]["suboptions"]["use_credential_for_write"]["description"])
+
+    assert "Normal discovery and normal re-add requests use the top-level" in description
+    assert "Direct POAP, pre-provision, and RMA requests send their nested" in description
+    assert "fails before discovery or removal" in description
+    assert "stores the top-level credential through the switch-credential endpoint" in description
+
+
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
 @pytest.mark.parametrize("check_mode", [False, True])
 @pytest.mark.parametrize("fabric_type", ["vxlanIbgp", "vxlanEbgp", "vxlanCampus", "externalConnectivity"])

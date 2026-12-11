@@ -319,7 +319,7 @@ class SwitchConfigModel(NDBaseModel):
     use_credential_for_write: bool = Field(
         default=False,
         alias="useCredentialForWrite",
-        description="Use the supplied discovery credential for LAN access and configuration deployment.",
+        description=("Set ND useCredentialForWrite for supported onboarding requests; " "the credential source depends on the selected operation path."),
     )
     # Optional fields with defaults
     auth_proto: SnmpV3AuthProtocol = Field(
