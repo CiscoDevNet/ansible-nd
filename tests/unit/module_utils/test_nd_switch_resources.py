@@ -859,8 +859,8 @@ def test_switch_config_rejects_explicit_null_role():
         ("aimlRouted", False),
     ],
 )
-def test_fabric_capability_validation_defaults_preserve_config_to_false_when_allowed(fabric_type, expected):
-    """Only a fabric that requires preservation defaults preserve_config to true."""
+def test_fabric_capability_validation_defaults_preserve_config_by_fabric(fabric_type, expected):
+    """Each fabric resolves an omitted preserve_config to its documented default."""
     cfg = _cfg_without_role()
 
     validate_switch_configs_for_fabric_type("FAB1", fabric_type, [cfg])
@@ -2140,6 +2140,76 @@ def test_exit_json_check_mode_uses_synthetic_before_after_diff():
     assert final["before"][0]["seed_ip"] == "192.0.2.10"
     assert final["after"][1]["seed_ip"] == "192.0.2.11"
     assert final["diff"][0]["_action"] == "added"
+
+
+def test_check_mode_onboarding_controls_match_selected_request_models():
+    """Preview only the onboarding controls sent by each selected endpoint."""
+    normal = _cfg("192.0.2.20", preserve_config=True, use_credential_for_write=True)
+    normal_readd = _cfg(
+        "192.0.2.21",
+        preserve_config=False,
+        use_credential_for_write=True,
+        poap={"serial_number": "READD1", "hostname": "readd1"},
+    )
+    poap = _cfg(
+        "192.0.2.22",
+        preserve_config=True,
+        use_credential_for_write=True,
+        poap={"serial_number": "POAP1", "hostname": "poap1"},
+    )
+    preprovision = _cfg(
+        "192.0.2.23",
+        preserve_config=True,
+        use_credential_for_write=True,
+        preprovision={
+            "serial_number": "PRE1",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "hostname": "pre1",
+            "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+        },
+    )
+    swap = _cfg(
+        "192.0.2.24",
+        preserve_config=True,
+        poap={"serial_number": "REAL1", "hostname": "real1"},
+        preprovision={
+            "serial_number": "OLD1",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "hostname": "old1",
+            "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+        },
+    )
+    rma = _cfg(
+        "192.0.2.25",
+        preserve_config=True,
+        use_credential_for_write=True,
+        rma=[{"new_serial_number": "RMA1"}],
+    )
+    resource = _resource(check_mode=True)
+    resource._plan = _empty_plan(
+        to_add=[normal],
+        normal_readd=[normal_readd],
+        to_bootstrap=[poap],
+        to_preprovision=[preprovision],
+        to_swap=[swap],
+        to_rma=[rma],
+    )
+
+    output = resource._build_check_mode_output()
+    diff_by_ip = {entry["seed_ip"]: entry for entry in output["diff"]}
+    after_by_ip = {entry["seed_ip"]: entry for entry in output["after"]}
+
+    for cfg in (normal, normal_readd):
+        assert diff_by_ip[cfg.seed_ip]["preserve_config"] is cfg.preserve_config
+        assert after_by_ip[cfg.seed_ip]["preserve_config"] is cfg.preserve_config
+    for cfg in (poap, preprovision, swap, rma):
+        assert "preserve_config" not in diff_by_ip[cfg.seed_ip]
+        assert "preserve_config" not in after_by_ip[cfg.seed_ip]
+    for cfg in (normal, normal_readd, poap, preprovision, rma):
+        assert diff_by_ip[cfg.seed_ip]["use_credential_for_write"] is True
+    assert "use_credential_for_write" not in diff_by_ip[swap.seed_ip]
 
 
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])

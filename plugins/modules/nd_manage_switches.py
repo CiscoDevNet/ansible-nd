@@ -105,7 +105,8 @@ options:
             auth_proto:
                 description:
                 - SNMP authentication protocol to use.
-                - For POAP and RMA, should be C(MD5).
+                - For POAP, pre-provision, serial-swap, and RMA operations,
+                  this must be C(MD5).
                 type: str
                 default: MD5
                 choices: ['MD5', 'SHA', 'MD5_DES', 'MD5_AES', 'SHA_DES', 'SHA_AES', 'SHA_AES_256', 'SHA_224',
@@ -114,7 +115,8 @@ options:
             username:
                 description:
                 - Login username for the switch.
-                - For POAP and RMA, should be C(admin).
+                - For POAP, pre-provision, serial-swap, and RMA operations,
+                  this must be C(admin).
                 type: str
             password:
                 description:
@@ -152,10 +154,14 @@ options:
             preserve_config:
                 description:
                 - Set to C(false) for greenfield deployment, C(true) for brownfield.
-                - When omitted, defaults to C(false), except for External and
-                  Inter-Fabric Connectivity fabrics, which require C(true).
-                - With C(false), ND removes existing switch configuration except
-                  management configuration immediately after import.
+                - When omitted, defaults to C(true) for AI VXLAN iBGP, External,
+                  and Inter-Fabric Connectivity fabrics. It defaults to C(false)
+                  for Campus VXLAN, Data Center VXLAN iBGP/eBGP, AI VXLAN eBGP,
+                  and AI Routed fabrics.
+                - For normal imports and normal re-adds, C(false) makes ND remove
+                  existing switch configuration except management configuration
+                  immediately after import. POAP, pre-provision, serial-swap, and
+                  RMA request payloads do not include this control.
                 - Supported explicit values depend on the target fabric type. See
                   C(notes).
                 type: bool
@@ -567,7 +573,7 @@ api_payload:
   sample:
     - switches:
         - switchRole: leaf
-          preserveConfig: false
+      preserveConfig: false
 api_response:
   description: Raw normalized REST responses returned by ND.
   returned: with verbosity C(-vvv) or C(output_level=debug)

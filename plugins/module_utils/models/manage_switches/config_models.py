@@ -334,7 +334,7 @@ class SwitchConfigModel(NDBaseModel):
     preserve_config: bool | None = Field(
         default=None,
         alias="preserveConfig",
-        description="Set to false for greenfield, true for brownfield deployment. Defaults to false unless the fabric requires true.",
+        description="Set to false for greenfield or true for brownfield deployment; the omitted default is derived from the fabric type.",
     )
     platform_type: PlatformType | None = Field(
         default=None,

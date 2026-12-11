@@ -3209,19 +3209,30 @@ class NDSwitchResourceModule:
             adds: list[SwitchConfigModel] = (
                 list(plan.to_add) + list(plan.normal_readd) + list(plan.to_bootstrap) + list(plan.to_preprovision) + list(plan.to_swap) + list(plan.to_rma)
             )
+            normal_import_ids = {id(cfg) for cfg in list(plan.to_add) + list(plan.normal_readd)}
+            swap_ids = {id(cfg) for cfg in plan.to_swap}
             recovery_ips = {cfg.seed_ip for cfg in plan.bootstrap_recovery}
             for cfg in adds:
                 try:
                     entry = cfg.to_config()
                     entry.pop("operation_type", None)
+                    if id(cfg) not in normal_import_ids:
+                        # preserveConfig is a bulk-add request control. POAP,
+                        # pre-provision, serial-swap, and RMA endpoints do not
+                        # receive it, so do not imply otherwise in check mode.
+                        entry.pop("preserve_config", None)
+                    if id(cfg) in swap_ids:
+                        # Serial swap retains the placeholder's write-credential
+                        # policy and omits useCredentialForWrite from its request.
+                        entry.pop("use_credential_for_write", None)
                     entry["password"] = "<password>"
                     entry["_action"] = "updated" if cfg.seed_ip in recovery_ips else "added"
                     diff_list.append(entry)
                 except _OUTPUT_CONVERSION_ERRORS as exc:
                     self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, exc)
 
-            # Switches whose role would be updated (overridden/replaced)
-            for cfg in list(plan.to_update) + list(plan.role_updates):
+            # Normal switches that would be removed and re-added.
+            for cfg in plan.to_update:
                 try:
                     entry = cfg.to_config()
                     entry.pop("operation_type", None)
@@ -3230,6 +3241,18 @@ class NDSwitchResourceModule:
                     diff_list.append(entry)
                 except _OUTPUT_CONVERSION_ERRORS as exc:
                     self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, exc)
+
+            # Existing POAP/swap identities with role drift use only the
+            # switch-role endpoint. Do not preview unrelated onboarding fields.
+            for cfg in plan.role_updates:
+                role = cfg.role
+                diff_list.append(
+                    {
+                        "seed_ip": cfg.seed_ip,
+                        "role": getattr(role, "value", str(role)) if role else None,
+                        "_action": "updated",
+                    }
+                )
 
             # Simulate the post-operation inventory for "after":
             #   start from before, remove deletions, add additions as stubs
@@ -3252,11 +3275,12 @@ class NDSwitchResourceModule:
                     "password": "<password>",
                 }
                 platform_type = getattr(cfg, "platform_type", None)
-                preserve_config = getattr(cfg, "preserve_config", None)
                 if platform_type is not None:
                     entry["platform_type"] = getattr(platform_type, "value", str(platform_type))
-                if preserve_config is not None:
-                    entry["preserve_config"] = preserve_config
+                if id(cfg) in normal_import_ids:
+                    preserve_config = getattr(cfg, "preserve_config", None)
+                    if preserve_config is not None:
+                        entry["preserve_config"] = preserve_config
                 after_list.append(entry)
             # Apply role updates in-place
             update_role_map = {cfg.seed_ip: cfg for cfg in list(plan.to_update) + list(plan.role_updates) + list(plan.bootstrap_recovery)}

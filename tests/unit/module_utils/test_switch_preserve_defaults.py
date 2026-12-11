@@ -8,10 +8,12 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 
 from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch_resources import SwitchFabricOps
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.config_models import SwitchConfigModel
+from ansible_collections.cisco.nd.plugins.modules import nd_manage_switches as module_entry
 from ansible_collections.cisco.nd.tests.unit.module_utils.test_nd_switch_resources import FailJsonError, RecordingWait, _resource, _sw
 
 
@@ -31,7 +33,18 @@ def test_preserve_intent_survives_argument_validation(options, expected):
 
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
 @pytest.mark.parametrize("check_mode", [False, True])
-@pytest.mark.parametrize("fabric_type,default", [("vxlanIbgp", False), ("vxlanEbgp", False), ("vxlanCampus", False), ("externalConnectivity", True)])
+@pytest.mark.parametrize(
+    "fabric_type,default",
+    [
+        ("vxlanIbgp", False),
+        ("vxlanEbgp", False),
+        ("vxlanCampus", False),
+        ("externalConnectivity", True),
+        ("aimlVxlanIbgp", True),
+        ("aimlVxlanEbgp", False),
+        ("aimlRouted", False),
+    ],
+)
 @pytest.mark.parametrize("options", [{}, {"preserve_config": False}, {"preserve_config": True}])
 def test_preserve_default_reaches_add_payload_without_overriding_explicit_input(monkeypatch, state, check_mode, fabric_type, default, options):
     """The existing workflow resolves defaults before preview or add payload construction."""
@@ -52,7 +65,9 @@ def test_preserve_default_reaches_add_payload_without_overriding_explicit_input(
 
     monkeypatch.setattr(resource.discovery, "discover", discover)
     effective = options.get("preserve_config", default)
-    invalid = (fabric_type == "externalConnectivity" and not effective) or (fabric_type in ("vxlanEbgp", "vxlanCampus") and effective)
+    invalid = (fabric_type == "externalConnectivity" and not effective) or (
+        fabric_type in ("vxlanEbgp", "vxlanCampus", "aimlVxlanEbgp", "aimlRouted") and effective
+    )
     if invalid:
         with pytest.raises(FailJsonError, match="preserve_config.*not supported"):
             resource.manage_state()
@@ -71,6 +86,30 @@ def test_preserve_default_reaches_add_payload_without_overriding_explicit_input(
         assert resource.nd.calls[0]["data"]["preserveConfig"] is effective
         wait_sets = SwitchFabricOps._split_post_add_wait_sets(post_add[0].switch_actions)
         assert [serial for serial, cfg in (wait_sets.nxos_preserve if effective else wait_sets.nxos_reload)] == ["SERIAL1"]
+
+
+def test_preserve_config_documentation_and_payload_sample_match_runtime_contract():
+    """Public help and RETURN examples expose fabric defaults and request-level scope."""
+    documentation = yaml.safe_load(module_entry.DOCUMENTATION)
+    config_options = documentation["options"]["config"]["suboptions"]
+    description = " ".join(config_options["preserve_config"]["description"])
+    assert "defaults to C(true) for AI VXLAN iBGP, External" in description
+    assert "defaults to C(false) for Campus VXLAN, Data Center VXLAN iBGP/eBGP" in description
+    assert "POAP, pre-provision, serial-swap, and RMA request payloads do not include this control" in description
+
+    auth_description = " ".join(config_options["auth_proto"]["description"])
+    username_description = " ".join(config_options["username"]["description"])
+    assert "POAP, pre-provision, serial-swap, and RMA operations" in auth_description
+    assert "must be C(MD5)" in auth_description
+    assert "POAP, pre-provision, serial-swap, and RMA operations" in username_description
+    assert "must be C(admin)" in username_description
+
+    payload_sample = yaml.safe_load(module_entry.RETURN)["api_payload"]["sample"][0]
+    assert payload_sample["preserveConfig"] is False
+    assert "preserveConfig" not in payload_sample["switches"][0]
+
+    field_description = SwitchConfigModel.model_fields["preserve_config"].description
+    assert "omitted default is derived from the fabric type" in field_description
 
 
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
