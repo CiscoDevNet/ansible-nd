@@ -1056,8 +1056,8 @@ class _ReplacedVrfCoordinator:
         self.calls.append(("post_query", vrf_names))
         return list(self.post_attachment_details)
 
-    def _apply_attachment_phase(self, module_args, strategy, phase, desired=None, current_vrf_names=None, current=None, attachment_details=None):
-        trace = self.attachments.apply_phase(module_args, strategy, phase, desired, current_vrf_names, current, attachment_details)
+    def _apply_attachment_phase(self, module_args, strategy, phase, desired=None, current_vrf_names=None, current=None, attachment_details=None, *, plan=None):
+        trace = self.attachments.apply_phase(module_args, strategy, phase, desired, current_vrf_names, current, attachment_details, plan=plan)
         self.calls.append((phase, current_vrf_names, trace.get("current"), trace.get("desired")))
         return trace
 
@@ -1067,9 +1067,6 @@ class _ReplacedVrfCoordinator:
 
     def _planned_detach_payloads(self, state, config, current, desired):
         return self.attachments.planned_detach_payloads(state, config, current, desired)
-
-    def _attachment_map_after_detach(self, current, payloads):
-        return self.attachments.attachment_map_after_detach(current, payloads)
 
     @staticmethod
     def _attachment_matches(existing, desired):
@@ -1112,6 +1109,7 @@ class _ReplacedVrfCoordinator:
 class _StagedVrfCoordinator:
     def __init__(self):
         self.module = _Module({"state": "staged"})
+        self.attachments = VrfAttachmentManager(self)
         self.calls = []
         self.state_machine = _FakeStateMachine(self.calls, existing=[_ExistingVrf("BLUE"), _ExistingVrf("OMIT")])
         self.current_attachment_details = [
@@ -1146,6 +1144,14 @@ class _StagedVrfCoordinator:
         return VrfAttachmentManager.attachment_map_from_details(attachments, vrf_names)
 
     @staticmethod
+    def _planned_detach_payloads(state, config, current, desired):
+        return VrfAttachmentManager(None).planned_detach_payloads(state, config, current, desired)
+
+    _expand_desired_attachments_with_vpc_peers = staticmethod(VrfAttachmentManager.expand_desired_attachments_with_vpc_peers)
+    _attachment_matches = staticmethod(VrfAttachmentManager.attachment_matches)
+    _record_deploy_target = staticmethod(VrfAttachmentManager.record_deploy_target)
+
+    @staticmethod
     def _filter_attachment_details_by_vrf(attachments, vrf_names):
         return VrfAttachmentManager.filter_attachment_details_by_vrf(attachments, vrf_names)
 
@@ -1156,7 +1162,7 @@ class _StagedVrfCoordinator:
         self.calls.append(("omitted_detach", vrf_names, attachment_details))
         return {"changed": True, "payloads": [{"vrfName": vrf_names[0], "switchId": "SERIAL3", "attach": False}], "deploy_targets": {}}
 
-    def _apply_attachment_phase(self, module_args, _strategy, phase, desired=None, current_vrf_names=None, current=None, attachment_details=None):
+    def _apply_attachment_phase(self, module_args, _strategy, phase, desired=None, current_vrf_names=None, current=None, attachment_details=None, **_kwargs):
         self.calls.append(("attachment_phase", phase, module_args["state"], current_vrf_names, current, attachment_details))
         if phase == "pre":
             return {
@@ -1167,10 +1173,6 @@ class _StagedVrfCoordinator:
                 "deploy_targets": {},
             }
         return {"changed": False, "payloads": [], "current": current, "desired": desired, "deploy_targets": {}}
-
-    @staticmethod
-    def _attachment_map_after_detach(current, payloads):
-        return VrfAttachmentManager(_AttachmentCoordinator()).attachment_map_after_detach(current, payloads)
 
     @staticmethod
     def _format_state_machine_output(_state_machine):
@@ -1377,7 +1379,7 @@ def test_vrf_first_attach_preserves_named_member_after_staged_detach():
 
 @pytest.mark.parametrize("check_mode", [False, True])
 @pytest.mark.parametrize("deploy", [False, True])
-def test_vrf_replaced_sends_saved_vpc_peer_without_adding_a_deploy_target(check_mode, deploy):
+def test_vrf_replaced_sends_saved_vpc_peer_without_adding_a_deploy_target(check_mode, deploy, monkeypatch):
     details = _unattached_vpc_attachment_rows()
     for index, row in enumerate(details, 1):
         row.update(attach=True, instanceValues={"routeTargetImport": [f"65000:{index}"]}, extraConfig=f"! switch {index}")
@@ -1386,6 +1388,17 @@ def test_vrf_replaced_sends_saved_vpc_peer_without_adding_a_deploy_target(check_
         initial_attachment_details=details,
         check_mode=check_mode,
     )
+    validated = []
+    validate = coordinator.attachments._saved_peers_for_vpc_updates
+
+    def validate_before_crud(*args):
+        assert not any(call[0] == "manage_state" for call in coordinator.calls)
+        assert not coordinator.posted_payloads
+        saved = validate(*args)
+        validated.append(saved)
+        return saved
+
+    monkeypatch.setattr(coordinator.attachments, "_saved_peers_for_vpc_updates", validate_before_crud)
 
     VrfStateMachine(coordinator).run(
         {"state": "replaced", "config": [{"vrf_name": "BLUE", "deploy": deploy, "attach": [{"switch_id": "SERIAL1"}]}]},
@@ -1393,6 +1406,7 @@ def test_vrf_replaced_sends_saved_vpc_peer_without_adding_a_deploy_target(check_
     )
 
     (post,) = coordinator.posted_payloads
+    assert validated == [[post["payloads"][1]]]
     assert post["payloads"] == [
         {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True, "instanceValues": {}, "extraConfig": ""},
         {"vrfName": "BLUE", "switchId": "SERIAL2", "attach": True, "instanceValues": {"routeTargetImport": ["65000:2"]}, "extraConfig": "! switch 2"},
@@ -1522,7 +1536,8 @@ def test_vrf_vpc_preservation_does_not_replay_an_observed_unattached_peer():
     assert not VrfAttachmentManager._saved_peers_for_vpc_updates([update], current, [source, peer])
 
 
-def test_vrf_replaced_mixed_existing_and_new_vpc_posts_only_named_members():
+@pytest.mark.parametrize("existing_attached", [False, True])
+def test_vrf_replaced_batches_existing_and_new_vpc_attachments(existing_attached):
     """
     # Summary
 
@@ -1531,7 +1546,7 @@ def test_vrf_replaced_mixed_existing_and_new_vpc_posts_only_named_members():
     """
     coordinator = _ReplacedVrfCoordinator(
         existing=[_ExistingVrf("BLUE")],
-        initial_attachment_details=_unattached_vpc_attachment_rows(),
+        initial_attachment_details=_saved_vpc_vrf_rows() if existing_attached else _unattached_vpc_attachment_rows(),
         post_attachment_details=_unattached_vpc_attachment_rows("GREEN", "SERIAL3", "SERIAL4"),
     )
     state_machine = VrfStateMachine(coordinator)
@@ -1550,12 +1565,26 @@ def test_vrf_replaced_mixed_existing_and_new_vpc_posts_only_named_members():
     assert result["changed"] is True
     assert ("initial_query", ["BLUE"]) in coordinator.calls
     assert ("post_query", ["GREEN"]) in coordinator.calls
-    assert coordinator.posted_payloads[-1]["payloads"] == [
-        {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True},
-        {"vrfName": "GREEN", "switchId": "SERIAL3", "attach": True},
-    ]
-    assert coordinator.posted_payloads[-1]["deploy_targets"] == {
-        "BLUE": {"SERIAL1", "SERIAL2"},
+    (post,) = coordinator.posted_payloads
+    blue = {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True}
+    green = {"vrfName": "GREEN", "switchId": "SERIAL3", "attach": True}
+    if existing_attached:
+        assert post["payloads"] == [
+            {**blue, "vlanId": 2001, "instanceValues": {}, "extraConfig": ""},
+            {
+                "vrfName": "BLUE",
+                "switchId": "SERIAL2",
+                "attach": True,
+                "vlanId": 2001,
+                "instanceValues": {"loopbackId": 2, "loopbackIpv4Address": "198.18.0.2"},
+                "extraConfig": "! peer",
+            },
+            green,
+        ]
+    else:
+        assert post["payloads"] == [blue, green]
+    assert post["deploy_targets"] == {
+        "BLUE": {"SERIAL1"} if existing_attached else {"SERIAL1", "SERIAL2"},
         "GREEN": {"SERIAL3", "SERIAL4"},
     }
 

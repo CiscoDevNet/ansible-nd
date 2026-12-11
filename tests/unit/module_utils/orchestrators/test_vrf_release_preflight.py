@@ -1,7 +1,7 @@
 # Copyright: (c) 2026, Cisco Systems
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
-"""Release validation through public VRF arguments and the real workflow.
+"""Preflight validation through public VRF arguments and the real workflow.
 
 Only topology discovery, the Sender boundary, and module exit/logging are
 replaced. All mutations are recorded; sockets are forbidden.
@@ -245,6 +245,33 @@ def _parent(strategy_cls):
     if multicluster:
         member["clusterName"] = "REMOTE"
     return strategy_cls(fabric_name="PARENT", fabric_data={"managementType": "vxlanIbgp", "members": [member]})
+
+
+@pytest.mark.parametrize("topology", ["standalone", "msd", "mcfg"])
+@pytest.mark.parametrize("check", [False, True])
+def test_overridden_missing_vpc_peer_prevents_all_vrf_writes(invoke, topology, check):
+    strategy = (
+        StandaloneVrfStrategy(fabric_name="FAB", fabric_data={"managementType": "vxlanIbgp"})
+        if topology == "standalone"
+        else _parent(MulticlusterParentVrfStrategy if topology == "mcfg" else MultisiteParentVrfStrategy)
+    )
+    controller = _Controller(strategy, attached=False)
+    definitions = controller.rows[strategy.fabric_name]
+    definitions[0]["vrfName"] = "UNLISTED"
+    definitions.append({**definitions[0], "vrfName": "BLUE", "vrfId": 50000, "vlanId": 2001})
+    controller.attachments = [
+        {"vrfName": "BLUE", "switchId": "SERIAL1", "peerSwitchId": "SERIAL2", "attach": True, "status": "inSync", "extraConfig": "! before"}
+    ]
+    original_definitions, original_attachments = deepcopy(definitions), deepcopy(controller.attachments)
+    config = [{"vrf_name": "BLUE", "deploy": False, "attach": [{"ip_address": "192.0.2.50", "freeform_config": "! after"}]}]
+
+    result, controller = invoke(config, state="overridden", check=check, version="4.3.1.175", strategy=strategy, controller=controller)
+
+    assert result.get("failed"), result
+    assert "vPC peer 'SERIAL2' is missing from attachment readback" in result["msg"]
+    assert controller.mutations == []
+    assert controller.rows[strategy.fabric_name] == original_definitions
+    assert controller.attachments == original_attachments
 
 
 @pytest.mark.parametrize("strategy_cls", [MultisiteParentVrfStrategy, MulticlusterParentVrfStrategy])

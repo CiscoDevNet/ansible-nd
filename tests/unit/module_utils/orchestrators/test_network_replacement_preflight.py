@@ -28,7 +28,7 @@ class ArgumentModule(basic.AnsibleModule):
 
 
 class Controller:
-    def __init__(self, reject, reject_peer=False):
+    def __init__(self, reject, reject_peer=False, *, missing_peer=False, adding_port=False):
         self.reject = reject
         self.reject_peer = reject_peer
         self.calls = []
@@ -67,6 +67,10 @@ class Controller:
             },
             {"networkName": "SHARED", "switchId": "S1", "attach": True, "vlanId": 102, "status": "inSync", "interfaces": []},
         ]
+        if missing_peer:
+            self.attachments.pop(1)
+        if adding_port:
+            self.attachments[0]["interfaces"] = []
 
     def dispatch(self, sender):
         method = sender.verb.value
@@ -81,6 +85,9 @@ class Controller:
             data = {"switches": [{"switchId": serial, "fabricManagementIp": ip} for serial, ip in (("S1", "192.0.2.1"), ("S2", "192.0.2.2"))]}
         elif method == "GET" and uri.endswith("/networks"):
             data = {"networks": deepcopy(self.definitions), "meta": {"counts": {"remaining": 0, "total": len(self.definitions)}}}
+        elif method == "POST" and uri.endswith("/networks"):
+            self.definitions.extend(deepcopy(body["networks"]))
+            data = {"results": [{"networkName": row["networkName"], "status": "success"} for row in body["networks"]]}
         elif method == "POST" and uri.endswith("/networkAttachments/query"):
             rows = [row for row in self.attachments if row["networkName"] in body.get("networkNames", ["BLUE", "SHARED"])]
             data = {"attachments": deepcopy(rows), "meta": {"counts": {"remaining": 0, "total": len(rows)}}}
@@ -125,8 +132,8 @@ class Controller:
         sender.response = {"RETURN_CODE": 200, "METHOD": method, "MESSAGE": "OK", "DATA": data}
 
 
-def invoke(monkeypatch, state, *, reject=False, reject_peer=False, check=False, omit_shared=False):
-    controller = Controller(reject, reject_peer)
+def invoke(monkeypatch, state, *, reject=False, reject_peer=False, check=False, omit_shared=False, missing_peer=False, adding_port=False, with_new=False):
+    controller = Controller(reject, reject_peer, missing_peer=missing_peer, adding_port=adding_port)
     config = [
         {
             "network_name": "BLUE",
@@ -148,6 +155,17 @@ def invoke(monkeypatch, state, *, reject=False, reject_peer=False, check=False, 
                 "vlan_id": 102,
                 "deploy": False,
                 "attach": [{"ip_address": "192.0.2.1", "interfaces": []}],
+            }
+        )
+    if with_new:
+        config.append(
+            {
+                "network_name": "NEW",
+                "network_mode": "layer2",
+                "network_id": 20003,
+                "vlan_id": 103,
+                "deploy": False,
+                "attach": [{"ip_address": "192.0.2.1", "interfaces": [{"mode": "trunk", "interface_range": "Ethernet1/3"}]}],
             }
         )
     args = {
@@ -207,19 +225,22 @@ def test_rejected_vpc_peer_restore_blocks_all_writes_before_detach(monkeypatch, 
 
 
 @pytest.mark.parametrize("state", ["staged", "replaced", "overridden"])
-def test_valid_replacement_is_validated_before_detach_and_again_before_reattach(monkeypatch, state):
+def test_valid_replacement_is_validated_once_before_detach(monkeypatch, state):
     controller, result = invoke(monkeypatch, state)
     assert not result.get("failed"), result.get("msg")
     paths = [call["path"].rsplit("/", 1)[-1] for call in controller.calls]
     validations = [i for i, path in enumerate(paths) if path == "validateInterfaces"]
     writes = [i for i, path in enumerate(paths) if path == "networkAttachments"]
-    assert len(validations) == 2
+    assert len(validations) == 1
     assert len(writes) == 2
-    assert validations[0] < writes[0] < validations[1] < writes[1]
-    assert controller.calls[validations[0]]["body"] == controller.calls[validations[1]]["body"]
+    assert validations[0] < writes[0] < writes[1]
     detach, reattach = (controller.calls[index]["body"]["attachments"] for index in writes)
     assert [(row["networkName"], row["switchId"], row["attach"]) for row in detach] == [("BLUE", "S1", False)]
     assert [(row["networkName"], row["switchId"], row["attach"]) for row in reattach] == [("BLUE", "S1", True), ("BLUE", "S2", True)]
+    validated = controller.calls[validations[0]]["body"]["attachments"]
+    assert [(row["switchId"], row["vlanId"], row["interfaces"]) for row in validated] == [
+        (row["switchId"], row["vlanId"], row["interfaces"]) for row in reattach
+    ]
     deploys = [call["body"] for call in controller.calls if call["path"].endswith("/networkActions/deploy")]
     assert deploys == ([] if state == "staged" else [{"networkNames": ["BLUE"], "switchIds": ["S1", "S2"]}])
     if deploys:
@@ -227,3 +248,39 @@ def test_valid_replacement_is_validated_before_detach_and_again_before_reattach(
     assert controller.attachments[0]["interfaces"] == [{"mode": "trunk", "interfaceRange": "Ethernet1/2", "nativeVlan": False}]
     assert [row["interfaceRange"] for row in controller.attachments[1]["interfaces"]] == ["Ethernet1/9"]
     assert all(row["attach"] is True for row in controller.attachments)
+
+
+@pytest.mark.parametrize("state", ["staged", "overridden"])
+@pytest.mark.parametrize("check", [False, True])
+def test_missing_vpc_peer_blocks_omitted_network_cleanup(monkeypatch, state, check):
+    controller, result = invoke(monkeypatch, state, missing_peer=True, omit_shared=True, check=check)
+
+    assert result.get("failed") is True
+    assert "state of inferred vPC peer 'S2' is unknown" in result["msg"]
+    assert all(call["method"] == "GET" or call["path"].endswith("/query") for call in controller.calls)
+    assert controller.attachments == Controller(False, missing_peer=True).attachments
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_rejected_port_addition_blocks_omitted_network_cleanup(monkeypatch, check):
+    controller, result = invoke(monkeypatch, "overridden", reject=True, adding_port=True, omit_shared=True, check=check)
+
+    assert result.get("failed") is True
+    assert "Replacement port is not eligible" in result["msg"]
+    assert all(call["method"] == "GET" or call["path"].endswith(("/query", "/validateInterfaces")) for call in controller.calls)
+    assert controller.attachments == Controller(False, adding_port=True).attachments
+
+
+def test_existing_and_new_network_plans_share_one_attach_post(monkeypatch):
+    controller, result = invoke(monkeypatch, "staged", with_new=True)
+
+    assert not result.get("failed"), result.get("msg")
+    posts = [(call["path"].rsplit("/", 1)[-1], call["body"]) for call in controller.calls if call["method"] == "POST" and not call["path"].endswith("/query")]
+    assert [endpoint for endpoint, _body in posts] == ["validateInterfaces", "networkAttachments", "networks", "validateInterfaces", "networkAttachments"]
+    assert {row["networkName"] for row in posts[0][1]["attachments"]} == {"BLUE"}
+    assert {row["networkName"] for row in posts[3][1]["attachments"]} == {"NEW"}
+    assert {(row["networkName"], row["switchId"], row["attach"]) for row in posts[4][1]["attachments"]} == {
+        ("BLUE", "S1", True),
+        ("BLUE", "S2", True),
+        ("NEW", "S1", True),
+    }

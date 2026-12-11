@@ -213,6 +213,7 @@ def preflight_workflow_features(
     *,
     current_attachments: dict | None = None,
     desired_attachments: dict | None = None,
+    attachment_names: set[str] | None = None,
 ) -> None:
     """
     # Summary
@@ -227,9 +228,11 @@ def preflight_workflow_features(
     """
     target_key = "networkName" if resource == "Network" else "vrfName"
     state = module_args.get("state", "merged")
-    attach_names = {
-        payload[target_key] for payload in coordinator.attachments.planned_attach_payloads(current_attachments or {}, desired_attachments or {}, state=state)
-    }
+    if attachment_names is None:
+        attachment_names = {
+            payload[target_key]
+            for payload in coordinator.attachments.planned_attach_payloads(current_attachments or {}, desired_attachments or {}, state=state)
+        }
     resolver = getattr(coordinator, "_fabric_resolver", None)
 
     def details_for(name: str, fabric_data: dict[str, Any]) -> dict[str, Any]:
@@ -248,7 +251,7 @@ def preflight_workflow_features(
                 lambda name=child_name, data=child_data: details_for(name, data),
                 resource,
                 child_name,
-                attachment_names=attach_names,
+                attachment_names=attachment_names,
                 requested_config=module_args.get("config"),
             )
     else:
@@ -258,7 +261,7 @@ def preflight_workflow_features(
             lambda: details_for(strategy.fabric_name, strategy.fabric_data),
             resource,
             strategy.fabric_name,
-            attachment_names=attach_names,
+            attachment_names=attachment_names,
             standalone_vrf=resource == "VRF",
             child_network=resource == "Network" and strategy.is_child,
             requested_config=module_args.get("config"),

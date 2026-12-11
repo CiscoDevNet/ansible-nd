@@ -9,6 +9,20 @@ from copy import deepcopy
 from typing import Any
 
 
+def combine_post_attachment_plans(existing: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """Batch the disjoint existing and newly created resources in one POST."""
+    if not new.get("payloads"):
+        return existing
+    return {
+        "payloads": existing.get("payloads", []) + new["payloads"],
+        "deploy_targets": {**existing.get("deploy_targets", {}), **new["deploy_targets"]},
+        "peer_replay_deploy_exclusions": {
+            **existing.get("peer_replay_deploy_exclusions", {}),
+            **new.get("peer_replay_deploy_exclusions", {}),
+        },
+    }
+
+
 def instance_values(value: dict[str, Any] | None, model: type, *, keep_unknown: bool = False) -> dict[str, Any]:
     """Canonicalize known writable aliases without injecting request defaults."""
     aliases = {name: field.alias or name for name, field in model.model_fields.items()}

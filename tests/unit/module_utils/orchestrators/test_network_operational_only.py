@@ -196,7 +196,8 @@ def test_attachment_only_request_reaches_post_attach_phase(monkeypatch, check_mo
     _InventoryOrchestrator.inventory = [dict(_EXISTING)]
     _InventoryOrchestrator.writes = []
     monkeypatch.setattr(coordinator_module, "NDNetworkOrchestrator", _InventoryOrchestrator)
-    monkeypatch.setattr(coordinator, "_desired_attachment_map", lambda *_args: {("N", "192.0.2.1"): {"attach": True}})
+    payload = {"networkName": "N", "switchId": "S1", "attach": True}
+    monkeypatch.setattr(coordinator, "_desired_attachment_map", lambda *_args: {("N", "S1"): payload})
     monkeypatch.setattr(coordinator, "_current_attachment_details_ignore_missing", lambda *_args: [])
     monkeypatch.setattr(coordinator, "_attachment_map_from_details", lambda *_args: {})
     monkeypatch.setattr(coordinator, "_preflight_fabric_features", lambda *_args, **_kwargs: None)
@@ -204,6 +205,7 @@ def test_attachment_only_request_reaches_post_attach_phase(monkeypatch, check_mo
 
     def apply_phase(*_args, **kwargs):
         phases.append(kwargs["phase"])
+        assert kwargs["plan"].get("payloads", []) == ([payload] if kwargs["phase"] == "post" else [])
         return {"changed": kwargs["phase"] == "post", "payloads": [], "deploy_targets": {}, "current": {}}
 
     monkeypatch.setattr(coordinator, "_apply_attachment_phase", apply_phase)

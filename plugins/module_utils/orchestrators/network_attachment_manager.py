@@ -122,6 +122,35 @@ class NetworkAttachmentManager:
         current_network_names: list[str] | None = None,
         current: dict[tuple[str, str], dict[str, Any]] | None = None,
         attachment_details: list[dict[str, Any]] | None = None,
+        *,
+        plan: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if plan is None:
+            plan = self.plan_phase(module_args, strategy, phase, desired, current_network_names, current, attachment_details)
+        payloads = plan.get("payloads", [])
+        if not payloads:
+            return plan
+        deploy_targets = plan["deploy_targets"]
+        trace = self.post_network_attachments(
+            module_args,
+            strategy,
+            payloads,
+            deploy_targets,
+            OperationType.DELETE if phase == "pre" else OperationType.CREATE,
+            **({"interfaces_validated": True} if plan.get("interfaces_validated") else {}),
+        )
+        self._trace("network_attachment_phase_end", phase=phase, payload_count=len(payloads), deploy_target_count=len(deploy_targets))
+        return {**trace, **plan}
+
+    def plan_phase(
+        self,
+        module_args: dict,
+        strategy: BaseNetworkStrategy,
+        phase: str,
+        desired: dict[tuple[str, str], dict[str, Any]] | None = None,
+        current_network_names: list[str] | None = None,
+        current: dict[tuple[str, str], dict[str, Any]] | None = None,
+        attachment_details: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         state = module_args.get("state", "merged")
         config = module_args.get("config") or []
@@ -208,15 +237,8 @@ class NetworkAttachmentManager:
         if phase == "post":
             payloads = single_member_first_attach_payloads(payloads, requested, raw_attachment_details, "networkName")
 
-        trace = self.post_network_attachments(
-            module_args, strategy, payloads, deploy_targets, OperationType.DELETE if phase == "pre" else OperationType.CREATE
-        )
-        self._trace("network_attachment_phase_end", phase=phase, payload_count=len(payloads), deploy_target_count=len(deploy_targets))
-        trace["current"] = current
         # Reattachment must retain allocation and reset intent from before detach.
-        trace["desired"] = reattach_desired
-        trace["payloads"] = payloads
-        return trace
+        return {"current": current, "desired": reattach_desired, "payloads": payloads, "deploy_targets": deploy_targets}
 
     def apply_deleted_phase(
         self,
@@ -834,6 +856,8 @@ class NetworkAttachmentManager:
         payloads: list[dict[str, Any]],
         deploy_targets: dict[str, set[str]],
         operation_type: OperationType,
+        *,
+        interfaces_validated: bool = False,
     ) -> dict[str, Any]:
         self._trace(
             "network_attachment_post_start",
@@ -855,7 +879,8 @@ class NetworkAttachmentManager:
         payloads = self._prepare_attachment_payloads(strategy, payloads)
         payloads = self._payloads_for_controller(payloads, controller_version)
         request = NetworkAttachDetachPayloadModel(attachments=[NetworkAttachmentModel(**payload) for payload in payloads])
-        self.validate_attachment_interfaces(orchestrator, strategy, payloads)
+        if not interfaces_validated:
+            self.validate_attachment_interfaces(orchestrator, strategy, payloads)
         endpoint = orchestrator._make_endpoint(self._attachments_post_endpoint_cls(strategy))
         response = orchestrator._request(
             path=endpoint.path,
@@ -871,39 +896,25 @@ class NetworkAttachmentManager:
         self._trace("network_attachment_post_end", operation_type=operation_type.value, changed=trace.get("changed"), failed=trace.get("failed"))
         return trace
 
-    def preflight_replacement_interfaces(
+    def validate_planned_attachments(
         self,
         module_args: dict,
         strategy: BaseNetworkStrategy,
-        current: dict[tuple[str, str], dict[str, Any]],
-        desired: dict[tuple[str, str], dict[str, Any]],
+        payloads: list[dict[str, Any]],
     ) -> None:
-        """Validate existing attachment replacements before any workflow write.
-
-        The post phase validates again against the then-current definition.
-        Validate an attached vPC peer's saved ports too: detaching the named
-        member can remove both bindings. New Networks cannot be validated until
-        the definition exists.
-        """
-        state = module_args.get("state")
-        if state not in ("staged", "replaced", "overridden"):
+        """Validate the exact planned restore/update rows without sending writes."""
+        if not any(payload.get("interfaces") for payload in payloads):
             return
-        shrunk = [key for key, payload in desired.items() if key in current and payload.get("interfaces") and self._has_removed_ports(current[key], payload)]
-        if not shrunk:
-            return
-        expanded = self.expand_desired_attachments_with_vpc_peers(desired, current.values())
-        restore_keys = {affected for key in shrunk for affected in self._detach_affected_keys(current, key) if affected in current and affected in expanded}
-        replacements = [self._reattach_payload(key, current[key], expanded[key], state, inferred=key not in desired) for key in sorted(restore_keys)]
         orchestrator, _results = self.coordinator._new_network_orchestrator(module_args, strategy)
         controller_version = getattr(getattr(orchestrator, "rest_send", None), "controller_version", None)
-        replacements = self._payloads_for_controller(self._prepare_attachment_payloads(strategy, replacements), controller_version)
+        payloads = self._payloads_for_controller(self._prepare_attachment_payloads(strategy, payloads), controller_version)
         # This POST is read-only, so perform the same safety check in check
         # mode without enabling any of the later attachment mutation requests.
         rest_send = orchestrator.rest_send
         rest_send.save_settings()
         rest_send.check_mode = False
         try:
-            self.validate_attachment_interfaces(orchestrator, strategy, replacements)
+            self.validate_attachment_interfaces(orchestrator, strategy, payloads)
         finally:
             rest_send.restore_settings()
 

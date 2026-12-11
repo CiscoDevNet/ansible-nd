@@ -223,6 +223,7 @@ class VrfWorkflowCoordinator:
         *,
         current_attachments: dict | None = None,
         desired_attachments: dict | None = None,
+        attachment_names: set[str] | None = None,
     ) -> None:
         """
         # Summary
@@ -246,7 +247,14 @@ class VrfWorkflowCoordinator:
                     for item in items:
                         sm.model_orchestrator.validate_write_payload(item, updating=updating)
             preflight_workflow_features(
-                self, sm, module_args, strategy, "VRF", current_attachments=current_attachments, desired_attachments=desired_attachments
+                self,
+                sm,
+                module_args,
+                strategy,
+                "VRF",
+                current_attachments=current_attachments,
+                desired_attachments=desired_attachments,
+                attachment_names=attachment_names,
             )
         except ValueError as exc:
             raise NDStateMachineError(str(exc)) from exc
@@ -1049,24 +1057,11 @@ class VrfWorkflowCoordinator:
         current_vrf_names: list[str] | None = None,
         current: dict[tuple[str, str], dict[str, Any]] | None = None,
         attachment_details: list[dict[str, Any]] | None = None,
+        *,
+        plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Attach or detach VRFs according to state and phase."""
-        return self.attachments.apply_phase(module_args, strategy, phase, desired, current_vrf_names, current, attachment_details)
-
-    def _attachment_map_after_detach(
-        self,
-        current: dict[tuple[str, str], dict[str, Any]],
-        payloads: list[dict[str, Any]],
-    ) -> dict[tuple[str, str], dict[str, Any]]:
-        """
-        Return the cached attachment map after applying detach payloads.
-
-        Replaced/overridden flows run a pre-detach phase followed by a
-        post-attach phase.  The post phase does not need another ND query when
-        the only intervening attachment operation was the detach payload we
-        just sent.
-        """
-        return self.attachments.attachment_map_after_detach(current, payloads)
+        return self.attachments.apply_phase(module_args, strategy, phase, desired, current_vrf_names, current, attachment_details, plan=plan)
 
     def _apply_deleted_attachment_phase(
         self,

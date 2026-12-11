@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_deploy_targets import RequestedSwitchTargets
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_state import combine_post_attachment_plans
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.strategies.base_network import (
     BaseNetworkStrategy,
 )
@@ -169,9 +170,36 @@ class NetworkStateMachine:
                 current_attachment_details,
                 current_desired_network_names,
             )
-            self.coordinator._preflight_fabric_features(
-                sm, module_args, strategy, current_attachments=current_desired_attachments, desired_attachments=desired_attachments
+            manager = self.coordinator.attachments
+            existing_desired = {key: row for key, row in desired_attachments.items() if key[0] in current_network_name_set}
+            new_desired = {key: row for key, row in desired_attachments.items() if key[0] not in current_network_name_set}
+            pre_plan = manager.plan_phase(
+                module_args,
+                strategy,
+                "pre",
+                existing_desired,
+                current_desired_network_names,
+                current_desired_attachments,
+                current_attachment_details,
             )
+            existing_desired = pre_plan.get("desired", existing_desired)
+            current_attachments = manager.attachment_map_after_detach(current_desired_attachments, pre_plan.get("payloads", []))
+            post_plan = manager.plan_phase(
+                module_args,
+                strategy,
+                "post",
+                existing_desired,
+                current_desired_network_names,
+                current_attachments,
+                current_attachment_details,
+            )
+            self.coordinator._preflight_fabric_features(
+                sm,
+                module_args,
+                strategy,
+                attachment_names={row["networkName"] for row in post_plan.get("payloads", [])} | {key[0] for key in new_desired},
+            )
+            manager.validate_planned_attachments(module_args, strategy, post_plan.get("payloads", []))
 
             pre_delete_traces: list[dict[str, Any]] = []
             if state in ("overridden", "staged"):
@@ -192,15 +220,10 @@ class NetworkStateMachine:
                 current_network_names=current_desired_network_names,
                 current=current_desired_attachments,
                 attachment_details=current_attachment_details,
+                plan=pre_plan,
             )
             self._trace("attachment_phase_pre_end", changed=pre_attach.get("changed"), payload_count=len(pre_attach.get("payloads", [])))
-            desired_attachments = pre_attach.get("desired", desired_attachments)
-            # Merged skips pre-detach, so retain its original attachment cache.
-            current_attachments = (
-                current_desired_attachments
-                if state == "merged"
-                else self._current_after_pre_detach(pre_attach, empty_when_absent=current_desired_network_names == [])
-            )
+            desired_attachments = {**existing_desired, **new_desired}
 
             self._trace("manage_state_start", state=state)
             sm.manage_state()
@@ -215,9 +238,10 @@ class NetworkStateMachine:
                 return result
 
             post_attachment_details = list(current_attachment_details or [])
-            post_current_attachments = dict(current_attachments or {})
+            new_current = {}
+            new_attachment_details = []
             new_desired_network_names = [network_name for network_name in desired_network_names if network_name not in current_network_name_set]
-            if desired_attachments and new_desired_network_names and not self._check_mode():
+            if new_desired and not self._check_mode():
                 self._trace("attachment_phase_post_new_current_query_start", network_names=new_desired_network_names)
                 new_attachment_details = self.coordinator._current_attachment_details(
                     module_args,
@@ -225,14 +249,28 @@ class NetworkStateMachine:
                     new_desired_network_names,
                 )
                 post_attachment_details.extend(new_attachment_details)
-                post_current_attachments.update(self.coordinator._attachment_map_from_details(new_attachment_details, new_desired_network_names))
+                new_current = self.coordinator._attachment_map_from_details(new_attachment_details, new_desired_network_names)
                 self._trace(
                     "attachment_phase_post_new_current_query_end",
                     network_names=new_desired_network_names,
                     attachment_count=len(new_attachment_details or []),
-                    current_count=len(post_current_attachments),
+                    current_count=len(current_attachments) + len(new_current),
                 )
 
+            if new_desired:
+                new_plan = manager.plan_phase(
+                    module_args,
+                    strategy,
+                    "post",
+                    new_desired,
+                    new_desired_network_names,
+                    new_current,
+                    new_attachment_details,
+                )
+                if not self._check_mode():
+                    manager.validate_planned_attachments(module_args, strategy, new_plan.get("payloads", []))
+                post_plan = combine_post_attachment_plans(post_plan, new_plan)
+            post_plan["interfaces_validated"] = True
             self._trace("attachment_phase_post_start", state=state)
             post_attach = self.coordinator._apply_attachment_phase(
                 module_args,
@@ -240,8 +278,9 @@ class NetworkStateMachine:
                 phase="post",
                 desired=desired_attachments,
                 current_network_names=desired_network_names,
-                current=post_current_attachments,
+                current={**current_attachments, **new_current},
                 attachment_details=post_attachment_details,
+                plan=post_plan,
             )
             self._trace("attachment_phase_post_end", changed=post_attach.get("changed"), payload_count=len(post_attach.get("payloads", [])))
             self.coordinator._merge_api_trace(result, post_attach)
@@ -264,20 +303,6 @@ class NetworkStateMachine:
             )
         finally:
             self.coordinator._restore_state_machine_params(original_config, original_state)
-
-    def _current_after_pre_detach(
-        self,
-        pre_attach: dict[str, Any],
-        empty_when_absent: bool = False,
-    ) -> dict[tuple[str, str], dict[str, Any]] | None:
-        """Return cached attachments after applying pre-detach payloads."""
-        current = pre_attach.get("current")
-        if current is None:
-            return {} if empty_when_absent else None
-        return self.coordinator._attachment_map_after_detach(
-            current,
-            pre_attach.get("payloads", []),
-        )
 
     def _deploy_after_attachment_changes(
         self,

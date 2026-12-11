@@ -232,6 +232,7 @@ class NetworkWorkflowCoordinator:
         *,
         current_attachments: dict | None = None,
         desired_attachments: dict | None = None,
+        attachment_names: set[str] | None = None,
     ) -> None:
         """
         # Summary
@@ -246,9 +247,15 @@ class NetworkWorkflowCoordinator:
         """
         try:
             preflight_workflow_features(
-                self, sm, module_args, strategy, "Network", current_attachments=current_attachments, desired_attachments=desired_attachments
+                self,
+                sm,
+                module_args,
+                strategy,
+                "Network",
+                current_attachments=current_attachments,
+                desired_attachments=desired_attachments,
+                attachment_names=attachment_names,
             )
-            self.attachments.preflight_replacement_interfaces(module_args, strategy, current_attachments or {}, desired_attachments or {})
         except ValueError as exc:
             raise NDStateMachineError(str(exc)) from exc
 
@@ -1024,24 +1031,11 @@ class NetworkWorkflowCoordinator:
         current_network_names: list[str] | None = None,
         current: dict[tuple[str, str], dict[str, Any]] | None = None,
         attachment_details: list[dict[str, Any]] | None = None,
+        *,
+        plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Attach or detach Networks according to state and phase."""
-        return self.attachments.apply_phase(module_args, strategy, phase, desired, current_network_names, current, attachment_details)
-
-    def _attachment_map_after_detach(
-        self,
-        current: dict[tuple[str, str], dict[str, Any]],
-        payloads: list[dict[str, Any]],
-    ) -> dict[tuple[str, str], dict[str, Any]]:
-        """
-        Return the cached attachment map after applying detach payloads.
-
-        Replaced/overridden flows run a pre-detach phase followed by a
-        post-attach phase.  The post phase does not need another ND query when
-        the only intervening attachment operation was the detach payload we
-        just sent.
-        """
-        return self.attachments.attachment_map_after_detach(current, payloads)
+        return self.attachments.apply_phase(module_args, strategy, phase, desired, current_network_names, current, attachment_details, plan=plan)
 
     def _apply_deleted_attachment_phase(
         self,

@@ -143,6 +143,10 @@ class _FakeStateMachine:
 class _MergedNetworkCoordinatorStub:
     """Adapt focused merged-flow doubles to the single pre-CRUD inventory query."""
 
+    @property
+    def attachments(self):
+        return NetworkAttachmentManager(self)
+
     def _new_state_machine(self, module_args, strategy):
         coordinator = self
 
@@ -188,6 +192,7 @@ class _ExistingNetwork:
 class _ReplacedNetworkCoordinator:
     def __init__(self):
         self.module = _Module({"state": "replaced"})
+        self.attachments = NetworkAttachmentManager(self)
         self.calls = []
         self.state_machine = _FakeStateMachine(self.calls)
         self.post_attachment_details = [
@@ -246,6 +251,7 @@ class _ReplacedNetworkCoordinator:
         current_network_names=None,
         current=None,
         attachment_details=None,
+        **_kwargs,
     ):
         self.calls.append((phase, current_network_names, current, attachment_details))
         if phase == "pre":
@@ -262,10 +268,6 @@ class _ReplacedNetworkCoordinator:
             "payloads": [desired[("BLUE_NET", "SW1")], desired[("BLUE_NET", "SW2")]],
             "deploy_targets": {"BLUE_NET": {"SW1", "SW2"}},
         }
-
-    @staticmethod
-    def _attachment_map_after_detach(current, _payloads):
-        return current
 
     @staticmethod
     def _format_state_machine_output(_state_machine):
@@ -296,6 +298,7 @@ class _ReplacedNetworkCoordinator:
 class _StagedNetworkCoordinator:
     def __init__(self):
         self.module = _Module({"state": "staged"})
+        self.attachments = NetworkAttachmentManager(self)
         self.calls = []
         self.state_machine = _FakeStateMachine(self.calls, existing=[_ExistingNetwork("BLUE_NET"), _ExistingNetwork("OMIT_NET")])
         self.current_attachment_details = [
@@ -353,6 +356,7 @@ class _StagedNetworkCoordinator:
         current_network_names=None,
         current=None,
         attachment_details=None,
+        **_kwargs,
     ):
         self.calls.append(("attachment_phase", phase, module_args["state"], current_network_names, current, attachment_details))
         if phase == "pre":
@@ -369,10 +373,6 @@ class _StagedNetworkCoordinator:
                 "deploy_targets": {},
             }
         return {"changed": False, "payloads": [], "current": current, "desired": desired, "deploy_targets": {}}
-
-    @staticmethod
-    def _attachment_map_after_detach(current, payloads):
-        return NetworkAttachmentManager.attachment_map_after_detach(current, payloads)
 
     @staticmethod
     def _format_state_machine_output(_state_machine):
@@ -5906,7 +5906,8 @@ def test_network_workflow_coordinator_apply_attachment_phase_forwards_attachment
 
     class Attachments:
         @staticmethod
-        def apply_phase(module_args, strategy, phase, desired, current_network_names, current, attachment_details):
+        def apply_phase(module_args, strategy, phase, desired, current_network_names, current, attachment_details, *, plan=None):
+            assert plan is None
             calls.append((module_args, strategy, phase, desired, current_network_names, current, attachment_details))
             return {"attachment_details": attachment_details}
 
@@ -6056,7 +6057,9 @@ def test_network_merged_runs_post_attach_and_deploy_for_desired_attachment():
                 }
             }
 
-        def _apply_attachment_phase(self, module_args, strategy, phase, desired=None, current_network_names=None, current=None, attachment_details=None):
+        def _apply_attachment_phase(
+            self, module_args, strategy, phase, desired=None, current_network_names=None, current=None, attachment_details=None, **_kwargs
+        ):
             self.calls.append(("phase", phase, desired, current))
             if phase == "pre":
                 return {}
@@ -6073,9 +6076,6 @@ def test_network_merged_runs_post_attach_and_deploy_for_desired_attachment():
             self.calls.append(("crud", module_args["state"], strategy))
             module_args["config"][0].clear()
             return {"changed": False, "after": [{"network_name": "BLUE_NET", "network_status": "pending"}]}
-
-        def _attachment_map_after_detach(self, current, payloads):
-            return current
 
         def _merge_api_trace(self, result, trace):
             result["changed"] = result.get("changed", False) or trace.get("changed", False)
@@ -6199,11 +6199,10 @@ def test_network_state_machine_idempotent_run_deploys_pending_attach():
                 }
             }
 
-        def _apply_attachment_phase(self, module_args, strategy, phase, desired=None, current_network_names=None, current=None, attachment_details=None):
+        def _apply_attachment_phase(
+            self, module_args, strategy, phase, desired=None, current_network_names=None, current=None, attachment_details=None, **_kwargs
+        ):
             return {"current": {}} if phase == "pre" else {}
-
-        def _attachment_map_after_detach(self, current, payloads):
-            return current
 
         def _run_state_machine(self, *_args, **_kwargs):
             return {

@@ -156,6 +156,7 @@ def test_staged_state_never_runs_pre_detach_deployment():
 
     manager = _manager()
     coordinator = manager.coordinator
+    coordinator.attachments = manager
     sm = SimpleNamespace(existing=[], manage_state=lambda: None)
     coordinator.strategy = SimpleNamespace()
     coordinator._configured_vrf_names = lambda _config: ["BLUE"]

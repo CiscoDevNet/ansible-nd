@@ -128,8 +128,32 @@ class VrfAttachmentManager:
         current_vrf_names: list[str] | None = None,
         current: dict[tuple[str, str], dict[str, Any]] | None = None,
         attachment_details: list[dict[str, Any]] | None = None,
+        *,
+        plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Attach or detach VRFs according to state and phase."""
+        if plan is None:
+            plan = self.plan_phase(module_args, strategy, phase, desired, current_vrf_names, current, attachment_details)
+        payloads = plan.get("payloads", [])
+        if not payloads:
+            return plan
+        deploy_targets = plan["deploy_targets"]
+        trace = self.coordinator._post_vrf_attachments(
+            module_args, strategy, payloads, deploy_targets, OperationType.DELETE if phase == "pre" else OperationType.CREATE
+        )
+        self._trace("vrf_attachment_phase_end", phase=phase, payload_count=len(payloads), deploy_target_count=len(deploy_targets))
+        return {**trace, **plan}
+
+    def plan_phase(
+        self,
+        module_args: dict,
+        strategy: BaseVrfStrategy,
+        phase: str,
+        desired: dict[tuple[str, str], dict[str, Any]] | None = None,
+        current_vrf_names: list[str] | None = None,
+        current: dict[tuple[str, str], dict[str, Any]] | None = None,
+        attachment_details: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         state = module_args.get("state", "merged")
         config = module_args.get("config") or []
         self._trace("vrf_attachment_phase_start", phase=phase, state=state, config_count=len(config), current_vrf_names=current_vrf_names)
@@ -207,21 +231,16 @@ class VrfAttachmentManager:
             payloads += saved_peers
             payloads = single_member_first_attach_payloads(payloads, requested, raw_attachment_details, "vrfName")
 
-        trace = self.coordinator._post_vrf_attachments(
-            module_args,
-            strategy,
-            payloads,
-            deploy_targets,
-            OperationType.DELETE if phase == "pre" else OperationType.CREATE,
-        )
-        self._trace("vrf_attachment_phase_end", phase=phase, payload_count=len(payloads), deploy_target_count=len(deploy_targets))
-        trace["current"] = current
-        trace["payloads"] = payloads
-        trace["desired"] = requested if phase == "pre" else desired
-        trace["attachment_details"] = raw_attachment_details
+        plan = {
+            "current": current,
+            "payloads": payloads,
+            "desired": requested if phase == "pre" else desired,
+            "attachment_details": raw_attachment_details,
+            "deploy_targets": deploy_targets,
+        }
         if peer_replay_deploy_exclusions:
-            trace["peer_replay_deploy_exclusions"] = peer_replay_deploy_exclusions
-        return trace
+            plan["peer_replay_deploy_exclusions"] = peer_replay_deploy_exclusions
+        return plan
 
     def attachment_map_after_detach(
         self,
