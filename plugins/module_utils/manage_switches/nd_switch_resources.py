@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from ansible.module_utils.common.parameters import remove_values
+
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     ValidationError,
 )
@@ -516,6 +518,36 @@ class SwitchDiffEngine:
     """Provide stateless validation and diff computation helpers."""
 
     @staticmethod
+    def _validation_error_message(exc: ValidationError) -> str:
+        """Return validation locations and messages without submitted values."""
+        try:
+            errors = exc.errors(
+                include_input=False,
+                include_context=False,
+                include_url=False,
+            )
+        except TypeError:
+            errors = exc.errors()
+        except AttributeError:
+            return "Invalid configuration"
+
+        details = []
+        for error in errors:
+            location = ".".join(str(part) for part in error.get("loc", ()))
+            detail = str(error.get("msg", "Invalid value"))
+            details.append(f"{location}: {detail}" if location else detail)
+        return "; ".join(details) or "Invalid configuration"
+
+    @staticmethod
+    def _redact_validation_message(nd: NDModule, message: str) -> str:
+        """Mask Ansible-registered secret values before logging or returning a failure."""
+        module = getattr(nd, "module", None)
+        no_log_values = getattr(module, "no_log_values", None)
+        if no_log_values is not None:
+            return remove_values(message, no_log_values)
+        return message
+
+    @staticmethod
     def validate_configs(
         config: dict[str, Any] | list[dict[str, Any]],
         state: str,
@@ -557,21 +589,27 @@ class SwitchDiffEngine:
                     cfg_for_validation.pop("role", None)
                 validated = SwitchConfigModel.model_validate(cfg_for_validation, context={"state": state})
                 validated_configs.append(validated)
-            except ValidationError as e:
-                error_detail = e.errors() if hasattr(e, "errors") else str(e)
-                error_msg = f"Configuration validation failed for " f"config index {idx}: {error_detail}"
-                log.error(error_msg)
-                if hasattr(nd, "module"):
-                    nd.module.fail_json(msg=error_msg)
-                else:
-                    raise ValueError(error_msg) from e
-            except (TypeError, ValueError) as e:
-                error_msg = f"Configuration validation failed for " f"config index {idx}: {str(e)}"
-                log.error(error_msg)
-                if hasattr(nd, "module"):
-                    nd.module.fail_json(msg=error_msg)
-                else:
-                    raise ValueError(error_msg) from e
+            except ValidationError as exc:
+                error_detail = SwitchDiffEngine._validation_error_message(exc)
+                error_msg = SwitchDiffEngine._redact_validation_message(
+                    nd,
+                    f"Configuration validation failed for config index {idx}: {error_detail}",
+                )
+                log.error("%s", error_msg)
+                module = getattr(nd, "module", None)
+                if module is not None:
+                    module.fail_json(msg=error_msg)
+                raise ValueError(error_msg) from None
+            except (TypeError, ValueError) as exc:
+                error_msg = SwitchDiffEngine._redact_validation_message(
+                    nd,
+                    f"Configuration validation failed for config index {idx}: {exc}",
+                )
+                log.error("%s", error_msg)
+                module = getattr(nd, "module", None)
+                if module is not None:
+                    module.fail_json(msg=error_msg)
+                raise ValueError(error_msg) from None
 
         if not validated_configs:
             log.warning("No valid configurations found in input")

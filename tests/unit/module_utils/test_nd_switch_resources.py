@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -555,6 +556,120 @@ def test_validate_configs_accepts_dict_and_rejects_duplicates():
             nd,
             log,
         )
+
+
+def test_validate_configs_redacts_serial_swap_credentials(caplog):
+    """Serial-swap validation excludes admin and discovery secrets from diagnostics."""
+    admin_password = "SyntheticAdminSecret!"
+    poap_password = "SyntheticPoapDiscoverySecret!"
+    preprovision_password = "SyntheticPreprovisionDiscoverySecret!"
+    nd = FakeND()
+    nd.module.no_log_values = {admin_password, poap_password, preprovision_password}
+    logger = logging.getLogger("test.switch_validation_redaction")
+    config = {
+        "seed_ip": "192.0.2.30",
+        "role": "leaf",
+        "username": "admin",
+        "password": admin_password,
+        "use_credential_for_write": True,
+        "poap": {
+            "serial_number": "NEW1",
+            "hostname": "leaf-03",
+            "discovery_username": "poap-user",
+            "discovery_password": poap_password,
+        },
+        "preprovision": {
+            "serial_number": "OLD1",
+            "hostname": "leaf-03",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "discovery_username": "preprovision-user",
+            "discovery_password": preprovision_password,
+            "config_data": {
+                "models": ["N9K-C93180YC-EX"],
+                "gateway": "192.0.2.1/24",
+            },
+        },
+    }
+
+    with caplog.at_level(logging.ERROR, logger=logger.name), pytest.raises(
+        FailJsonError,
+        match="use_credential_for_write: true.*serial-swap",
+    ):
+        SwitchDiffEngine.validate_configs(config, "merged", nd, logger)
+
+    failure_message = nd.module.fail_kwargs["msg"]
+    assert "use_credential_for_write: true" in failure_message
+    assert "serial-swap operations" in failure_message
+    for secret in (admin_password, poap_password, preprovision_password):
+        assert secret not in failure_message
+        assert secret not in caplog.text
+
+
+def test_validation_error_formatting_omits_legacy_inputs():
+    """Pydantic compatibility formatting retains locations without raw input."""
+
+    class LegacyValidationError:
+        """Expose the Pydantic v1 errors signature for compatibility coverage."""
+
+        def errors(self, **kwargs):
+            if kwargs:
+                raise TypeError("legacy errors() accepts no keyword arguments")
+            return [
+                {
+                    "loc": ("preprovision", "discovery_password"),
+                    "msg": "Invalid discovery credential",
+                    "input": "SyntheticDiscoverySecret!",
+                }
+            ]
+
+    detail = SwitchDiffEngine._validation_error_message(LegacyValidationError())
+
+    assert detail == "preprovision.discovery_password: Invalid discovery credential"
+    assert "SyntheticDiscoverySecret!" not in detail
+    assert SwitchDiffEngine._validation_error_message(SimpleNamespace(errors=lambda **_kwargs: [{}])) == "Invalid value"
+    assert SwitchDiffEngine._validation_error_message(SimpleNamespace(errors=lambda **_kwargs: [])) == "Invalid configuration"
+    assert SwitchDiffEngine._validation_error_message(SimpleNamespace()) == "Invalid configuration"
+    assert SwitchDiffEngine._redact_validation_message(SimpleNamespace(), "Safe validation message") == "Safe validation message"
+
+
+def test_validate_configs_redacts_generic_validation_errors(monkeypatch, caplog):
+    """Non-Pydantic validation failures are redacted before both output sinks."""
+    secret = "SyntheticEmbeddedSecret!"
+    nd = FakeND()
+    nd.module.no_log_values = {secret}
+    logger = logging.getLogger("test.switch_generic_validation_redaction")
+
+    def reject_config(*_args, **_kwargs):
+        raise ValueError(f"Custom validation rejected {secret}")
+
+    monkeypatch.setattr(SwitchConfigModel, "model_validate", reject_config)
+
+    with caplog.at_level(logging.ERROR, logger=logger.name), pytest.raises(FailJsonError, match="Custom validation rejected"):
+        SwitchDiffEngine.validate_configs({"seed_ip": "192.0.2.30"}, "merged", nd, logger)
+
+    assert secret not in nd.module.fail_kwargs["msg"]
+    assert secret not in caplog.text
+
+
+def test_validate_configs_without_module_raises_sanitized_value_error():
+    """Non-Ansible callers receive useful validation text without submitted values."""
+    secret = "SyntheticStandaloneSecret!"
+
+    with pytest.raises(ValueError, match="platform_type 'sonic' is not supported") as exc_info:
+        SwitchDiffEngine.validate_configs(
+            {
+                "seed_ip": "192.0.2.30",
+                "username": "admin",
+                "password": secret,
+                "platform_type": "sonic",
+            },
+            "merged",
+            SimpleNamespace(),
+            ListLogger(),
+        )
+
+    assert secret not in str(exc_info.value)
 
 
 def test_switch_argument_spec_exposes_supported_platform_type_choices():
