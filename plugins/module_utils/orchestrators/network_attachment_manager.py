@@ -478,10 +478,12 @@ class NetworkAttachmentManager:
         def preserve_peer_binding(peer_payload: dict[str, Any], peer_detail: dict[str, Any]) -> None:
             saved_interfaces = peer_detail.get("interfaces")
             if peer_detail.get("attach") is True:
-                # Carry the peer's own port intent across both phases, even when the source omits interfaces.
+                # Keep the attached peer's own ports and VLAN, including during reattachment.
                 peer_payload["interfaces"] = deepcopy(saved_interfaces) if isinstance(saved_interfaces, list) else None
-                if peer_detail.get("vlanId") is not None:
-                    peer_payload.setdefault("vlanId", peer_detail["vlanId"])
+                if peer_detail.get("vlanId") is None:
+                    peer_payload.pop("vlanId", None)
+                else:
+                    peer_payload["vlanId"] = peer_detail["vlanId"]
             elif "interfaces" in peer_payload:
                 peer_payload["interfaces"] = deepcopy(saved_interfaces or [])
 

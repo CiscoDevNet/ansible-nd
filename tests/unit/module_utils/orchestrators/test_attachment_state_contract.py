@@ -319,7 +319,8 @@ def test_vpc_authoritative_port_clear_updates_only_explicit_attachments_without_
 @pytest.mark.parametrize("state", ["replaced", "overridden", "staged"])
 @pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
 @pytest.mark.parametrize("check_mode", [False, True])
-def test_vpc_partial_port_removal_restores_both_members(state, scope, check_mode):
+@pytest.mark.parametrize("explicit_vlan", [False, True])
+def test_vpc_partial_port_removal_restores_both_members(state, scope, check_mode, explicit_vlan):
     current = _vpc_attachments()
     current[("BLUE", "A")]["interfaces"].append({"mode": "trunk", "interfaceRange": "Ethernet1/2", "nativeVlan": False})
     peer = current[("BLUE", "B")]
@@ -337,6 +338,8 @@ def test_vpc_partial_port_removal_restores_both_members(state, scope, check_mode
             "extraConfig": "! source config",
         },
     }
+    if explicit_vlan:
+        desired[("BLUE", "A")]["vlanId"] = current[("BLUE", "A")]["vlanId"]
     controller = _NetworkOptionMergeController(current, scope, check=check_mode)
 
     pre, post = _apply_vpc_phases(controller, state, desired, current)
@@ -353,6 +356,7 @@ def test_vpc_partial_port_removal_restores_both_members(state, scope, check_mode
     targets = {row["switchId"]: row for row in reattach}
     assert set(targets) == {"A", "B"} and all(row["attach"] for row in targets.values())
     assert targets["A"]["interfaces"] == retained_ports
+    assert targets["A"]["vlanId"] == current[("BLUE", "A")]["vlanId"]
     for field in ("interfaces", "vlanId", "instanceValues", "extraConfig"):
         assert targets["B"][field] == peer[field]
 
@@ -395,6 +399,39 @@ def test_vpc_attachment_removal_still_plans_a_full_detach(state):
     current = _vpc_attachments()
     payloads = NetworkAttachmentManager.planned_detach_payloads(state, [{"network_name": "BLUE"}], current, {})
     assert payloads == [{"networkName": "BLUE", "switchId": switch, "vlanId": 2450, "attach": False} for switch in ("A", "B")]
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("saved_peer_vlan", [2451, None])
+def test_reapplying_vpc_attachment_vlan_does_not_write_to_inferred_peer(state, scope, check_mode, saved_peer_vlan):
+    current = _vpc_attachments()
+    source, peer = current[("BLUE", "A")], current[("BLUE", "B")]
+    peer.pop("vlanId")
+    if saved_peer_vlan is not None:
+        peer["vlanId"] = saved_peer_vlan
+    desired = {("BLUE", "A"): {key: value for key, value in source.items() if key != "peerSwitchId"}}
+    controller = _NetworkOptionMergeController(current, scope, check=check_mode)
+
+    pre, post = _apply_vpc_phases(controller, state, desired, current)
+
+    assert not pre.get("payloads") and not post.get("payloads")
+    assert controller.calls == []
+    assert controller.readback() == current
+
+
+def test_explicit_vpc_peer_attachment_vlan_remains_authoritative():
+    current = _vpc_attachments()
+    desired = {key: {field: value for field, value in row.items() if field != "peerSwitchId"} for key, row in current.items()}
+    desired[("BLUE", "B")]["vlanId"] = 2451
+    controller = _NetworkOptionMergeController(current, "standalone")
+
+    pre, post = _apply_vpc_phases(controller, "replaced", desired, current)
+
+    assert not pre.get("payloads")
+    assert post["payloads"] == [desired[("BLUE", "B")]]
+    assert controller.readback()[("BLUE", "B")]["vlanId"] == 2451
 
 
 @pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
@@ -523,9 +560,10 @@ def test_vpc_missing_inferred_peer_ports_never_become_a_clear():
     controller.calls.clear()
 
     source["vlanId"] = 2451
-    with pytest.raises(ValueError, match="inferred vPC peer 'B': its saved interfaces are unknown"):
-        _apply_vpc_phases(controller, "staged", desired, current)
-    assert not controller.calls
+    pre, post = _apply_vpc_phases(controller, "staged", desired, current)
+    assert not pre.get("payloads")
+    assert [(row["switchId"], row["vlanId"]) for row in post["payloads"]] == [("A", 2451)]
+    assert controller.readback()[("BLUE", "B")] == current[("BLUE", "B")]
 
 
 @pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
