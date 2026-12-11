@@ -112,6 +112,11 @@ class PreProvisionSwitchModel(NDBaseModel):
         alias="discoveryPassword",
         description="Password for switch discovery post pre-provision",
     )
+    use_credential_for_write: bool | None = Field(
+        default=None,
+        alias="useCredentialForWrite",
+        description="Use the discovery credential for LAN access and configuration deployment",
+    )
     remote_credential_store: RemoteCredentialStore = Field(
         default=RemoteCredentialStore.LOCAL,
         alias="remoteCredentialStore",

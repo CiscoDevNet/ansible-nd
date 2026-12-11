@@ -141,6 +141,26 @@ def test_recovery_forecast_preserves_unrelated_inventory_and_updates_the_existin
     assert {row["seed_ip"] for row in forecast["after"]} == {"192.0.2.10", "192.0.2.99"}
     assert next(row for row in forecast["after"] if row["seed_ip"] == "192.0.2.10")["role"] == "spine"
     assert [row["_action"] for row in forecast["diff"]] == ["updated"]
+    assert "preserve_config" not in forecast["diff"][0]
+
+
+@pytest.mark.parametrize("operation", ["poap", "swap"])
+def test_role_only_forecast_omits_unrelated_onboarding_controls(operation):
+    """Without recovery evidence, role drift previews only the role request."""
+    cfg = _recovery_config(operation, "merged")
+    cfg.role = "spine"
+    resource = fixtures._resource(
+        state="merged",
+        config=[cfg.to_config()],
+        check_mode=True,
+        existing=[fixtures._sw("192.0.2.10", "REAL1", role="leaf", discovery_status="ok")],
+    )
+    resource.bootstrap_cache = fixtures.StaticBootstrapCache({})
+
+    resource.manage_state()
+    forecast = resource._build_check_mode_output()
+
+    assert forecast["diff"] == [{"seed_ip": "192.0.2.10", "role": "spine", "_action": "updated"}]
 
 
 class ModuleFinished(SystemExit):

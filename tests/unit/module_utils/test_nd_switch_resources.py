@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -29,6 +30,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.utils imp
     determine_operation_type,
     get_switch_field,
     group_switches_by_credentials,
+    group_switches_by_add_credentials,
     mask_password,
     query_bootstrap_switches,
 )
@@ -50,10 +52,14 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch
     _request_with_retry_policy,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.fabric_switch_capabilities import (
+    AI_VXLAN_IBGP_BROWNFIELD_ROLES,
     CAPABILITY_BY_FABRIC_TYPE,
     CAMPUS_VXLAN_IOS_XE_ROLES,
     CAMPUS_VXLAN_NX_OS_ROLES,
     CAMPUS_VXLAN_ROLES,
+    DATA_CENTER_VXLAN_IBGP_BROWNFIELD_ROLES,
+    DATA_CENTER_VXLAN_IBGP_GREENFIELD_ROLES,
+    SUPER_SPINE_ROLES,
     SUPPORTED_SWITCH_ONBOARDING_FABRIC_TYPES,
     SwitchFabricCapabilityError,
     validate_switch_configs_for_fabric_type,
@@ -61,6 +67,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.fabric_sw
 from ansible_collections.cisco.nd.plugins.module_utils.nd_config_collection import NDConfigCollection
 from ansible_collections.cisco.nd.plugins.module_utils.nd_output import NDOutput
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.config_models import SwitchConfigModel
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.enums import SwitchRole
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.switch_data_models import SwitchDataModel
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
 
@@ -490,6 +497,69 @@ def test_switch_service_context_api_call_fails_on_request_error_and_unsuccessful
     assert failed_ctx.results.verbosity_level == [2]
 
 
+@pytest.mark.parametrize("failure_mode", ["response", "request", "embedded"])
+def test_switch_service_context_api_call_reports_prior_accepted_change(failure_mode):
+    """A later API failure retains accepted mutation evidence and truthful change status."""
+    first_secret = "SyntheticAcceptedSecret!"
+    second_secret = "SyntheticRejectedSecret!"
+    nd = FakeND(
+        response_current={
+            "DATA": {"switchPassword": first_secret},
+            "MESSAGE": "first add accepted",
+            "RETURN_CODE": 200,
+        }
+    )
+    ctx = _ctx(nd=nd, results=Results())
+
+    ctx.api_call(
+        ApiCallSpec(
+            endpoint=SimpleNamespace(path="/api/add/first", verb="POST"),
+            payload={"switchIds": ["SERIAL1"], "password": first_secret},
+            action="create",
+            op_type=OperationType.CREATE,
+            context="add first switch",
+        )
+    )
+
+    if failure_mode == "response":
+        nd._response_current = {"DATA": {}, "MESSAGE": "second add rejected", "RETURN_CODE": 500}
+        nd._result_current = {"success": False, "changed": False}
+    elif failure_mode == "request":
+        nd._exc = ValueError("second add transport failure")
+    else:
+        nd._response_current = {
+            "DATA": {"code": 400, "message": "second add embedded failure"},
+            "MESSAGE": "request completed",
+            "RETURN_CODE": 200,
+        }
+
+    with pytest.raises(FailJsonError):
+        ctx.api_call(
+            ApiCallSpec(
+                endpoint=SimpleNamespace(path="/api/add/second", verb="POST"),
+                payload={"switchIds": ["SERIAL2"], "password": second_secret},
+                action="create",
+                op_type=OperationType.CREATE,
+                context="add second switch",
+            )
+        )
+
+    failure = nd.module.fail_kwargs
+    assert failure["changed"] is True
+    assert failure["failed"] is True
+    assert failure["accepted_operations"] == [{"action": "create", "sequence_number": 1, "changed": True}]
+    assert failure["accepted_operations_truncated"] is False
+    assert failure["metadata"][0]["action"] == "create"
+    assert failure["result"][0]["success"] is True
+    if failure_mode == "response":
+        assert failure["metadata"][1]["action"] == "create"
+        assert failure["result"][1]["success"] is False
+    else:
+        assert len(failure["metadata"]) == 1
+    assert first_secret not in str(failure)
+    assert second_secret not in str(failure)
+
+
 def test_validate_configs_accepts_dict_and_rejects_duplicates():
     """Raw config validation normalizes dict input and rejects duplicate seed IPs."""
     nd = FakeND()
@@ -551,12 +621,128 @@ def test_validate_configs_accepts_dict_and_rejects_duplicates():
         )
 
 
+def test_validate_configs_redacts_serial_swap_credentials(caplog):
+    """Serial-swap validation excludes admin and discovery secrets from diagnostics."""
+    admin_password = "SyntheticAdminSecret!"
+    poap_password = "SyntheticPoapDiscoverySecret!"
+    preprovision_password = "SyntheticPreprovisionDiscoverySecret!"
+    nd = FakeND()
+    nd.module.no_log_values = {admin_password, poap_password, preprovision_password}
+    logger = logging.getLogger("test.switch_validation_redaction")
+    config = {
+        "seed_ip": "192.0.2.30",
+        "role": "leaf",
+        "username": "admin",
+        "password": admin_password,
+        "use_credential_for_write": True,
+        "poap": {
+            "serial_number": "NEW1",
+            "hostname": "leaf-03",
+            "discovery_username": "poap-user",
+            "discovery_password": poap_password,
+        },
+        "preprovision": {
+            "serial_number": "OLD1",
+            "hostname": "leaf-03",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "discovery_username": "preprovision-user",
+            "discovery_password": preprovision_password,
+            "config_data": {
+                "models": ["N9K-C93180YC-EX"],
+                "gateway": "192.0.2.1/24",
+            },
+        },
+    }
+
+    with caplog.at_level(logging.ERROR, logger=logger.name), pytest.raises(
+        FailJsonError,
+        match="use_credential_for_write: true.*serial-swap",
+    ):
+        SwitchDiffEngine.validate_configs(config, "merged", nd, logger)
+
+    failure_message = nd.module.fail_kwargs["msg"]
+    assert "use_credential_for_write: true" in failure_message
+    assert "serial-swap operations" in failure_message
+    for secret in (admin_password, poap_password, preprovision_password):
+        assert secret not in failure_message
+        assert secret not in caplog.text
+
+
+def test_validation_error_formatting_omits_legacy_inputs():
+    """Pydantic compatibility formatting retains locations without raw input."""
+
+    class LegacyValidationError:
+        """Expose the Pydantic v1 errors signature for compatibility coverage."""
+
+        def errors(self, **kwargs):
+            if kwargs:
+                raise TypeError("legacy errors() accepts no keyword arguments")
+            return [
+                {
+                    "loc": ("preprovision", "discovery_password"),
+                    "msg": "Invalid discovery credential",
+                    "input": "SyntheticDiscoverySecret!",
+                }
+            ]
+
+    detail = SwitchDiffEngine._validation_error_message(LegacyValidationError())
+
+    assert detail == "preprovision.discovery_password: Invalid discovery credential"
+    assert "SyntheticDiscoverySecret!" not in detail
+    assert SwitchDiffEngine._validation_error_message(SimpleNamespace(errors=lambda **_kwargs: [{}])) == "Invalid value"
+    assert SwitchDiffEngine._validation_error_message(SimpleNamespace(errors=lambda **_kwargs: [])) == "Invalid configuration"
+    assert SwitchDiffEngine._validation_error_message(SimpleNamespace()) == "Invalid configuration"
+    assert SwitchDiffEngine._redact_validation_message(SimpleNamespace(), "Safe validation message") == "Safe validation message"
+
+
+def test_validate_configs_redacts_generic_validation_errors(monkeypatch, caplog):
+    """Non-Pydantic validation failures are redacted before both output sinks."""
+    secret = "SyntheticEmbeddedSecret!"
+    nd = FakeND()
+    nd.module.no_log_values = {secret}
+    logger = logging.getLogger("test.switch_generic_validation_redaction")
+
+    def reject_config(*_args, **_kwargs):
+        raise ValueError(f"Custom validation rejected {secret}")
+
+    monkeypatch.setattr(SwitchConfigModel, "model_validate", reject_config)
+
+    with caplog.at_level(logging.ERROR, logger=logger.name), pytest.raises(FailJsonError, match="Custom validation rejected"):
+        SwitchDiffEngine.validate_configs({"seed_ip": "192.0.2.30"}, "merged", nd, logger)
+
+    assert secret not in nd.module.fail_kwargs["msg"]
+    assert secret not in caplog.text
+
+
+def test_validate_configs_without_module_raises_sanitized_value_error():
+    """Non-Ansible callers receive useful validation text without submitted values."""
+    secret = "SyntheticStandaloneSecret!"
+
+    with pytest.raises(ValueError, match="platform_type 'sonic' is not supported") as exc_info:
+        SwitchDiffEngine.validate_configs(
+            {
+                "seed_ip": "192.0.2.30",
+                "username": "admin",
+                "password": secret,
+                "platform_type": "sonic",
+            },
+            "merged",
+            SimpleNamespace(),
+            ListLogger(),
+        )
+
+    assert secret not in str(exc_info.value)
+
+
 def test_switch_argument_spec_exposes_supported_platform_type_choices():
     """Playbook argspec exposes platform_type while excluding unsupported enum values."""
-    platform_spec = SwitchConfigModel.get_argument_spec()["config"]["options"]["platform_type"]
+    config_options = SwitchConfigModel.get_argument_spec()["config"]["options"]
+    platform_spec = config_options["platform_type"]
 
     assert "default" not in platform_spec
     assert platform_spec["choices"] == ["nx-os", "ios-xe", "ios-xr", "other"]
+    assert config_options["use_credential_for_write"] == {"type": "bool", "default": False}
 
 
 def test_fabric_capability_validation_rejects_new_campus_leaf_before_writes():
@@ -676,6 +862,112 @@ def test_existing_read_side_platform_actionable_write_does_not_default_to_nxos()
 
     with pytest.raises(FailJsonError, match="will not default this actionable existing switch to platform_type 'nx-os'"):
         resource.manage_state()
+
+
+@pytest.mark.parametrize("state", ["replaced", "overridden"])
+def test_existing_sonic_role_change_rejects_explicit_nxos_before_removal(state):
+    """Inventory platform wins over an explicit conflicting platform before destructive replacement."""
+    config = [
+        {
+            "seed_ip": "192.0.2.10",
+            "username": "admin",
+            "password": "password",
+            "role": "spine",
+            "platform_type": "nx-os",
+            "preserve_config": False,
+        }
+    ]
+    existing = [
+        _sw(
+            "192.0.2.10",
+            "SONIC1",
+            role="leaf",
+            additionalData={
+                "discoveryStatus": "ok",
+                "systemMode": "normal",
+                "platformType": "sonic",
+                "configSyncStatus": "inSync",
+            },
+        )
+    ]
+    resource = _resource(state=state, config=config, existing=existing)
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: "aimlRouted")
+    resource.discovery = SimpleNamespace(
+        discover=lambda configs: raise_assertion("discovery should not run for a conflicting inventory platform"),
+        build_proposed=lambda configs, discovered, existing_items: [],
+    )
+
+    with pytest.raises(FailJsonError, match="reports platform_type 'sonic'.*config requests 'nx-os'"):
+        resource.manage_state()
+
+    assert resource.fabric_ops.deleted == []
+
+
+def test_targeted_delete_rejects_conflicting_sonic_platform_before_removal():
+    """Targeted deletion rejects an explicit platform that conflicts with inventory."""
+    config = [{"seed_ip": "192.0.2.10", "platform_type": "nx-os"}]
+    existing = [
+        _sw(
+            "192.0.2.10",
+            "SONIC1",
+            additionalData={
+                "discoveryStatus": "ok",
+                "systemMode": "normal",
+                "platformType": "sonic",
+            },
+        )
+    ]
+    resource = _resource(state="deleted", config=config, existing=existing)
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: "aimlRouted")
+
+    with pytest.raises(FailJsonError, match="reports platform_type 'sonic'.*config requests 'nx-os'"):
+        resource.manage_state()
+
+    assert resource.fabric_ops.deleted == []
+
+
+def test_empty_override_rejects_sonic_inventory_before_removal():
+    """Empty override cannot remove a read-only SONiC inventory entry."""
+    existing = [
+        _sw(
+            "192.0.2.10",
+            "SONIC1",
+            additionalData={
+                "discoveryStatus": "ok",
+                "systemMode": "normal",
+                "platformType": "sonic",
+            },
+        )
+    ]
+    resource = _resource(state="overridden", existing=existing)
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: "aimlRouted")
+
+    with pytest.raises(FailJsonError, match="platform_type 'sonic'.*not supported for switch write operations"):
+        resource.manage_state()
+
+    assert resource.fabric_ops.deleted == []
+
+
+def test_targeted_delete_allows_inventory_without_platform_metadata():
+    """Absent inventory platform metadata does not invent a conflict or read-only classification."""
+    existing_switch = _sw(
+        "192.0.2.10",
+        "UNKNOWN1",
+        additionalData={
+            "discoveryStatus": "ok",
+            "systemMode": "normal",
+        },
+    )
+    resource = _resource(
+        state="deleted",
+        config=[{"seed_ip": "192.0.2.10"}],
+        existing=[existing_switch],
+    )
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: "aimlRouted")
+
+    resource.manage_state()
+
+    assert resource.fabric_ops.deleted == [[existing_switch]]
 
 
 @pytest.mark.parametrize(
@@ -851,15 +1143,116 @@ def test_switch_config_rejects_explicit_null_role():
         ("vxlanIbgp", False),
         ("vxlanEbgp", False),
         ("externalConnectivity", True),
+        ("aimlVxlanIbgp", True),
+        ("aimlVxlanEbgp", False),
+        ("aimlRouted", False),
     ],
 )
-def test_fabric_capability_validation_defaults_preserve_config_to_false_when_allowed(fabric_type, expected):
-    """Only a fabric that requires preservation defaults preserve_config to true."""
+def test_fabric_capability_validation_defaults_preserve_config_by_fabric(fabric_type, expected):
+    """Each fabric resolves an omitted preserve_config to its documented default."""
     cfg = _cfg_without_role()
 
     validate_switch_configs_for_fabric_type("FAB1", fabric_type, [cfg])
 
     assert cfg.preserve_config is expected
+
+
+def test_ibgp_role_sets_separate_greenfield_and_brownfield_contracts():
+    """The two dual-mode VXLAN families encode their documented role differences."""
+    assert SUPER_SPINE_ROLES <= DATA_CENTER_VXLAN_IBGP_GREENFIELD_ROLES
+    assert SUPER_SPINE_ROLES.isdisjoint(DATA_CENTER_VXLAN_IBGP_BROWNFIELD_ROLES)
+    assert SwitchRole.TOR in DATA_CENTER_VXLAN_IBGP_BROWNFIELD_ROLES
+    assert SwitchRole.BORDER_SPINE in AI_VXLAN_IBGP_BROWNFIELD_ROLES
+    assert SwitchRole.TOR not in AI_VXLAN_IBGP_BROWNFIELD_ROLES
+    assert SUPER_SPINE_ROLES.isdisjoint(AI_VXLAN_IBGP_BROWNFIELD_ROLES)
+
+
+@pytest.mark.parametrize("role", ["border_spine", "border_gateway_spine", "tor"])
+def test_data_center_ibgp_brownfield_allows_documented_roles(role):
+    """Data Center iBGP brownfield accepts spine combinations and incremental ToR."""
+    capability = validate_switch_configs_for_fabric_type(
+        "DC1",
+        "vxlanIbgp",
+        [_cfg(role=role, preserve_config=True)],
+    )
+
+    assert capability.family == "Data Center VXLAN iBGP"
+
+
+@pytest.mark.parametrize("role", ["super_spine", "border_super_spine", "border_gateway_super_spine"])
+def test_data_center_ibgp_brownfield_rejects_super_spine_roles(role):
+    """Preserved Data Center iBGP imports reject every Super Spine variant."""
+    with pytest.raises(SwitchFabricCapabilityError, match="with preserve_config 'true'"):
+        validate_switch_configs_for_fabric_type(
+            "DC1",
+            "vxlanIbgp",
+            [_cfg(role=role, preserve_config=True)],
+        )
+
+
+@pytest.mark.parametrize("role", ["super_spine", "border_super_spine", "border_gateway_super_spine", "tor"])
+def test_data_center_ibgp_greenfield_allows_documented_roles(role):
+    """Data Center iBGP greenfield retains Super Spine and ToR support."""
+    cfg = _cfg(role=role)
+
+    validate_switch_configs_for_fabric_type("DC1", "vxlanIbgp", [cfg])
+
+    assert cfg.preserve_config is False
+
+
+@pytest.mark.parametrize("role", ["access", "aggregation", "edge_router", "core_router"])
+def test_data_center_ibgp_rejects_non_vxlan_roles(role):
+    """Data Center iBGP does not inherit Classic or External router roles."""
+    with pytest.raises(SwitchFabricCapabilityError, match="with preserve_config 'false'"):
+        validate_switch_configs_for_fabric_type(
+            "DC1",
+            "vxlanIbgp",
+            [_cfg(role=role, preserve_config=False)],
+        )
+
+
+@pytest.mark.parametrize("preserve_config", [None, True])
+@pytest.mark.parametrize("role", ["border_spine", "border_gateway_spine"])
+def test_ai_ibgp_brownfield_allows_documented_spine_roles(role, preserve_config):
+    """AI iBGP omitted and explicit preservation use the brownfield role set."""
+    cfg = _cfg(role=role) if preserve_config is None else _cfg(role=role, preserve_config=preserve_config)
+
+    capability = validate_switch_configs_for_fabric_type("AI1", "aimlVxlanIbgp", [cfg])
+
+    assert capability.family == "AI VXLAN iBGP"
+    assert cfg.preserve_config is True
+
+
+@pytest.mark.parametrize("preserve_config", [None, True])
+@pytest.mark.parametrize("role", ["tor", "super_spine", "border_super_spine", "border_gateway_super_spine"])
+def test_ai_ibgp_brownfield_rejects_tor_and_super_spine_roles(role, preserve_config):
+    """AI iBGP defaults and explicit preservation reject unsupported brownfield roles."""
+    cfg = _cfg(role=role) if preserve_config is None else _cfg(role=role, preserve_config=preserve_config)
+
+    with pytest.raises(SwitchFabricCapabilityError, match="with preserve_config 'true'"):
+        validate_switch_configs_for_fabric_type("AI1", "aimlVxlanIbgp", [cfg])
+
+
+@pytest.mark.parametrize("role", ["tor", "super_spine", "border_super_spine", "border_gateway_super_spine"])
+def test_ai_ibgp_greenfield_allows_documented_roles(role):
+    """AI iBGP greenfield retains ToR and Super Spine support."""
+    capability = validate_switch_configs_for_fabric_type(
+        "AI1",
+        "aimlVxlanIbgp",
+        [_cfg(role=role, preserve_config=False)],
+    )
+
+    assert capability.family == "AI VXLAN iBGP"
+
+
+def test_ai_ibgp_greenfield_rejects_brownfield_only_border_spine():
+    """AI iBGP Border Spine is accepted only for preserved brownfield import."""
+    with pytest.raises(SwitchFabricCapabilityError, match="with preserve_config 'false'"):
+        validate_switch_configs_for_fabric_type(
+            "AI1",
+            "aimlVxlanIbgp",
+            [_cfg(role="border_spine", preserve_config=False)],
+        )
 
 
 @pytest.mark.parametrize("fabric_type", ["externalConnectivity", "external"])
@@ -879,6 +1272,8 @@ def test_fabric_capability_validation_allows_external_connectivity_platforms(fab
     ("fabric_type", "family"),
     [
         ("vxlanEbgp", "Data Center VXLAN eBGP"),
+        ("aimlVxlanEbgp", "AI VXLAN eBGP"),
+        ("aimlRouted", "AI Routed"),
     ],
 )
 def test_fabric_capability_validation_rejects_ebgp_preserve_config_true(fabric_type, family):
@@ -901,7 +1296,8 @@ def test_fabric_capability_validation_rejects_matrix_entries_outside_exposure_ga
             SwitchFabricCapabilityError,
             match=(
                 "currently supports switch onboarding only for these fabric families: "
-                "Campus VXLAN, Data Center VXLAN eBGP, Data Center VXLAN iBGP, External"
+                "AI Routed, AI VXLAN eBGP, AI VXLAN iBGP, Campus VXLAN, "
+                "Data Center VXLAN eBGP, Data Center VXLAN iBGP, External"
             ),
         ):
             validate_switch_configs_for_fabric_type(
@@ -915,12 +1311,49 @@ def test_fabric_capability_validation_rejects_unknown_fabric_type():
     """Fabric types outside the matrix and exposure gate are blocked."""
     with pytest.raises(
         SwitchFabricCapabilityError,
-        match="currently supports switch onboarding only for these fabric families: Campus VXLAN, Data Center VXLAN eBGP, Data Center VXLAN iBGP",
+        match=(
+            "currently supports switch onboarding only for these fabric families: "
+            "AI Routed, AI VXLAN eBGP, AI VXLAN iBGP, Campus VXLAN, "
+            "Data Center VXLAN eBGP, Data Center VXLAN iBGP"
+        ),
     ):
         validate_switch_configs_for_fabric_type(
             "FAB1",
             "futureFabricType",
             [_cfg_without_role()],
+        )
+
+
+@pytest.mark.parametrize(
+    ("fabric_type", "family", "role", "preserve_config"),
+    [
+        ("aimlVxlanIbgp", "AI VXLAN iBGP", "border_gateway", True),
+        ("aimlVxlanIbgp", "AI VXLAN iBGP", "leaf", False),
+        ("aimlVxlanEbgp", "AI VXLAN eBGP", "border_gateway", False),
+        ("aimlRouted", "AI Routed", "border", False),
+    ],
+)
+def test_fabric_capability_validation_allows_ai_fabrics(fabric_type, family, role, preserve_config):
+    """AI fabric families accept their documented NX-OS role and preserve-config combinations."""
+    capability = validate_switch_configs_for_fabric_type(
+        "AI_FABRIC",
+        fabric_type,
+        [_cfg(role=role, platform_type="nx-os", preserve_config=preserve_config)],
+    )
+
+    assert capability.family == family
+
+
+def test_fabric_capability_validation_rejects_ai_routed_border_gateway():
+    """AI Routed rejects the VXLAN-only border-gateway role."""
+    with pytest.raises(
+        SwitchFabricCapabilityError,
+        match="role 'borderGateway' is not supported for platform_type 'nx-os' in AI Routed",
+    ):
+        validate_switch_configs_for_fabric_type(
+            "AIRouted_AK",
+            "aimlRouted",
+            [_cfg(role="border_gateway", platform_type="nx-os", preserve_config=False)],
         )
 
 
@@ -1108,8 +1541,56 @@ def test_bulk_discover_success_and_not_reachable_failure():
 
 def test_switch_fabric_ops_bulk_add_delete_credentials_roles_and_finalize():
     """SwitchFabricOps records expected API calls for common fabric operations."""
-    ctx = _ctx(results=Results())
+    nd = FakeND()
+    ctx = _ctx(nd=nd, results=Results())
     fabric_ops = SwitchFabricOps(ctx, fabric_utils=SimpleNamespace(save_config=lambda: None, deploy_switches=lambda serials: None, deploy_config=lambda: None))
+
+    fabric_ops.bulk_add(
+        BulkAddSpec(
+            switches=[
+                (
+                    _cfg_without_role("192.0.2.10"),
+                    {
+                        "hostname": "leaf1",
+                        "ip": "192.0.2.10",
+                        "serialNumber": "SERIAL1",
+                        "model": "N9K-C93180YC-EX",
+                        "softwareVersion": "10.3(1)",
+                    },
+                )
+            ],
+            username="admin",
+            password="password",
+            auth_proto="MD5",
+            platform_type="nx-os",
+            preserve_config=False,
+            use_credential_for_write=True,
+        )
+    )
+    assert ctx.results.metadata[-1]["action"] == "create"
+    assert "switchRole" not in nd.calls[-1]["data"]["switches"][0]
+    assert nd.calls[-1]["data"]["useCredentialForWrite"] is True
+
+    deleted = fabric_ops.bulk_delete([_sw("192.0.2.10", "SERIAL1")])
+    assert deleted == ["SERIAL1"]
+    assert ctx.results.metadata[-1]["action"] == "delete"
+
+    fabric_ops.bulk_save_credentials([("SERIAL1", _cfg("192.0.2.10"))])
+    assert ctx.results.metadata[-1]["action"] == "save_credentials"
+
+    fabric_ops.bulk_update_roles([("SERIAL1", _cfg("192.0.2.10", role="spine"))])
+    assert ctx.results.metadata[-1]["action"] == "update_role"
+
+    fabric_ops.finalize(["SERIAL1"])
+
+
+def test_switch_fabric_ops_bulk_add_defaults_write_credential_selection_to_false():
+    """Normal discovery sends the ND 4.3 default when the playbook omits the option."""
+    nd = FakeND()
+    fabric_ops = SwitchFabricOps(
+        _ctx(nd=nd, results=Results()),
+        fabric_utils=SimpleNamespace(save_config=lambda: None, deploy_switches=lambda serials: None, deploy_config=lambda: None),
+    )
 
     fabric_ops.bulk_add(
         BulkAddSpec(
@@ -1132,20 +1613,8 @@ def test_switch_fabric_ops_bulk_add_delete_credentials_roles_and_finalize():
             preserve_config=False,
         )
     )
-    assert ctx.results.metadata[-1]["action"] == "create"
-    assert "switchRole" not in ctx.nd.calls[-1]["data"]["switches"][0]
 
-    deleted = fabric_ops.bulk_delete([_sw("192.0.2.10", "SERIAL1")])
-    assert deleted == ["SERIAL1"]
-    assert ctx.results.metadata[-1]["action"] == "delete"
-
-    fabric_ops.bulk_save_credentials([("SERIAL1", _cfg("192.0.2.10"))])
-    assert ctx.results.metadata[-1]["action"] == "save_credentials"
-
-    fabric_ops.bulk_update_roles([("SERIAL1", _cfg("192.0.2.10", role="spine"))])
-    assert ctx.results.metadata[-1]["action"] == "update_role"
-
-    fabric_ops.finalize(["SERIAL1"])
+    assert nd.calls[-1]["data"]["useCredentialForWrite"] is False
 
 
 def test_switch_fabric_ops_bulk_delete_without_serial_is_noop_and_bulk_add_validates_discovery_fields():
@@ -1156,7 +1625,7 @@ def test_switch_fabric_ops_bulk_delete_without_serial_is_noop_and_bulk_add_valid
 
     assert fabric_ops.bulk_delete([SimpleNamespace(fabric_management_ip="192.0.2.10")]) == []
 
-    with pytest.raises(FailJsonError, match="Switch missing required fields"):
+    with pytest.raises(SwitchOperationError, match="Switch missing required fields"):
         fabric_ops.bulk_add(
             BulkAddSpec(
                 switches=[(_cfg("192.0.2.10"), {"ip": "192.0.2.10"})],
@@ -1537,6 +2006,7 @@ def test_poap_handler_builds_and_submits_bootstrap_preprovision_and_swap():
     assert ctx.results.diffs[-1]["switches"][0]["switchRole"] == "leaf"
     assert ctx.results.diffs[-1]["switches"][0]["softwareImage"] == "nxos64-cs.10.6.4.M.bin"
     assert ctx.results.diffs[-1]["switches"][0]["dhcpBootstrapIp"] == "192.0.2.50"
+    assert ctx.results.diffs[-1]["switches"][0]["useCredentialForWrite"] is False
     assert "imagePolicy" not in ctx.results.diffs[-1]["switches"][0]
     assert "reAdd" not in ctx.results.diffs[-1]["switches"][0]
     assert fabric_ops.post_add_calls[-1].context == "bootstrap"
@@ -1555,6 +2025,7 @@ def test_poap_handler_builds_and_submits_bootstrap_preprovision_and_swap():
     assert ctx.results.metadata[-1]["action"] == "preprovision"
     assert ctx.results.diffs[-1]["switches"][0]["serialNumber"] == "PRE1"
     assert ctx.results.diffs[-1]["switches"][0]["softwareVersion"] == "10.3(1)"
+    assert ctx.results.diffs[-1]["switches"][0]["useCredentialForWrite"] is False
     assert "softwareImage" not in ctx.results.diffs[-1]["switches"][0]
     assert "imagePolicy" not in ctx.results.diffs[-1]["switches"][0]
 
@@ -1574,6 +2045,7 @@ def test_poap_handler_builds_and_submits_bootstrap_preprovision_and_swap():
     swap_handler.handle([swap_cfg], [_sw("192.0.2.30", "OLD1")])
     assert cache.refreshes == 1
     assert [entry["action"] for entry in swap_handler.ctx.results.metadata] == ["swap_serial", "bootstrap"]
+    assert "useCredentialForWrite" not in swap_handler.ctx.results.diffs[-1]["switches"][0]
 
 
 @pytest.mark.parametrize("output_level,verbosity", [("normal", 0), ("normal", 2), ("normal", 3), ("debug", 0)])
@@ -1700,7 +2172,7 @@ def test_rma_handler_requires_bootstrap_identity_fields():
 def test_rma_handler_full_success_and_ready_finalize_failures():
     """RMA success submits provision, waits for replacement, saves credentials, and finalizes."""
     old_switch = _sw("192.0.2.12", "OLD1", discovery_status="unreachable", system_mode="maintenance", hostname="old-host")
-    cfg = _cfg("192.0.2.12", rma=[{"new_serial_number": "NEW1"}])
+    cfg = _cfg("192.0.2.12", rma=[{"new_serial_number": "NEW1"}], use_credential_for_write=True)
     fabric_ops = RecordingFabricOps()
     wait = RecordingWait()
     nd = FakeND()
@@ -1720,6 +2192,7 @@ def test_rma_handler_full_success_and_ready_finalize_failures():
     assert nd.calls[0]["data"]["dhcpBootstrapIp"] == "192.0.2.50"
     assert nd.calls[0]["data"]["seedSwitch"] is True
     assert nd.calls[0]["data"]["softwareImage"] == "nxos64-cs.10.3.1.F.bin"
+    assert nd.calls[0]["data"]["useCredentialForWrite"] is True
     assert wait.rma_calls == [["NEW1"]]
     assert fabric_ops.saved_credentials == [[("NEW1", cfg)]]
     assert fabric_ops.finalized == [["NEW1"]]
@@ -1750,6 +2223,7 @@ def test_rma_handler_optional_bootstrap_fields(bootstrap_fields):
 
     assert "dhcpBootstrapIp" not in nd.calls[0]["data"]
     assert nd.calls[0]["data"]["seedSwitch"] is False
+    assert nd.calls[0]["data"]["useCredentialForWrite"] is False
 
 
 def test_resource_module_check_mode_output_and_deleted_state():
@@ -1821,7 +2295,121 @@ def test_execute_add_phase_handles_bulk_add_migration_and_wait_processing():
 
     assert actions == [("ADD1", cfg_add), ("MIGRATE", cfg_migrate)]
     assert len(resource.fabric_ops.bulk_adds) == 1
+    assert resource.fabric_ops.post_add_calls[0].switch_actions == [("ADD1", cfg_add), ("MIGRATE", cfg_migrate)]
     assert resource.fabric_ops.post_add_calls[0].update_roles is True
+
+
+@pytest.mark.parametrize("failure_mode", ["response", "request", "embedded"])
+def test_execute_add_phase_recovers_accepted_credential_group_after_later_failure(failure_mode):
+    """A failed later add cannot strand credential completion for an accepted subgroup."""
+
+    class AddController(FakeND):
+        """Accept adds unless their write-credential choice matches the failure selector."""
+
+        def __init__(self, fail_use_credential_for_write=None, failure_mode="response"):
+            super().__init__()
+            self.fail_use_credential_for_write = fail_use_credential_for_write
+            self.failure_mode = failure_mode
+
+        def request(self, path=None, *, verb, data=None):
+            is_add = path.endswith("/switches") and "/credentials/" not in path
+            should_fail = is_add and data.get("useCredentialForWrite") is self.fail_use_credential_for_write
+            self._data = {}
+            if should_fail and self.failure_mode == "request":
+                self._exc = ValueError("transport add rejection")
+                try:
+                    return super().request(path=path, verb=verb, data=data)
+                finally:
+                    self._exc = None
+            if should_fail and self.failure_mode == "embedded":
+                self._data = {"code": 400, "message": "embedded add rejection"}
+            self._response_current = {
+                "DATA": self._data,
+                "MESSAGE": "add rejected" if should_fail else "OK",
+                "RETURN_CODE": 500 if should_fail and self.failure_mode == "response" else 200,
+            }
+            result_failure = should_fail and self.failure_mode == "response"
+            self._result_current = {"success": not result_failure, "changed": not result_failure}
+            return super().request(path=path, verb=verb, data=data)
+
+    def build_resource(controller):
+        context = _ctx(nd=controller, results=Results())
+        resource = NDSwitchResourceModule.__new__(NDSwitchResourceModule)
+        resource.log = ListLogger()
+        resource.ctx = context
+        resource.wait_utils = RecordingWait()
+        resource.fabric_ops = SwitchFabricOps(context, SimpleNamespace())
+        resource.sent_adds = []
+        resource.nd_logs = []
+        resource._log_operation = lambda operation, identifier: resource.nd_logs.append({"operation": operation, "identifier": identifier})
+        return resource, context
+
+    first = _cfg("192.0.2.10", platform_type="nx-os", preserve_config=False, use_credential_for_write=False)
+    second = _cfg("192.0.2.11", platform_type="nx-os", preserve_config=False, use_credential_for_write=True)
+    discovered = {
+        first.seed_ip: {
+            "hostname": "leaf1",
+            "ip": first.seed_ip,
+            "serialNumber": "SERIAL1",
+            "model": "N9K-C93180YC-EX",
+            "softwareVersion": "10.3(1)",
+        },
+        second.seed_ip: {
+            "hostname": "leaf2",
+            "ip": second.seed_ip,
+            "serialNumber": "SERIAL2",
+            "model": "N9K-C93180YC-EX",
+            "softwareVersion": "10.3(1)",
+        },
+    }
+    first_controller = AddController(fail_use_credential_for_write=True, failure_mode=failure_mode)
+    first_attempt, first_context = build_resource(first_controller)
+
+    with pytest.raises(FailJsonError, match="add"):
+        first_attempt._execute_add_phase(
+            AddPhaseSpec(
+                add_configs=[first, second],
+                plan=_empty_plan(),
+                discovered_data=discovered,
+                existing_by_ip={},
+                context="merged",
+            )
+        )
+
+    assert [call["path"] for call in first_controller.calls] == [
+        "/api/v1/manage/fabrics/FAB1/switches",
+        "/api/v1/manage/fabrics/FAB1/switches",
+        "/api/v1/manage/credentials/switches",
+    ]
+    assert first_controller.calls[2]["data"]["switchIds"] == ["SERIAL1"]
+    assert first_controller.module.fail_kwargs["changed"] is True
+    assert first_controller.module.fail_kwargs["failed"] is True
+    assert [entry["action"] for entry in first_controller.module.fail_kwargs["accepted_operations"]] == ["create", "save_credentials"]
+    assert first_context.inventory_refresh_needed is True
+    assert [cfg.seed_ip for cfg in first_attempt.sent_adds] == [first.seed_ip]
+
+    first_inventory_row = _sw(first.seed_ip, "SERIAL1")
+    retry_plan = SwitchDiffEngine.compute_changes([first, second], [first_inventory_row], ListLogger())
+    assert retry_plan.idempotent == [first]
+    assert retry_plan.to_add == [second]
+
+    retry_controller = AddController()
+    retry, _retry_context = build_resource(retry_controller)
+    retry._execute_add_phase(
+        AddPhaseSpec(
+            add_configs=retry_plan.to_add,
+            plan=retry_plan,
+            discovered_data=discovered,
+            existing_by_ip={first.seed_ip: first_inventory_row},
+            context="merged",
+        )
+    )
+
+    assert [call["path"] for call in retry_controller.calls] == [
+        "/api/v1/manage/fabrics/FAB1/switches",
+        "/api/v1/manage/credentials/switches",
+    ]
+    assert retry_controller.calls[1]["data"]["switchIds"] == ["SERIAL2"]
 
 
 def test_manage_state_routes_gathered_deleted_and_required_config_paths():
@@ -2053,6 +2641,240 @@ def test_exit_json_check_mode_uses_synthetic_before_after_diff():
     assert final["before"][0]["seed_ip"] == "192.0.2.10"
     assert final["after"][1]["seed_ip"] == "192.0.2.11"
     assert final["diff"][0]["_action"] == "added"
+
+
+def test_check_mode_onboarding_controls_match_selected_request_models():
+    """Preview only the onboarding controls sent by each selected endpoint."""
+    normal = _cfg("192.0.2.20", preserve_config=True, use_credential_for_write=True)
+    normal_readd = _cfg(
+        "192.0.2.21",
+        preserve_config=False,
+        use_credential_for_write=True,
+        poap={"serial_number": "READD1", "hostname": "readd1"},
+    )
+    poap = _cfg(
+        "192.0.2.22",
+        preserve_config=True,
+        use_credential_for_write=True,
+        poap={"serial_number": "POAP1", "hostname": "poap1"},
+    )
+    preprovision = _cfg(
+        "192.0.2.23",
+        preserve_config=True,
+        use_credential_for_write=True,
+        preprovision={
+            "serial_number": "PRE1",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "hostname": "pre1",
+            "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+        },
+    )
+    swap = _cfg(
+        "192.0.2.24",
+        preserve_config=True,
+        poap={"serial_number": "REAL1", "hostname": "real1"},
+        preprovision={
+            "serial_number": "OLD1",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "hostname": "old1",
+            "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+        },
+    )
+    rma = _cfg(
+        "192.0.2.25",
+        preserve_config=True,
+        use_credential_for_write=True,
+        rma=[{"new_serial_number": "RMA1"}],
+    )
+    resource = _resource(check_mode=True)
+    resource._plan = _empty_plan(
+        to_add=[normal],
+        normal_readd=[normal_readd],
+        to_bootstrap=[poap],
+        to_preprovision=[preprovision],
+        to_swap=[swap],
+        to_rma=[rma],
+    )
+
+    output = resource._build_check_mode_output()
+    diff_by_ip = {entry["seed_ip"]: entry for entry in output["diff"]}
+    after_by_ip = {entry["seed_ip"]: entry for entry in output["after"]}
+
+    for cfg in (normal, normal_readd):
+        assert diff_by_ip[cfg.seed_ip]["preserve_config"] is cfg.preserve_config
+        assert after_by_ip[cfg.seed_ip]["preserve_config"] is cfg.preserve_config
+    for cfg in (poap, preprovision, swap, rma):
+        assert "preserve_config" not in diff_by_ip[cfg.seed_ip]
+        assert "preserve_config" not in after_by_ip[cfg.seed_ip]
+    for cfg in (normal, normal_readd, poap, preprovision, rma):
+        assert diff_by_ip[cfg.seed_ip]["use_credential_for_write"] is True
+    assert "use_credential_for_write" not in diff_by_ip[swap.seed_ip]
+
+
+@pytest.mark.parametrize("fabric_type", ["aimlVxlanIbgp", "aimlVxlanEbgp", "aimlRouted"])
+@pytest.mark.parametrize("operation", ["swap", "rma"])
+def test_check_mode_identity_replacement_updates_one_existing_row(fabric_type, operation):
+    """AI serial swap and RMA previews replace one identity instead of adding inventory."""
+    seed_ip = "192.0.2.30"
+    old_serial = "OLD1"
+    new_serial = "NEW1"
+    config = {
+        "seed_ip": seed_ip,
+        "role": "leaf",
+        "username": "admin",
+        "password": "password",
+    }
+    if operation == "swap":
+        config.update(
+            {
+                "poap": {"serial_number": new_serial, "hostname": "leaf-03"},
+                "preprovision": {
+                    "serial_number": old_serial,
+                    "model": "N9K-C93180YC-EX",
+                    "version": "10.3(1)",
+                    "hostname": "leaf-03",
+                    "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+                },
+            }
+        )
+        serial_keys = ("old_serial", "new_serial")
+    else:
+        config["rma"] = [{"new_serial_number": new_serial}]
+        serial_keys = ("old_switch_id", "new_switch_id")
+
+    existing = [_sw(seed_ip, old_serial)]
+    resource = _resource(state="merged", config=[config], check_mode=True, existing=existing)
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: fabric_type)
+
+    resource.manage_state()
+    output = resource._build_check_mode_output()
+
+    assert [entry["seed_ip"] for entry in output["before"]] == [seed_ip]
+    assert [entry["seed_ip"] for entry in output["after"]] == [seed_ip]
+    assert len(output["diff"]) == 1
+    assert output["diff"][0]["_action"] == "updated"
+    assert output["diff"][0][serial_keys[0]] == old_serial
+    assert output["diff"][0][serial_keys[1]] == new_serial
+    assert resource.nd.calls == []
+    assert [switch.switch_id for switch in resource.before] == [old_serial]
+    assert [switch.switch_id for switch in resource.existing] == [old_serial]
+
+
+@pytest.mark.parametrize("operation", ["swap", "rma"])
+def test_check_mode_identity_replacement_coexists_with_real_addition(operation):
+    """Mixed previews retain one replacement row and one genuinely added switch."""
+    replacement_ip = "192.0.2.30"
+    replacement = _cfg(
+        replacement_ip,
+        poap={"serial_number": "NEW1", "hostname": "leaf-03"},
+        preprovision={
+            "serial_number": "OLD1",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "hostname": "leaf-03",
+            "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+        },
+    )
+    plan_bucket = "to_swap"
+    if operation == "rma":
+        replacement = _cfg(replacement_ip, rma=[{"new_serial_number": "NEW1"}])
+        plan_bucket = "to_rma"
+    addition = _cfg("192.0.2.40")
+    resource = _resource(check_mode=True, existing=[_sw(replacement_ip, "OLD1")])
+    resource._plan = _empty_plan(to_add=[addition], **{plan_bucket: [replacement]})
+
+    output = resource._build_check_mode_output()
+
+    assert [entry["seed_ip"] for entry in output["after"]] == [replacement_ip, addition.seed_ip]
+    assert [(entry["seed_ip"], entry["_action"]) for entry in output["diff"]] == [
+        (addition.seed_ip, "added"),
+        (replacement_ip, "updated"),
+    ]
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("operation", ["poap", "preprovision"])
+def test_normal_readd_rejects_different_nested_credentials_before_mutation(state, check_mode, operation):
+    """A selected normal re-add fails before discovery or deletion when it would change credential source."""
+    nested = {"discovery_username": "nested-user", "discovery_password": "nested-password-canary"}
+    if operation == "poap":
+        operation_config = {
+            "poap": {
+                "serial_number": "NEW1",
+                "hostname": "new1-host",
+                **nested,
+            }
+        }
+    else:
+        operation_config = {
+            "preprovision": {
+                "serial_number": "OLD1",
+                "model": "N9K-C93180YC-EX",
+                "version": "10.3(1)",
+                "hostname": "renamed-host",
+                "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+                **nested,
+            }
+        }
+    cfg = _cfg(
+        "192.0.2.10",
+        state=state,
+        username="admin",
+        password="top-level-password-canary",
+        use_credential_for_write=True,
+        **operation_config,
+    )
+    resource = _resource(
+        state=state,
+        config=[cfg.to_config()],
+        check_mode=check_mode,
+        existing=[_sw("192.0.2.10", "OLD1", discovery_status="ok")],
+    )
+    discovery_calls = []
+    resource.discovery.discover = lambda configs: discovery_calls.append(configs)
+
+    with pytest.raises(FailJsonError, match="requires a normal re-add") as outcome:
+        resource.manage_state()
+
+    assert len(resource._plan.normal_readd) == 1
+    assert discovery_calls == []
+    assert resource.fabric_ops.deleted == []
+    assert resource.nd.calls == []
+    assert "top-level-password-canary" not in str(outcome.value)
+    assert "nested-password-canary" not in str(outcome.value)
+
+
+@pytest.mark.parametrize("operation", ["poap", "preprovision"])
+@pytest.mark.parametrize("nested_credentials", [None, ("admin", "password")])
+def test_normal_readd_accepts_omitted_or_matching_nested_credentials(operation, nested_credentials):
+    """The guard leaves existing successful normal re-add credential contracts unchanged."""
+    nested = {}
+    if nested_credentials is not None:
+        nested = {
+            "discovery_username": nested_credentials[0],
+            "discovery_password": nested_credentials[1],
+        }
+    if operation == "poap":
+        cfg = _cfg(poap={"serial_number": "NEW1", "hostname": "new1-host", **nested})
+    else:
+        cfg = _cfg(
+            preprovision={
+                "serial_number": "OLD1",
+                "model": "N9K-C93180YC-EX",
+                "version": "10.3(1)",
+                "hostname": "renamed-host",
+                "config_data": {"models": ["N9K-C93180YC-EX"], "gateway": "192.0.2.1/24"},
+                **nested,
+            }
+        )
+    resource = _resource()
+
+    resource._validate_normal_readd_credentials(_empty_plan(normal_readd=[cfg]))
+
+    assert resource.module.fail_kwargs is None
 
 
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
@@ -2459,6 +3281,15 @@ def test_utils_switch_field_operation_type_and_credential_grouping():
 
     assert sorted(len(group) for group in groups.values()) == [1, 1, 2]
     assert sum(len(group) for group in groups.values()) == 4
+
+    split_cfg = _cfg("192.0.2.14", username="admin", password="same", preserve_config=False, use_credential_for_write=True)
+    discovery_groups = group_switches_by_credentials([cfgs[0], split_cfg], ListLogger())
+    assert sorted(len(group) for group in discovery_groups.values()) == [2]
+    split_groups = group_switches_by_add_credentials(
+        [cfgs[0], split_cfg],
+        ListLogger(),
+    )
+    assert sorted(len(group) for group in split_groups.values()) == [1, 1]
 
 
 def test_utils_bootstrap_query_index_and_poap_data_block():
