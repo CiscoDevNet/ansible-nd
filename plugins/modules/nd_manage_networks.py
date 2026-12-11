@@ -186,7 +186,10 @@ options:
             type: str
             required: true
           vlan_id:
-            description: Attachment VLAN ID.
+            description:
+              - Attachment VLAN ID.
+              - Changing the attachment VLAN on one vPC member can update the VLAN on both members.
+              - When changing the attachment VLAN for a vPC pair, list both members with the same C(vlan_id).
             type: int
           interfaces:
             description:
