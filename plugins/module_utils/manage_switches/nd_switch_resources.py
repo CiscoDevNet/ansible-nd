@@ -3180,22 +3180,67 @@ class NDSwitchResourceModule:
         """
         # Summary
 
-        Fail closed when an actionable existing switch reports a read-side-only
-        platform and the playbook omitted platform_type.
+        Fail closed when desired platform data conflicts with inventory or an
+        actionable existing switch reports a read-side-only platform.
         """
         for cfg in configs:
-            if cfg.platform_type is not None:
+            existing_switch = existing_by_ip.get(cfg.seed_ip)
+            if existing_switch is None:
                 continue
-            platform_type = self._inventory_platform_type(existing_by_ip.get(cfg.seed_ip))
-            if platform_type not in (PlatformType.SONIC, PlatformType.APIC):
-                continue
-            platform_value = getattr(platform_type, "value", platform_type)
+            self._validate_existing_platform_target(existing_switch, cfg)
+
+    def _validate_existing_platform_target(
+        self,
+        existing_switch: "SwitchDataModel",
+        cfg: "SwitchConfigModel" | None = None,
+    ) -> None:
+        """Validate one inventory-backed target before any switch write.
+
+        Inventory is authoritative for switches already managed by ND.  An
+        explicit conflicting desired platform must not be allowed to recast a
+        read-side SONiC or APIC record as a writable NX-OS switch.
+        """
+        inventory_platform = self._inventory_platform_type(existing_switch)
+        if inventory_platform is None:
+            return
+
+        desired_platform = cfg.platform_type if cfg is not None else None
+        inventory_value = getattr(inventory_platform, "value", inventory_platform)
+        desired_value = getattr(desired_platform, "value", desired_platform)
+        seed_ip = existing_switch.fabric_management_ip or (cfg.seed_ip if cfg is not None else "unknown")
+
+        if desired_platform is not None and desired_platform != inventory_platform:
             msg = (
-                f"Switch {cfg.seed_ip} reports platform_type '{platform_value}', which is not supported for switch write operations. "
-                "The module will not default this actionable existing switch to platform_type 'nx-os'."
+                f"Switch {seed_ip} reports platform_type '{inventory_value}', but config requests "
+                f"'{desired_value}'. Existing inventory is authoritative for switch write operations. "
+                "No switch changes were made."
             )
             self.log.error(msg)
             self.nd.module.fail_json(msg=msg)
+
+        if inventory_platform not in (PlatformType.SONIC, PlatformType.APIC):
+            return
+
+        msg = f"Switch {seed_ip} reports platform_type '{inventory_value}', which is not supported for switch write operations."
+        if cfg is not None and desired_platform is None:
+            msg += " The module will not default this actionable existing switch to platform_type 'nx-os'."
+        msg += " No switch changes were made."
+        self.log.error(msg)
+        self.nd.module.fail_json(msg=msg)
+
+    def _validate_removal_platforms(
+        self,
+        switches: list["SwitchDataModel"],
+        configs: list["SwitchConfigModel"] | None = None,
+    ) -> None:
+        """Validate every inventory target before a bulk removal can begin."""
+        config_by_ip = {cfg.seed_ip: cfg for cfg in configs or []}
+        unique_switches = {switch.switch_id or switch.fabric_management_ip: switch for switch in switches}
+        for switch in unique_switches.values():
+            self._validate_existing_platform_target(
+                switch,
+                config_by_ip.get(switch.fabric_management_ip),
+            )
 
     def _refine_onboarding_plan(self, plan: "SwitchPlan", existing_by_ip: dict[str, "SwitchDataModel"]) -> None:
         """Use bootstrap candidates to resume interrupted physical onboarding.
@@ -3637,6 +3682,12 @@ class NDSwitchResourceModule:
         self._apply_existing_platform_types(plan, existing_by_ip)
         capability_configs = self._capability_validation_configs(plan)
         self._validate_actionable_existing_platforms(capability_configs, existing_by_ip)
+        removal_targets: list[SwitchDataModel] = []
+        if self.state in ("replaced", "overridden"):
+            removal_targets.extend(plan.to_delete_existing)
+        if self.state == "overridden":
+            removal_targets.extend(plan.to_delete)
+        self._validate_removal_platforms(removal_targets, proposed_config)
         self._validate_fabric_capabilities(capability_configs)
 
         # --- Single combined discovery pass -------------------------------------
@@ -4437,6 +4488,8 @@ class NDSwitchResourceModule:
             self.log.info("No switches to delete")
             self.msg = "No switches to delete - fabric already matches desired config"
             return
+
+        self._validate_removal_platforms(switches_to_delete, proposed_config)
 
         # Check mode
         if self.nd.module.check_mode:

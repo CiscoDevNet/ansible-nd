@@ -182,6 +182,8 @@ options:
                 description:
                 - Platform type of the switch.
                 - When omitted for add operations, the module uses C(nx-os).
+                - For a switch already in inventory, an explicit value must
+                  match the platform reported by ND.
                 - Supported values depend on the target fabric type. See C(notes).
                 type: str
                 choices:
@@ -354,6 +356,9 @@ notes:
   against the resolved fabric type for configurations that require discovery or
   write operations. Existing idempotent switches are not rejected only because
   onboarding-only options were omitted.
+- Existing SONiC and APIC inventory entries are available through O(state=gathered)
+  but are read-only. The module rejects role changes, replacement, targeted
+  deletion, and override cleanup for those entries before issuing a removal.
 - Supported fabric families are Data Center VXLAN iBGP/eBGP, AI VXLAN
   iBGP/eBGP, AI Routed, Campus VXLAN, and External and Inter-Fabric
   Connectivity.

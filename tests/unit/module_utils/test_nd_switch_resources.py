@@ -864,6 +864,112 @@ def test_existing_read_side_platform_actionable_write_does_not_default_to_nxos()
         resource.manage_state()
 
 
+@pytest.mark.parametrize("state", ["replaced", "overridden"])
+def test_existing_sonic_role_change_rejects_explicit_nxos_before_removal(state):
+    """Inventory platform wins over an explicit conflicting platform before destructive replacement."""
+    config = [
+        {
+            "seed_ip": "192.0.2.10",
+            "username": "admin",
+            "password": "password",
+            "role": "spine",
+            "platform_type": "nx-os",
+            "preserve_config": False,
+        }
+    ]
+    existing = [
+        _sw(
+            "192.0.2.10",
+            "SONIC1",
+            role="leaf",
+            additionalData={
+                "discoveryStatus": "ok",
+                "systemMode": "normal",
+                "platformType": "sonic",
+                "configSyncStatus": "inSync",
+            },
+        )
+    ]
+    resource = _resource(state=state, config=config, existing=existing)
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: "aimlRouted")
+    resource.discovery = SimpleNamespace(
+        discover=lambda configs: raise_assertion("discovery should not run for a conflicting inventory platform"),
+        build_proposed=lambda configs, discovered, existing_items: [],
+    )
+
+    with pytest.raises(FailJsonError, match="reports platform_type 'sonic'.*config requests 'nx-os'"):
+        resource.manage_state()
+
+    assert resource.fabric_ops.deleted == []
+
+
+def test_targeted_delete_rejects_conflicting_sonic_platform_before_removal():
+    """Targeted deletion rejects an explicit platform that conflicts with inventory."""
+    config = [{"seed_ip": "192.0.2.10", "platform_type": "nx-os"}]
+    existing = [
+        _sw(
+            "192.0.2.10",
+            "SONIC1",
+            additionalData={
+                "discoveryStatus": "ok",
+                "systemMode": "normal",
+                "platformType": "sonic",
+            },
+        )
+    ]
+    resource = _resource(state="deleted", config=config, existing=existing)
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: "aimlRouted")
+
+    with pytest.raises(FailJsonError, match="reports platform_type 'sonic'.*config requests 'nx-os'"):
+        resource.manage_state()
+
+    assert resource.fabric_ops.deleted == []
+
+
+def test_empty_override_rejects_sonic_inventory_before_removal():
+    """Empty override cannot remove a read-only SONiC inventory entry."""
+    existing = [
+        _sw(
+            "192.0.2.10",
+            "SONIC1",
+            additionalData={
+                "discoveryStatus": "ok",
+                "systemMode": "normal",
+                "platformType": "sonic",
+            },
+        )
+    ]
+    resource = _resource(state="overridden", existing=existing)
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: "aimlRouted")
+
+    with pytest.raises(FailJsonError, match="platform_type 'sonic'.*not supported for switch write operations"):
+        resource.manage_state()
+
+    assert resource.fabric_ops.deleted == []
+
+
+def test_targeted_delete_allows_inventory_without_platform_metadata():
+    """Absent inventory platform metadata does not invent a conflict or read-only classification."""
+    existing_switch = _sw(
+        "192.0.2.10",
+        "UNKNOWN1",
+        additionalData={
+            "discoveryStatus": "ok",
+            "systemMode": "normal",
+        },
+    )
+    resource = _resource(
+        state="deleted",
+        config=[{"seed_ip": "192.0.2.10"}],
+        existing=[existing_switch],
+    )
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: "aimlRouted")
+
+    resource.manage_state()
+
+    assert resource.fabric_ops.deleted == [[existing_switch]]
+
+
 @pytest.mark.parametrize(
     ("version", "role"),
     [
