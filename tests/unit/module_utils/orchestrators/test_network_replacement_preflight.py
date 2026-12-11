@@ -28,8 +28,9 @@ class ArgumentModule(basic.AnsibleModule):
 
 
 class Controller:
-    def __init__(self, reject):
+    def __init__(self, reject, reject_peer=False):
         self.reject = reject
+        self.reject_peer = reject_peer
         self.calls = []
         self.definitions = [
             {
@@ -84,6 +85,14 @@ class Controller:
             rows = [row for row in self.attachments if row["networkName"] in body.get("networkNames", ["BLUE", "SHARED"])]
             data = {"attachments": deepcopy(rows), "meta": {"counts": {"remaining": 0, "total": len(rows)}}}
         elif method == "POST" and uri.endswith("/validateInterfaces"):
+            if self.reject_peer and any(row["switchId"] == "S2" for row in body["attachments"]):
+                sender.response = {
+                    "RETURN_CODE": 400,
+                    "METHOD": method,
+                    "MESSAGE": "Bad Request",
+                    "DATA": {"code": 400, "message": "Invalid interfaces on peer S2"},
+                }
+                return
             data = {
                 "results": [
                     {
@@ -116,8 +125,8 @@ class Controller:
         sender.response = {"RETURN_CODE": 200, "METHOD": method, "MESSAGE": "OK", "DATA": data}
 
 
-def invoke(monkeypatch, state, *, reject=False, check=False, omit_shared=False):
-    controller = Controller(reject)
+def invoke(monkeypatch, state, *, reject=False, reject_peer=False, check=False, omit_shared=False):
+    controller = Controller(reject, reject_peer)
     config = [
         {
             "network_name": "BLUE",
@@ -180,6 +189,24 @@ def test_rejected_replacement_preserves_original_and_peer_before_any_write(monke
 
 
 @pytest.mark.parametrize("state", ["staged", "replaced", "overridden"])
+@pytest.mark.parametrize("check", [False, True])
+def test_rejected_vpc_peer_restore_blocks_all_writes_before_detach(monkeypatch, state, check):
+    controller, result = invoke(monkeypatch, state, reject_peer=True, check=check, omit_shared=True)
+
+    assert result.get("failed") is True
+    assert "Invalid interfaces on peer S2" in result.get("msg", "")
+    posts = [call for call in controller.calls if call["method"] != "GET" and not call["path"].endswith("/query")]
+    (validation,) = posts
+    assert validation["path"].endswith("/validateInterfaces")
+    rows = validation["body"]["attachments"]
+    assert [(row["switchId"], row["vlanId"], row["interfaces"][0]["interfaceRange"]) for row in rows] == [
+        ("S1", 101, "Ethernet1/2"),
+        ("S2", 101, "Ethernet1/9"),
+    ]
+    assert controller.attachments == Controller(False).attachments
+
+
+@pytest.mark.parametrize("state", ["staged", "replaced", "overridden"])
 def test_valid_replacement_is_validated_before_detach_and_again_before_reattach(monkeypatch, state):
     controller, result = invoke(monkeypatch, state)
     assert not result.get("failed"), result.get("msg")
@@ -189,6 +216,7 @@ def test_valid_replacement_is_validated_before_detach_and_again_before_reattach(
     assert len(validations) == 2
     assert len(writes) == 2
     assert validations[0] < writes[0] < validations[1] < writes[1]
+    assert controller.calls[validations[0]]["body"] == controller.calls[validations[1]]["body"]
     detach, reattach = (controller.calls[index]["body"]["attachments"] for index in writes)
     assert [(row["networkName"], row["switchId"], row["attach"]) for row in detach] == [("BLUE", "S1", False)]
     assert [(row["networkName"], row["switchId"], row["attach"]) for row in reattach] == [("BLUE", "S1", True), ("BLUE", "S2", True)]

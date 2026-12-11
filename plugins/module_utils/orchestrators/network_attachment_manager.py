@@ -200,20 +200,9 @@ class NetworkAttachmentManager:
                         inactive_keys = {(row.get("networkName"), row.get("switchId")) for row in raw_attachment_details or [] if row.get("attach") is False}
                     if affected not in inactive_keys:
                         raise ValueError(f"Cannot safely detach Network '{affected[0]}': state of inferred vPC peer '{affected[1]}' is unknown.")
-                reattach = effective_attachment(
-                    saved,
-                    desired[affected],
-                    state=state,
-                    model=NetworkAttachmentInstanceValuesModel,
-                    managed_options=self.managed_instance_fields,
-                    option_defaults=self.instance_reset_defaults,
-                    interfaces=True,
+                reattach_desired[affected] = self._reattach_payload(
+                    affected, saved, desired[affected], state, inferred=affected not in explicit_interface_keys
                 )
-                if affected not in explicit_interface_keys and saved is not None:
-                    if reattach.get("interfaces") is None:
-                        raise ValueError(f"Cannot safely detach Network '{affected[0]}': saved interfaces of inferred vPC peer '{affected[1]}' are unknown.")
-                    NetworkAttachmentModel(**reattach)
-                reattach_desired[affected] = reattach
                 prepared.add(affected)
 
         if phase == "post":
@@ -523,6 +512,31 @@ class NetworkAttachmentManager:
         if peer_id and peer_id != key[1]:
             return key, (key[0], peer_id)
         return (key,)
+
+    def _reattach_payload(
+        self,
+        key: tuple[str, str],
+        saved: dict[str, Any] | None,
+        desired: dict[str, Any],
+        state: str,
+        *,
+        inferred: bool,
+    ) -> dict[str, Any]:
+        """Compose restore intent from the snapshot taken before detach."""
+        reattach = effective_attachment(
+            saved,
+            desired,
+            state=state,
+            model=NetworkAttachmentInstanceValuesModel,
+            managed_options=self.managed_instance_fields,
+            option_defaults=self.instance_reset_defaults,
+            interfaces=True,
+        )
+        if inferred and saved is not None:
+            if reattach.get("interfaces") is None:
+                raise ValueError(f"Cannot safely detach Network '{key[0]}': saved interfaces of inferred vPC peer '{key[1]}' are unknown.")
+            NetworkAttachmentModel(**reattach)
+        return reattach
 
     @staticmethod
     def attachment_map_after_detach(current: dict[tuple[str, str], dict[str, Any]], payloads: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
@@ -867,17 +881,19 @@ class NetworkAttachmentManager:
         """Validate existing attachment replacements before any workflow write.
 
         The post phase validates again against the then-current definition.
-        New Networks are deliberately excluded: their ports cannot be validated
-        until the definition exists. Passive synthesized peers do not grant
-        authority to replace their ports.
+        Validate an attached vPC peer's saved ports too: detaching the named
+        member can remove both bindings. New Networks cannot be validated until
+        the definition exists.
         """
-        if module_args.get("state") not in ("staged", "replaced", "overridden"):
+        state = module_args.get("state")
+        if state not in ("staged", "replaced", "overridden"):
             return
-        replacements = [
-            payload for key, payload in desired.items() if key in current and payload.get("interfaces") and self._has_removed_ports(current[key], payload)
-        ]
-        if not replacements:
+        shrunk = [key for key, payload in desired.items() if key in current and payload.get("interfaces") and self._has_removed_ports(current[key], payload)]
+        if not shrunk:
             return
+        expanded = self.expand_desired_attachments_with_vpc_peers(desired, current.values())
+        restore_keys = {affected for key in shrunk for affected in self._detach_affected_keys(current, key) if affected in current and affected in expanded}
+        replacements = [self._reattach_payload(key, current[key], expanded[key], state, inferred=key not in desired) for key in sorted(restore_keys)]
         orchestrator, _results = self.coordinator._new_network_orchestrator(module_args, strategy)
         controller_version = getattr(getattr(orchestrator, "rest_send", None), "controller_version", None)
         replacements = self._payloads_for_controller(self._prepare_attachment_payloads(strategy, replacements), controller_version)
