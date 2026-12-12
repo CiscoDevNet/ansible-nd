@@ -853,6 +853,7 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             raise RuntimeError(f"Absent vPC delete preview is pending on only part of pair {expected_pairs!r}.")
 
         footprints = []
+        managed_external = None
         for row in preview["configurationDiffs"]:
             configs = row["combinedConfigs"]
             running = [item.get("config") for item in configs if item["configType"].strip().lower() == "running"]
@@ -901,6 +902,7 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             )
             pending_member = None
             reset_members = set()
+            detached_members = set()
             for line in pending_lines[1:]:
                 if line == "configure terminal":
                     # ND can delimit generated member-reset stanzas with a
@@ -928,7 +930,35 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                         or is_dot1q_default_mtu_removal(line, member_running_commands.get(pending_member, set()))
                     )
                 )
-                if pending_member is None or not (dot1q_removal or any(re.fullmatch(pattern, line) for pattern in allowed_member_commands)):
+                previous = member_running_commands.get(pending_member, set())
+                if re.fullmatch(rf"no channel-group {po_id} force mode (?:active|passive|on)", line):
+                    if line.removeprefix("no ").replace(" force ", " ") in previous:
+                        detached_members.add(pending_member)
+                external_removal = False
+                if pending_member in detached_members and (
+                    line == "no switchport"
+                    or (
+                        (line == "no switchport mode trunk" or re.fullmatch(r"no switchport trunk allowed vlan [0-9,-]+", line))
+                        and line.removeprefix("no ") in previous
+                    )
+                ):
+                    # ND can restore a routed port when removing a managed
+                    # External vPC member. Admit only the observed commands
+                    # on a member whose saved channel-group was removed.
+                    if managed_external is None:
+                        details = self.fabric_context.fabric_details
+                        management = details.get("management")
+                        managed_external = (
+                            details.get("name") == self.fabric_name
+                            and details.get("category") == "fabric"
+                            and isinstance(management, Mapping)
+                            and management.get("type") == "externalConnectivity"
+                            and management.get("monitoredMode") is False
+                        )
+                    external_removal = managed_external
+                if pending_member is None or not (
+                    dot1q_removal or external_removal or any(re.fullmatch(pattern, line) for pattern in allowed_member_commands)
+                ):
                     raise RuntimeError(f"Absent vPC delete preview includes an unproven command: {line!r}.")
 
             def canonical_member(name):
