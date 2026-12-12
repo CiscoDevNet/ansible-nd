@@ -12,9 +12,9 @@ This wrapper owns the VRF-specific workflow around that CRUD phase:
   - post-attach for merged/replaced/overridden
   - deploy of pending attachment changes
 
-The ``staged`` state follows overridden attachment handling but maps the CRUD
-phase to replaced and suppresses deploy so omitted VRFs are detached without
-deploy or delete calls.
+The ``staged`` state defaults to overridden attachment scope but maps the CRUD
+phase to replaced and suppresses deploy. Listed scope preserves attachments on
+omitted VRFs.
 
 It deliberately composes the generic NDStateMachine through the workflow
 coordinator helpers instead of changing the shared state-machine contract.
@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_deploy_targets import RequestedSwitchTargets
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_state import combine_post_attachment_plans
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_config_utils import deploy_enabled_by_vrf
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.strategies.base_vrf import (
     BaseVrfStrategy,
@@ -127,12 +128,13 @@ class VrfStateMachine:
 
         The pre-detach phase must only query attachments for VRFs that already
         exist. First-create ``state=replaced`` tasks can then create the VRF
-        before the post-attach phase runs. The ``staged`` state uses overridden
-        detach scope but runs CRUD as replaced to suppress deletes.
+        before the post-attach phase runs. The ``staged`` state runs CRUD as
+        replaced to suppress deletes regardless of attachment scope.
         """
         state = module_args.get("state", "merged")
         config = module_args.get("config") or []
         desired_vrf_names = self.coordinator._configured_vrf_names(config)
+        detach_omitted = state == "overridden" or (state == "staged" and module_args.get("staged_attachment_scope") != "listed")
 
         sm, original_config, original_state = self.coordinator._new_state_machine(module_args, strategy)
         try:
@@ -143,9 +145,9 @@ class VrfStateMachine:
             current_vrf_name_set = set(current_vrf_names)
             desired_vrf_name_set = set(desired_vrf_names)
             current_desired_vrf_names = [vrf_name for vrf_name in desired_vrf_names if vrf_name in current_vrf_name_set]
-            if state in ("overridden", "staged"):
+            if detach_omitted:
                 attachment_query_vrf_names = current_vrf_names
-            elif state == "replaced" or desired_attachments:
+            elif state in ("replaced", "staged") or desired_attachments:
                 attachment_query_vrf_names = current_desired_vrf_names
             else:
                 attachment_query_vrf_names = []
@@ -162,12 +164,38 @@ class VrfStateMachine:
                 current_attachment_details,
                 current_desired_vrf_names,
             )
+            manager = self.coordinator.attachments
+            existing_desired = {key: row for key, row in desired_attachments.items() if key[0] in current_vrf_name_set}
+            new_desired = {key: row for key, row in desired_attachments.items() if key[0] not in current_vrf_name_set}
+            pre_plan = manager.plan_phase(
+                module_args,
+                strategy,
+                "pre",
+                existing_desired,
+                current_desired_vrf_names,
+                current_desired_attachments,
+                current_attachment_details,
+            )
+            existing_desired = pre_plan.get("desired", existing_desired)
+            current_attachments = manager.attachment_map_after_detach(current_desired_attachments, pre_plan.get("payloads", []))
+            post_plan = manager.plan_phase(
+                module_args,
+                strategy,
+                "post",
+                existing_desired,
+                current_desired_vrf_names,
+                current_attachments,
+                current_attachment_details,
+            )
             self.coordinator._preflight_fabric_features(
-                sm, module_args, strategy, current_attachments=current_desired_attachments, desired_attachments=desired_attachments
+                sm,
+                module_args,
+                strategy,
+                attachment_names={row["vrfName"] for row in post_plan.get("payloads", [])} | {key[0] for key in new_desired},
             )
 
             pre_delete_traces: list[dict[str, Any]] = []
-            if state in ("overridden", "staged"):
+            if detach_omitted:
                 omitted_vrf_names = [vrf_name for vrf_name in current_vrf_names if vrf_name not in desired_vrf_name_set]
                 pre_delete_traces = self._prepare_overridden_deletions(
                     module_args,
@@ -185,15 +213,10 @@ class VrfStateMachine:
                 current_vrf_names=current_desired_vrf_names,
                 current=current_desired_attachments,
                 attachment_details=current_attachment_details,
+                plan=pre_plan,
             )
             self._trace("attachment_phase_pre_end", changed=pre_attach.get("changed"), payload_count=len(pre_attach.get("payloads", [])))
-            desired_attachments = pre_attach.get("desired", desired_attachments)
-            # Merged skips pre-detach, so retain its original attachment cache.
-            current_attachments = (
-                current_desired_attachments
-                if state == "merged"
-                else self._current_after_pre_detach(pre_attach, empty_when_absent=current_desired_vrf_names == [])
-            )
+            desired_attachments = {**existing_desired, **new_desired}
 
             self._trace("manage_state_start", state=state)
             sm.manage_state()
@@ -206,9 +229,10 @@ class VrfStateMachine:
                 return result
 
             post_attachment_details = list(current_attachment_details or [])
-            post_current_attachments = dict(current_attachments or {})
+            new_current = {}
+            new_attachment_details = []
             new_desired_vrf_names = [vrf_name for vrf_name in desired_vrf_names if vrf_name not in current_vrf_name_set]
-            if desired_attachments and new_desired_vrf_names and not self._check_mode():
+            if new_desired and not self._check_mode():
                 self._trace("attachment_phase_post_new_current_query_start", vrf_names=new_desired_vrf_names)
                 new_attachment_details = self.coordinator._current_attachment_details(
                     module_args,
@@ -216,14 +240,25 @@ class VrfStateMachine:
                     new_desired_vrf_names,
                 )
                 post_attachment_details.extend(new_attachment_details)
-                post_current_attachments.update(self.coordinator._attachment_map_from_details(new_attachment_details, new_desired_vrf_names))
+                new_current = self.coordinator._attachment_map_from_details(new_attachment_details, new_desired_vrf_names)
                 self._trace(
                     "attachment_phase_post_new_current_query_end",
                     vrf_names=new_desired_vrf_names,
                     attachment_count=len(new_attachment_details or []),
-                    current_count=len(post_current_attachments),
+                    current_count=len(current_attachments) + len(new_current),
                 )
 
+            if new_desired:
+                new_plan = manager.plan_phase(
+                    module_args,
+                    strategy,
+                    "post",
+                    new_desired,
+                    new_desired_vrf_names,
+                    new_current,
+                    new_attachment_details,
+                )
+                post_plan = combine_post_attachment_plans(post_plan, new_plan)
             self._trace("attachment_phase_post_start", state=state)
             post_attach = self.coordinator._apply_attachment_phase(
                 module_args,
@@ -231,8 +266,9 @@ class VrfStateMachine:
                 phase="post",
                 desired=desired_attachments,
                 current_vrf_names=desired_vrf_names,
-                current=post_current_attachments,
+                current={**current_attachments, **new_current},
                 attachment_details=post_attachment_details,
+                plan=post_plan,
             )
             self._trace("attachment_phase_post_end", changed=post_attach.get("changed"), payload_count=len(post_attach.get("payloads", [])))
             self.coordinator._merge_api_trace(result, post_attach)
@@ -254,20 +290,6 @@ class VrfStateMachine:
             )
         finally:
             self.coordinator._restore_state_machine_params(original_config, original_state)
-
-    def _current_after_pre_detach(
-        self,
-        pre_attach: dict[str, Any],
-        empty_when_absent: bool = False,
-    ) -> dict[tuple[str, str], dict[str, Any]] | None:
-        """Return cached attachments after applying pre-detach payloads."""
-        current = pre_attach.get("current")
-        if current is None:
-            return {} if empty_when_absent else None
-        return self.coordinator._attachment_map_after_detach(
-            current,
-            pre_attach.get("payloads", []),
-        )
 
     def _deploy_after_attachment_changes(
         self,
@@ -302,7 +324,15 @@ class VrfStateMachine:
                 pending_targets = self.coordinator._build_pending_vrf_deploy_targets(result, config, module_args, strategy, existing_names, **changed_kwargs)
                 # Detaches have their own mandatory resource-filtered deploy.
                 # Do not repeat those switches in the optional resource deploy.
-                pending_targets = {name: set(switch_ids).difference(pre_targets.get(name, set())) for name, switch_ids in pending_targets.items()}
+                peer_exclusions = post_attach.get("peer_replay_deploy_exclusions", {})
+                pending_targets = {
+                    name: set(switch_ids).difference(
+                        pre_targets.get(name, ()),
+                        # A definition write can independently require deployment on both peers.
+                        () if name in (changed_vrf_names or ()) else peer_exclusions.get(name, ()),
+                    )
+                    for name, switch_ids in pending_targets.items()
+                }
                 deploy_payloads = self.coordinator._build_deploy_payloads(config, post_targets, pending_targets)
             else:
                 deploy_payloads = self.coordinator._build_deploy_payloads(config, post_targets)

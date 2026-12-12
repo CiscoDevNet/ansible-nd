@@ -29,7 +29,18 @@ def _expanded(config):
 
 
 def _digest(config, **kwargs):
-    return network_staging_request_digest(kwargs.get("fabric", "fab1"), kwargs.get("state", "replaced"), config, kwargs.get("actions"))
+    return network_staging_request_digest(
+        kwargs.get("fabric", "fab1"), kwargs.get("state", "replaced"), config, kwargs.get("actions"), staged_attachment_scope=kwargs.get("scope")
+    )
+
+
+def test_listed_attachment_scope_is_bound_without_changing_fabric_wide_digest():
+    config = _config()
+    default = _digest(config, state="staged")
+    assert _digest(config, state="staged", scope="fabric") == default
+    listed = _digest(config, state="staged", scope="listed")
+    assert listed != default
+    assert _digest(_expanded(config), state="staged", scope="listed") == listed
 
 
 def test_raw_and_native_expanded_nested_defaults_have_identical_digest():

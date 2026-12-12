@@ -7,8 +7,13 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.network_attachment_models import NetworkAttachmentInstanceValuesModel
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_attachment_models import VrfAttachmentInstanceValuesModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import (
     expand_desired_attachments_with_vpc_peers,
+    single_member_first_attach_payloads,
 )
 
 
@@ -29,7 +34,7 @@ def test_expand_desired_attachments_with_vpc_peers_adds_missing_peer() -> None:
         }
     ]
 
-    expanded = expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName")
+    expanded = expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName", instance_values_model=VrfAttachmentInstanceValuesModel)
 
     assert expanded == {
         ("BLUE", "SERIAL1"): {
@@ -63,13 +68,16 @@ def test_expand_desired_attachments_with_vpc_peers_applies_peer_payload_mutator(
         }
     ]
 
-    def clear_interfaces(peer_payload: dict[str, Any]) -> None:
+    def clear_interfaces(peer_payload: dict[str, Any], peer_detail: dict[str, Any], source_payload: dict[str, Any]) -> None:
+        assert peer_detail == {}
+        assert "interfaces" in source_payload and "interfaces" not in peer_payload
         peer_payload["interfaces"] = []
 
     expanded = expand_desired_attachments_with_vpc_peers(
         desired,
         attachment_details,
         "networkName",
+        instance_values_model=NetworkAttachmentInstanceValuesModel,
         peer_payload_mutator=clear_interfaces,
     )
 
@@ -88,6 +96,25 @@ def test_expand_desired_attachments_with_vpc_peers_preserves_existing_peer_paylo
     }
     attachment_details = [{"vrfName": "BLUE", "switchId": "SERIAL1", "peerSwitchId": "SERIAL2"}]
 
-    expanded = expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName")
+    expanded = expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName", instance_values_model=VrfAttachmentInstanceValuesModel)
 
     assert expanded == desired
+
+
+@pytest.mark.parametrize("name_field", ["networkName", "vrfName"])
+@pytest.mark.parametrize("case", ["new", "mixed", "pending", "missing", "nonreciprocal", "explicit_peer", "other_resource"])
+def test_single_member_first_attach_requires_confirmed_unused_pair(name_field, case):
+    source = {name_field: "BLUE", "switchId": "A", "attach": True}
+    peer = {name_field: "RED" if case == "other_resource" else "BLUE", "switchId": "B", "attach": True}
+    payloads = [source, peer]
+    requested = {("BLUE", "A"): source}
+    if case == "explicit_peer":
+        requested[("BLUE", "B")] = peer
+    details = [
+        {**source, "attach": case == "mixed", "status": "notApplicable", "peerSwitchId": "B"},
+        {**peer, "attach": False, "status": "pending" if case == "pending" else "notApplicable", "peerSwitchId": "C" if case == "nonreciprocal" else "A"},
+    ]
+    if case == "missing":
+        details.pop()
+
+    assert single_member_first_attach_payloads(payloads, requested, details, name_field) == ([source] if case == "new" else payloads)
