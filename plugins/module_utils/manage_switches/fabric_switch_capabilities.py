@@ -30,6 +30,7 @@ class FabricSwitchCapability:
     roles: frozenset[SwitchRole]
     preserve_config_values: frozenset[bool]
     roles_by_platform: dict[PlatformType, frozenset[SwitchRole]] | None = None
+    supports_rma: bool = True
 
 
 ROUTED_ROLES = frozenset(
@@ -144,6 +145,7 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS}),
         roles=AI_VXLAN_ROLES,
         preserve_config_values=frozenset({False, True}),
+        supports_rma=False,
     ),
     FabricSwitchCapability(
         family="AI VXLAN eBGP",
@@ -151,6 +153,7 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS}),
         roles=AI_VXLAN_ROLES,
         preserve_config_values=frozenset({False}),
+        supports_rma=False,
     ),
     FabricSwitchCapability(
         family="AI Routed",
@@ -180,6 +183,8 @@ SUPPORTED_SWITCH_ONBOARDING_FABRIC_TYPES = frozenset(
         "vxlanibgp",
         "vxlanebgp",
         "vxlancampus",
+        "aimlvxlanibgp",
+        "aimlvxlanebgp",
         "external",
         "externalconnectivity",
     }
@@ -275,13 +280,15 @@ def validate_switch_configs_for_fabric_type(
     ## Raises
 
     - `SwitchFabricCapabilityError`: Raised when the fabric type is unsupported, or
-        when any provided platform, role, or preserve_config value is invalid
-        for the target fabric family.
+        when a requested operation or any provided platform, role, or
+        preserve_config value is invalid for the target fabric family.
     """
     capability = capability_for_fabric_type(fabric_type)
     errors: list[str] = []
     for cfg in configs:
         prefix = f"{cfg.seed_ip}"
+        if cfg.rma and not capability.supports_rma:
+            errors.append(f"{prefix}: RMA is not supported for {capability.family} fabric '{fabric_name}' (type '{fabric_type}').")
         cfg.platform_type = _resolve_platform_type(cfg.platform_type)
         platform_type = cfg.platform_type
         role = SwitchRole.normalize(cfg.role) if cfg.role else None
