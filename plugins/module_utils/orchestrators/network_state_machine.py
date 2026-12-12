@@ -174,6 +174,7 @@ class NetworkStateMachine:
             manager = self.coordinator.attachments
             existing_desired = {key: row for key, row in desired_attachments.items() if key[0] in current_network_name_set}
             new_desired = {key: row for key, row in desired_attachments.items() if key[0] not in current_network_name_set}
+            manager.validate_existing_vpc_vlan_changes(current_desired_attachments, existing_desired)
             pre_plan = manager.plan_phase(
                 module_args,
                 strategy,

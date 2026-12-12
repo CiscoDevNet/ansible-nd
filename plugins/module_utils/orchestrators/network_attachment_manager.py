@@ -535,6 +535,28 @@ class NetworkAttachmentManager:
             return key, (key[0], peer_id)
         return (key,)
 
+    def validate_existing_vpc_vlan_changes(self, current: dict[tuple[str, str], dict[str, Any]], requested: dict[tuple[str, str], dict[str, Any]]) -> None:
+        """Require explicit intent on both vPC members for a pair-wide VLAN change."""
+        peers = {}
+        for key in current:
+            affected = self._detach_affected_keys(current, key)
+            if len(affected) == 2:
+                peers[key] = affected[1]
+                peers.setdefault(affected[1], key)
+
+        for key, intent in requested.items():
+            vlan = intent.get("vlanId")
+            peer = peers.get(key)
+            if vlan is None or peer is None or requested.get(peer, {}).get("vlanId") == vlan:
+                continue
+            saved_vlan = self._safe_int(current.get(key, {}).get("vlanId"))
+            if saved_vlan is None:
+                saved_vlan = self._safe_int(current.get(peer, {}).get("vlanId"))
+            if vlan != saved_vlan:
+                raise ValueError(
+                    f"To change the attachment VLAN for Network '{key[0]}', list both vPC members '{key[1]}' and '{peer[1]}' with vlan_id={vlan}."
+                )
+
     def _reattach_payload(
         self,
         key: tuple[str, str],

@@ -198,8 +198,9 @@ options:
           vlan_id:
             description:
               - Attachment VLAN ID.
-              - Changing the attachment VLAN on one vPC member can update the VLAN on both members.
-              - When changing the attachment VLAN for a vPC pair, list both members with the same C(vlan_id).
+              - Changing the VLAN of an existing vPC attachment affects both members. List both members under C(attach)
+                with the same new C(vlan_id), or the module fails before writing.
+              - Reapplying the current attachment VLAN or changing only one member's ports does not require listing both members.
             type: int
           interfaces:
             description:

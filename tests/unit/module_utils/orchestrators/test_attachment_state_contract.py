@@ -421,17 +421,18 @@ def test_reapplying_vpc_attachment_vlan_does_not_write_to_inferred_peer(state, s
     assert controller.readback() == current
 
 
-def test_explicit_vpc_peer_attachment_vlan_remains_authoritative():
+def test_matching_explicit_vpc_attachment_vlans_remain_authoritative():
     current = _vpc_attachments()
     desired = {key: {field: value for field, value in row.items() if field != "peerSwitchId"} for key, row in current.items()}
-    desired[("BLUE", "B")]["vlanId"] = 2451
+    for row in desired.values():
+        row["vlanId"] = 2451
     controller = _NetworkOptionMergeController(current, "standalone")
 
     pre, post = _apply_vpc_phases(controller, "replaced", desired, current)
 
     assert not pre.get("payloads")
-    assert post["payloads"] == [desired[("BLUE", "B")]]
-    assert controller.readback()[("BLUE", "B")]["vlanId"] == 2451
+    assert post["payloads"] == list(desired.values())
+    assert {row["vlanId"] for row in controller.readback().values()} == {2451}
 
 
 @pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])

@@ -200,6 +200,104 @@ def run_module(monkeypatch, controller, state, config, *, check=False, **options
     return finished.value.result
 
 
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("peer", ["unlisted", "omitted_vlan", "different_vlan"])
+def test_vpc_vlan_change_requires_matching_explicit_intent_before_any_write(monkeypatch, state, check, peer):
+    controller = Controller(False)
+    baseline = deepcopy((controller.definitions, controller.attachments))
+    attach = [{"ip_address": "192.0.2.1", "vlan_id": 200, "interfaces": [{"mode": "trunk", "interface_range": "Ethernet1/1"}]}]
+    if peer != "unlisted":
+        attach.append({"ip_address": "192.0.2.2"})
+        if peer == "different_vlan":
+            attach[-1]["vlan_id"] = 101
+    config = [{"network_name": "BLUE", "vlan_name": "BLUE_UPDATED", "attach": attach}]
+
+    result = run_module(monkeypatch, controller, state, config, check=check, config_actions={"deploy": False, "type": "resource"})
+
+    assert result.get("failed") is True
+    assert "Network 'BLUE'" in result["msg"]
+    assert "list both vPC members 'S1' and 'S2' with vlan_id=200" in result["msg"]
+    assert all(call["method"] == "GET" or call["path"].endswith("/networkAttachments/query") for call in controller.calls)
+    assert (controller.definitions, controller.attachments) == baseline
+
+
+@pytest.mark.parametrize("readback", ["no_source_vlan", "only_peer_attached"])
+def test_existing_peer_vlan_still_requires_matching_intent_with_partial_readback(monkeypatch, readback):
+    controller = Controller(False)
+    source = controller.attachments[0]
+    source.pop("vlanId")
+    if readback == "only_peer_attached":
+        source.update(attach=False, status="notApplicable")
+    config = [{"network_name": "BLUE", "attach": [{"ip_address": "192.0.2.1", "vlan_id": 200}]}]
+
+    result = run_module(monkeypatch, controller, "merged", config)
+
+    assert result.get("failed") is True
+    assert "list both vPC members 'S1' and 'S2' with vlan_id=200" in result["msg"]
+    _assert_staging_writes(controller, set())
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+def test_reapplying_saved_vpc_vlan_on_only_one_member_is_unchanged(monkeypatch, state):
+    controller = Controller(False)
+    ports = [{"mode": "trunk", "interface_range": port["interfaceRange"]} for port in controller.attachments[0]["interfaces"]]
+    config = [
+        {"network_name": "BLUE", "attach": [{"ip_address": "192.0.2.1", "vlan_id": 101, "interfaces": ports}]},
+        {"network_name": "SHARED", "attach": [{"ip_address": "192.0.2.1"}]},
+    ]
+
+    result = run_module(monkeypatch, controller, state, config, config_actions={"deploy": False, "type": "resource"})
+
+    assert not result.get("failed"), result.get("msg")
+    assert result["changed"] is False
+    _assert_staging_writes(controller, set())
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+def test_matching_vpc_vlan_change_updates_both_members_and_repeats_unchanged(monkeypatch, state):
+    controller = Controller(False)
+    baseline = deepcopy((controller.definitions, controller.attachments))
+    attach = [
+        {
+            "ip_address": ip,
+            "vlan_id": 200,
+            "interfaces": [{"mode": "trunk", "interface_range": port["interfaceRange"]} for port in row["interfaces"]],
+        }
+        for ip, row in zip(("192.0.2.1", "192.0.2.2"), controller.attachments[:2])
+    ]
+    config = [
+        {"network_name": "BLUE", "attach": attach},
+        {"network_name": "SHARED", "attach": [{"ip_address": "192.0.2.1"}]},
+    ]
+    actions = {"deploy": False, "type": "resource"}
+
+    preview = run_module(monkeypatch, controller, state, config, check=True, config_actions=actions)
+    assert not preview.get("failed"), preview.get("msg")
+    assert preview["changed"] is True
+    assert {(row["switchId"], row["vlanId"], row["attach"]) for row in preview["check_mode_attachment_payloads"]} == {
+        ("S1", 200, True),
+        ("S2", 200, True),
+    }
+    _assert_staging_writes(controller, set())
+    assert (controller.definitions, controller.attachments) == baseline
+    controller.calls.clear()
+
+    result = run_module(monkeypatch, controller, state, config, config_actions=actions)
+    assert not result.get("failed"), result.get("msg")
+    assert result["changed"] is True
+    _assert_staging_writes(controller, {("BLUE", "S1", True), ("BLUE", "S2", True)})
+    assert [row["vlanId"] for row in controller.attachments] == [200, 200, 102]
+    assert controller.attachments[2] == baseline[1][2]
+    assert controller.definitions == baseline[0]
+    controller.calls.clear()
+
+    repeat = run_module(monkeypatch, controller, state, config, config_actions=actions)
+    assert not repeat.get("failed"), repeat.get("msg")
+    assert repeat["changed"] is False
+    _assert_staging_writes(controller, set())
+
+
 @pytest.mark.parametrize("state", ["staged", "replaced", "overridden"])
 @pytest.mark.parametrize("check", [False, True])
 def test_rejected_replacement_preserves_original_and_peer_before_any_write(monkeypatch, state, check):
