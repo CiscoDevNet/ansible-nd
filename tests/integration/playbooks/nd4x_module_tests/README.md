@@ -1595,6 +1595,11 @@ running a target directly with `ansible-playbook`, set
 `ANSIBLE_ROLES_PATH` so Ansible can find the target role and load its
 `nd4x_test_helpers` dependency.
 
+Ansible also needs to find the `cisco.nd` collection to run its resource
+modules and HTTPAPI plugin. To use a local checkout, expose it as
+`ansible_collections/cisco/nd` under a directory in `ANSIBLE_COLLECTIONS_PATH`.
+To check which copy Ansible finds, run `ansible-doc -t module cisco.nd.nd_rest`.
+
 Create a local wrapper playbook that includes the consumer target as a role.
 For example:
 
@@ -1623,8 +1628,9 @@ ansible-playbook \
 ```
 
 Including the consumer target as a role lets Ansible process its
-`meta/main.yml` dependency and discover `nd4x_test_helpers`. Use the same
-safety checks and destructive-test opt-ins documented for `ansible-test` runs.
+`meta/main.yml` or `meta/main.yaml` dependency and discover `nd4x_test_helpers`.
+Use the same safety checks and destructive-test opt-ins documented for
+`ansible-test` runs.
 
 ## Exact commands for current migrated targets
 
