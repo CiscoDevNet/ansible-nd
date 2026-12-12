@@ -319,7 +319,7 @@ class SwitchConfigModel(NDBaseModel):
     use_credential_for_write: bool = Field(
         default=False,
         alias="useCredentialForWrite",
-        description="Use the supplied discovery credential for LAN access and configuration deployment.",
+        description=("Set ND useCredentialForWrite for supported onboarding requests; " "the credential source depends on the selected operation path."),
     )
     # Optional fields with defaults
     auth_proto: SnmpV3AuthProtocol = Field(
@@ -334,7 +334,7 @@ class SwitchConfigModel(NDBaseModel):
     preserve_config: bool | None = Field(
         default=None,
         alias="preserveConfig",
-        description="Set to false for greenfield, true for brownfield deployment. Defaults to false unless the fabric requires true.",
+        description="Set to false for greenfield or true for brownfield deployment; the omitted default is derived from the fabric type.",
     )
     platform_type: PlatformType | None = Field(
         default=None,

@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from ansible.module_utils.common.parameters import remove_values
+
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     ValidationError,
 )
@@ -136,6 +138,48 @@ _REQUEST_ERRORS = (NDModuleError, TypeError, ValueError)
 _MODEL_ERRORS = (ValidationError, TypeError, ValueError)
 _OUTPUT_CONVERSION_ERRORS = (AttributeError, TypeError, ValueError)
 _FABRIC_OPERATION_ERRORS = (NDModuleError, SwitchOperationError, RuntimeError, TypeError, ValueError)
+_ACCEPTED_SWITCH_ACTIONS = frozenset(
+    (
+        "create",
+        "delete",
+        "update_role",
+        "bootstrap",
+        "preprovision",
+        "swap_serial",
+        "save_credentials",
+        "config_save",
+        "deploy_switches",
+        "deploy_config",
+        "rma",
+    )
+)
+
+
+def build_switch_failure_result(results: Results) -> dict[str, Any]:
+    """Return bounded, credential-safe evidence for accepted switch mutations.
+
+    ## Parameters
+
+    - `results`: Shared switch operation results.
+
+    ## Returns
+
+    - Failed module result retaining allowlisted successful mutations.
+    """
+    results.build_final_result()
+    final = results.final_result
+    accepted = [
+        {"action": row["action"], "sequence_number": row["sequence_number"], "changed": True}
+        for row in results.accepted_changes
+        if row.get("action") in _ACCEPTED_SWITCH_ACTIONS
+    ]
+    final.update(
+        failed=True,
+        changed=True in results.changed,
+        accepted_operations=accepted[:100],
+        accepted_operations_truncated=len(accepted) > 100,
+    )
+    return mask_password(final)
 
 
 @dataclass
@@ -149,6 +193,7 @@ class ApiCallSpec:
     diff: dict[str, Any] | None = None
     context: str = ""
     verbosity_level: int = 2
+    raise_on_failure: bool = False
 
 
 @dataclass
@@ -298,6 +343,21 @@ class SwitchServiceContext:
         """
         self.inventory_refresh_needed = True
 
+    def fail_with_accepted_changes(self, msg: str) -> None:
+        """Fail while retaining successful mutations accepted earlier in the run.
+
+        ## Parameters
+
+        - `msg`: Failure message returned to the Ansible task.
+
+        ## Returns
+
+        - None.
+        """
+        if not self.results.accepted_changes:
+            self.nd.module.fail_json(msg=msg)
+        self.nd.module.fail_json(msg=msg, **build_switch_failure_result(self.results))
+
     def api_call(
         self,
         spec: ApiCallSpec,
@@ -322,11 +382,14 @@ class SwitchServiceContext:
         except _REQUEST_ERRORS as e:
             msg = f"{spec.context}: {e}" if spec.context else str(e)
             self.log.error(msg)
-            self.nd.module.fail_json(msg=msg)
+            if spec.raise_on_failure:
+                raise SwitchOperationError(msg) from e
+            self.fail_with_accepted_changes(msg)
 
         response = self.nd.rest_send.response_current
         result = self.nd.rest_send.result_current
-        ApiDataChecker.check(response.get("DATA", {}), spec.context, self.log, self.nd.module.fail_json)
+        fail_callback = None if spec.raise_on_failure else self.fail_with_accepted_changes
+        ApiDataChecker.check(response.get("DATA", {}), spec.context, self.log, fail_callback)
 
         recorded_payload = mask_password(spec.payload)
         self.results.action = spec.action
@@ -343,7 +406,9 @@ class SwitchServiceContext:
         if not result.get("success"):
             msg = f"{spec.context} failed: {response}" if spec.context else f"API call failed: {response}"
             self.log.error(msg)
-            self.nd.module.fail_json(msg=msg)
+            if spec.raise_on_failure:
+                raise SwitchOperationError(msg)
+            self.fail_with_accepted_changes(msg)
 
         if spec.op_type.changes_state():
             self.mark_inventory_refresh_needed()
@@ -516,6 +581,36 @@ class SwitchDiffEngine:
     """Provide stateless validation and diff computation helpers."""
 
     @staticmethod
+    def _validation_error_message(exc: ValidationError) -> str:
+        """Return validation locations and messages without submitted values."""
+        try:
+            errors = exc.errors(
+                include_input=False,
+                include_context=False,
+                include_url=False,
+            )
+        except TypeError:
+            errors = exc.errors()
+        except AttributeError:
+            return "Invalid configuration"
+
+        details = []
+        for error in errors:
+            location = ".".join(str(part) for part in error.get("loc", ()))
+            detail = str(error.get("msg", "Invalid value"))
+            details.append(f"{location}: {detail}" if location else detail)
+        return "; ".join(details) or "Invalid configuration"
+
+    @staticmethod
+    def _redact_validation_message(nd: NDModule, message: str) -> str:
+        """Mask Ansible-registered secret values before logging or returning a failure."""
+        module = getattr(nd, "module", None)
+        no_log_values = getattr(module, "no_log_values", None)
+        if no_log_values is not None:
+            return remove_values(message, no_log_values)
+        return message
+
+    @staticmethod
     def validate_configs(
         config: dict[str, Any] | list[dict[str, Any]],
         state: str,
@@ -557,22 +652,27 @@ class SwitchDiffEngine:
                     cfg_for_validation.pop("role", None)
                 validated = SwitchConfigModel.model_validate(cfg_for_validation, context={"state": state})
                 validated_configs.append(validated)
-            except ValidationError as e:
-                # Model-level errors can include the whole switch config, including passwords.
-                error_detail = e.errors(include_input=False, include_context=False) if hasattr(e, "errors") else "Invalid switch configuration"
-                error_msg = f"Configuration validation failed for " f"config index {idx}: {error_detail}"
-                log.error(error_msg)
-                if hasattr(nd, "module"):
-                    nd.module.fail_json(msg=error_msg)
-                else:
-                    raise ValueError(error_msg) from None
-            except (TypeError, ValueError) as e:
-                error_msg = f"Configuration validation failed for " f"config index {idx}: {str(e)}"
-                log.error(error_msg)
-                if hasattr(nd, "module"):
-                    nd.module.fail_json(msg=error_msg)
-                else:
-                    raise ValueError(error_msg) from e
+            except ValidationError as exc:
+                error_detail = SwitchDiffEngine._validation_error_message(exc)
+                error_msg = SwitchDiffEngine._redact_validation_message(
+                    nd,
+                    f"Configuration validation failed for config index {idx}: {error_detail}",
+                )
+                log.error("%s", error_msg)
+                module = getattr(nd, "module", None)
+                if module is not None:
+                    module.fail_json(msg=error_msg)
+                raise ValueError(error_msg) from None
+            except (TypeError, ValueError) as exc:
+                error_msg = SwitchDiffEngine._redact_validation_message(
+                    nd,
+                    f"Configuration validation failed for config index {idx}: {exc}",
+                )
+                log.error("%s", error_msg)
+                module = getattr(nd, "module", None)
+                if module is not None:
+                    module.fail_json(msg=error_msg)
+                raise ValueError(error_msg) from None
 
         if not validated_configs:
             log.warning("No valid configurations found in input")
@@ -1320,7 +1420,7 @@ class SwitchFabricOps:
             if missing_fields:
                 msg = f"Switch missing required fields from discovery: " f"{', '.join(missing_fields)}. Cannot add to fabric."
                 log.error(msg)
-                nd.module.fail_json(msg=msg)
+                raise SwitchOperationError(msg)
 
             switch_role = switch_config.role if hasattr(switch_config, "role") else None
 
@@ -1371,6 +1471,7 @@ class SwitchFabricOps:
                 action="create",
                 op_type=OperationType.CREATE,
                 context=f"Bulk add switches to fabric '{self.ctx.fabric}' ({', '.join(serial_numbers)})",
+                raise_on_failure=True,
             )
         )
 
@@ -1697,7 +1798,6 @@ class SwitchFabricOps:
 
         - None.
         """
-        nd = self.ctx.nd
         log = self.ctx.log
         all_serials = [sn for sn, _cfg in spec.switch_actions]
         wait_sets = self._split_post_add_wait_sets(spec.switch_actions)
@@ -1722,7 +1822,7 @@ class SwitchFabricOps:
         if not success:
             msg = self._post_add_wait_failure_message(spec.context, spec.switch_actions)
             log.error(msg)
-            nd.module.fail_json(msg=msg)
+            self.ctx.fail_with_accepted_changes(msg)
 
         self.bulk_save_credentials(spec.switch_actions)
 
@@ -1734,7 +1834,7 @@ class SwitchFabricOps:
         except _FABRIC_OPERATION_ERRORS as e:
             msg = f"Failed to finalize (config-save/deploy) for " f"{spec.context} switches {all_serials}: {e}"
             log.error(msg)
-            nd.module.fail_json(msg=msg)
+            self.ctx.fail_with_accepted_changes(msg)
 
     @staticmethod
     def _requires_reload_observation(cfg: "SwitchConfigModel", platform_type: PlatformType) -> bool:
@@ -3081,22 +3181,67 @@ class NDSwitchResourceModule:
         """
         # Summary
 
-        Fail closed when an actionable existing switch reports a read-side-only
-        platform and the playbook omitted platform_type.
+        Fail closed when desired platform data conflicts with inventory or an
+        actionable existing switch reports a read-side-only platform.
         """
         for cfg in configs:
-            if cfg.platform_type is not None:
+            existing_switch = existing_by_ip.get(cfg.seed_ip)
+            if existing_switch is None:
                 continue
-            platform_type = self._inventory_platform_type(existing_by_ip.get(cfg.seed_ip))
-            if platform_type not in (PlatformType.SONIC, PlatformType.APIC):
-                continue
-            platform_value = getattr(platform_type, "value", platform_type)
+            self._validate_existing_platform_target(existing_switch, cfg)
+
+    def _validate_existing_platform_target(
+        self,
+        existing_switch: "SwitchDataModel",
+        cfg: "SwitchConfigModel" | None = None,
+    ) -> None:
+        """Validate one inventory-backed target before any switch write.
+
+        Inventory is authoritative for switches already managed by ND.  An
+        explicit conflicting desired platform must not be allowed to recast a
+        read-side SONiC or APIC record as a writable NX-OS switch.
+        """
+        inventory_platform = self._inventory_platform_type(existing_switch)
+        if inventory_platform is None:
+            return
+
+        desired_platform = cfg.platform_type if cfg is not None else None
+        inventory_value = getattr(inventory_platform, "value", inventory_platform)
+        desired_value = getattr(desired_platform, "value", desired_platform)
+        seed_ip = existing_switch.fabric_management_ip or (cfg.seed_ip if cfg is not None else "unknown")
+
+        if desired_platform is not None and desired_platform != inventory_platform:
             msg = (
-                f"Switch {cfg.seed_ip} reports platform_type '{platform_value}', which is not supported for switch write operations. "
-                "The module will not default this actionable existing switch to platform_type 'nx-os'."
+                f"Switch {seed_ip} reports platform_type '{inventory_value}', but config requests "
+                f"'{desired_value}'. Existing inventory is authoritative for switch write operations. "
+                "No switch changes were made."
             )
             self.log.error(msg)
             self.nd.module.fail_json(msg=msg)
+
+        if inventory_platform not in (PlatformType.SONIC, PlatformType.APIC):
+            return
+
+        msg = f"Switch {seed_ip} reports platform_type '{inventory_value}', which is not supported for switch write operations."
+        if cfg is not None and desired_platform is None:
+            msg += " The module will not default this actionable existing switch to platform_type 'nx-os'."
+        msg += " No switch changes were made."
+        self.log.error(msg)
+        self.nd.module.fail_json(msg=msg)
+
+    def _validate_removal_platforms(
+        self,
+        switches: list["SwitchDataModel"],
+        configs: list["SwitchConfigModel"] | None = None,
+    ) -> None:
+        """Validate every inventory target before a bulk removal can begin."""
+        config_by_ip = {cfg.seed_ip: cfg for cfg in configs or []}
+        unique_switches = {switch.switch_id or switch.fabric_management_ip: switch for switch in switches}
+        for switch in unique_switches.values():
+            self._validate_existing_platform_target(
+                switch,
+                config_by_ip.get(switch.fabric_management_ip),
+            )
 
     def _refine_onboarding_plan(self, plan: "SwitchPlan", existing_by_ip: dict[str, "SwitchDataModel"]) -> None:
         """Use bootstrap candidates to resume interrupted physical onboarding.
@@ -3159,6 +3304,36 @@ class NDSwitchResourceModule:
             + list(plan.role_updates)
         )
 
+    def _validate_normal_readd_credentials(self, plan: "SwitchPlan") -> None:
+        """Reject nested credentials that the normal re-add path cannot honor.
+
+        Reachable POAP and pre-provision mismatches are routed through shallow
+        discovery and the normal bulk-add endpoint. Those requests use the
+        top-level ``username`` and ``password``. Failing here prevents a later
+        state handler from deleting the existing switch before discovering that
+        an explicitly different nested credential cannot be used.
+
+        ## Raises
+
+        - Terminates the module through ``fail_json`` when a normal re-add has
+          an explicit nested discovery credential that differs from the
+          top-level credential.
+        """
+        for cfg in plan.normal_readd:
+            nested_config = cfg.poap if cfg.operation_type == "poap" else cfg.preprovision
+            if nested_config is None or nested_config.discovery_username is None:
+                continue
+            if (nested_config.discovery_username, nested_config.discovery_password) == (cfg.username, cfg.password):
+                continue
+            self.nd.module.fail_json(
+                msg=(
+                    f"Switch '{cfg.seed_ip}' requires a normal re-add, which uses "
+                    "config[].username and config[].password for discovery and import, "
+                    "but its nested discovery credentials are different. Align the "
+                    "credential pairs or omit the nested pair. No switch changes were made."
+                )
+            )
+
     def _build_check_mode_output(self) -> dict[str, Any]:
         """Build before/after/diff/changed output for check mode.
 
@@ -3211,19 +3386,43 @@ class NDSwitchResourceModule:
             adds: list[SwitchConfigModel] = (
                 list(plan.to_add) + list(plan.normal_readd) + list(plan.to_bootstrap) + list(plan.to_preprovision) + list(plan.to_swap) + list(plan.to_rma)
             )
+            normal_import_ids = {id(cfg) for cfg in list(plan.to_add) + list(plan.normal_readd)}
+            swap_ids = {id(cfg) for cfg in plan.to_swap}
+            rma_ids = {id(cfg) for cfg in plan.to_rma}
+            identity_replacement_ids = swap_ids | rma_ids
+            existing_by_ip = {sw.fabric_management_ip: sw for sw in self.before if sw.fabric_management_ip}
             recovery_ips = {cfg.seed_ip for cfg in plan.bootstrap_recovery}
             for cfg in adds:
                 try:
                     entry = cfg.to_config()
                     entry.pop("operation_type", None)
+                    if id(cfg) not in normal_import_ids:
+                        # preserveConfig is a bulk-add request control. POAP,
+                        # pre-provision, serial-swap, and RMA endpoints do not
+                        # receive it, so do not imply otherwise in check mode.
+                        entry.pop("preserve_config", None)
+                    if id(cfg) in swap_ids:
+                        # Serial swap retains the placeholder's write-credential
+                        # policy and omits useCredentialForWrite from its request.
+                        entry.pop("use_credential_for_write", None)
+                    existing_switch = existing_by_ip.get(cfg.seed_ip)
+                    old_serial = None
+                    if existing_switch is not None:
+                        old_serial = existing_switch.serial_number or existing_switch.switch_id
+                    if id(cfg) in swap_ids:
+                        entry["old_serial"] = old_serial or cfg.preprovision.serial_number
+                        entry["new_serial"] = cfg.poap.serial_number
+                    elif id(cfg) in rma_ids and cfg.rma:
+                        entry["old_switch_id"] = old_serial
+                        entry["new_switch_id"] = cfg.rma[0].new_serial_number
                     entry["password"] = "<password>"
-                    entry["_action"] = "updated" if cfg.seed_ip in recovery_ips else "added"
+                    entry["_action"] = "updated" if id(cfg) in identity_replacement_ids or cfg.seed_ip in recovery_ips else "added"
                     diff_list.append(entry)
                 except _OUTPUT_CONVERSION_ERRORS as exc:
                     self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, exc)
 
-            # Switches whose role would be updated (overridden/replaced)
-            for cfg in list(plan.to_update) + list(plan.role_updates):
+            # Normal switches that would be removed and re-added.
+            for cfg in plan.to_update:
                 try:
                     entry = cfg.to_config()
                     entry.pop("operation_type", None)
@@ -3233,6 +3432,18 @@ class NDSwitchResourceModule:
                 except _OUTPUT_CONVERSION_ERRORS as exc:
                     self.log.warning("check_mode diff: could not convert %s: %s", cfg.seed_ip, exc)
 
+            # Existing POAP/swap identities with role drift use only the
+            # switch-role endpoint. Do not preview unrelated onboarding fields.
+            for cfg in plan.role_updates:
+                role = cfg.role
+                diff_list.append(
+                    {
+                        "seed_ip": cfg.seed_ip,
+                        "role": getattr(role, "value", str(role)) if role else None,
+                        "_action": "updated",
+                    }
+                )
+
             # Simulate the post-operation inventory for "after":
             #   start from before, remove deletions, add additions as stubs
             deleted_ips = {sw.fabric_management_ip for sw in deleted_sws}
@@ -3241,6 +3452,10 @@ class NDSwitchResourceModule:
                 if cfg.seed_ip in recovery_ips:
                     # Import recovery keeps the already replaced physical
                     # identity; it does not add a second inventory record.
+                    continue
+                if id(cfg) in identity_replacement_ids and cfg.seed_ip in existing_by_ip:
+                    # Serial swap and RMA replace the identity of the existing
+                    # switch at this management IP; they do not add inventory.
                     continue
                 # Mirror the format produced by _inventory_to_config_list — no
                 # poap/preprovision sub-blocks since those reflect the user's
@@ -3254,14 +3469,18 @@ class NDSwitchResourceModule:
                     "password": "<password>",
                 }
                 platform_type = getattr(cfg, "platform_type", None)
-                preserve_config = getattr(cfg, "preserve_config", None)
                 if platform_type is not None:
                     entry["platform_type"] = getattr(platform_type, "value", str(platform_type))
-                if preserve_config is not None:
-                    entry["preserve_config"] = preserve_config
+                if id(cfg) in normal_import_ids:
+                    preserve_config = getattr(cfg, "preserve_config", None)
+                    if preserve_config is not None:
+                        entry["preserve_config"] = preserve_config
                 after_list.append(entry)
             # Apply role updates in-place
-            update_role_map = {cfg.seed_ip: cfg for cfg in list(plan.to_update) + list(plan.role_updates) + list(plan.bootstrap_recovery)}
+            update_role_map = {
+                cfg.seed_ip: cfg
+                for cfg in list(plan.to_update) + list(plan.role_updates) + list(plan.bootstrap_recovery) + list(plan.to_swap) + list(plan.to_rma)
+            }
             for entry in after_list:
                 ip = entry.get("seed_ip")
                 if ip in update_role_map:
@@ -3460,9 +3679,16 @@ class NDSwitchResourceModule:
         self._plan = plan
         existing_by_ip = self.inventory.by_ip()
         self._refine_onboarding_plan(plan, existing_by_ip)
+        self._validate_normal_readd_credentials(plan)
         self._apply_existing_platform_types(plan, existing_by_ip)
         capability_configs = self._capability_validation_configs(plan)
         self._validate_actionable_existing_platforms(capability_configs, existing_by_ip)
+        removal_targets: list[SwitchDataModel] = []
+        if self.state in ("replaced", "overridden"):
+            removal_targets.extend(plan.to_delete_existing)
+        if self.state == "overridden":
+            removal_targets.extend(plan.to_delete)
+        self._validate_removal_platforms(removal_targets, proposed_config)
         self._validate_fabric_capabilities(capability_configs)
 
         # --- Single combined discovery pass -------------------------------------
@@ -3651,9 +3877,11 @@ class NDSwitchResourceModule:
     ) -> list[tuple[str, "SwitchConfigModel"]]:
         """Shared credential-group → bulk_add → migration → post-processing logic.
 
-        Groups ``add_configs`` by credentials, runs ``bulk_add`` for each group,
-        appends migration-mode switches, and executes post-add processing
-        (wait, credentials, roles, finalize).
+        Groups ``add_configs`` by credentials and submits each ``bulk_add``.
+        Successful runs retain one combined post-add pass. If a later group
+        fails, already accepted groups complete post-add processing before the
+        original add failure is returned. Migration-mode switches join only
+        the all-success pass.
 
         ## Parameters
 
@@ -3668,6 +3896,7 @@ class NDSwitchResourceModule:
         - List of ``(serial_number, SwitchConfigModel)`` pairs that were processed.
         """
         switch_actions: list[tuple[str, SwitchConfigModel]] = []
+        add_failure: SwitchOperationError | None = None
         have_migration = bool(spec.plan.migration_mode)
 
         if spec.add_configs and spec.discovered_data:
@@ -3682,29 +3911,46 @@ class NDSwitchResourceModule:
                         [cfg.seed_ip for cfg in group_switches],
                     )
                     continue
-                self.fabric_ops.bulk_add(
-                    BulkAddSpec(
-                        switches=pairs,
-                        username=username,
-                        password=password,
-                        auth_proto=auth_proto,
-                        platform_type=platform_type,
-                        preserve_config=preserve_config,
-                        use_credential_for_write=use_credential_for_write,
+                try:
+                    self.fabric_ops.bulk_add(
+                        BulkAddSpec(
+                            switches=pairs,
+                            username=username,
+                            password=password,
+                            auth_proto=auth_proto,
+                            platform_type=platform_type,
+                            preserve_config=preserve_config,
+                            use_credential_for_write=use_credential_for_write,
+                        )
                     )
-                )
+                except SwitchOperationError as exc:
+                    add_failure = exc
+                    break
                 for cfg, disc in pairs:
                     sn = disc.get("serialNumber")
                     if sn:
-                        switch_actions.append((sn, cfg))
+                        action = (sn, cfg)
+                        switch_actions.append(action)
                         self._log_operation("add", cfg.seed_ip)
                         self.sent_adds.append(cfg)
+
+        if add_failure is not None:
+            if switch_actions:
+                self.fabric_ops.post_add_processing(
+                    PostAddProcessingSpec(
+                        switch_actions=switch_actions,
+                        wait_utils=self.wait_utils,
+                        context=spec.context,
+                    )
+                )
+            self.ctx.fail_with_accepted_changes(str(add_failure))
 
         # Migration-mode switches — no add needed, but role + finalize applies
         for cfg in spec.plan.migration_mode:
             sw = spec.existing_by_ip.get(cfg.seed_ip)
             if sw and sw.switch_id:
-                switch_actions.append((sw.switch_id, cfg))
+                action = (sw.switch_id, cfg)
+                switch_actions.append(action)
                 self._log_operation("migrate", cfg.seed_ip)
                 self.sent_adds.append(cfg)
 
@@ -4243,6 +4489,8 @@ class NDSwitchResourceModule:
             self.log.info("No switches to delete")
             self.msg = "No switches to delete - fabric already matches desired config"
             return
+
+        self._validate_removal_platforms(switches_to_delete, proposed_config)
 
         # Check mode
         if self.nd.module.check_mode:

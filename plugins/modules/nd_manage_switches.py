@@ -21,7 +21,7 @@ description:
 - Uses Pydantic model validation for switch configurations.
 - Provides state-based operations with intelligent diff calculation.
 - Check mode observes complete POAP candidate scope to forecast interrupted import recovery without polling or changes.
-- Candidate wait failures preserve accepted earlier changes; a mixed request is not automatically rolled back.
+- Failures after an accepted switch mutation preserve the earlier change evidence; a mixed request is not automatically rolled back.
 options:
     fabric:
         description:
@@ -105,7 +105,8 @@ options:
             auth_proto:
                 description:
                 - SNMP authentication protocol to use.
-                - For POAP and RMA, should be C(MD5).
+                - For POAP, pre-provision, serial-swap, and RMA operations,
+                  this must be C(MD5).
                 type: str
                 default: MD5
                 choices: ['MD5', 'SHA', 'MD5_DES', 'MD5_AES', 'SHA_DES', 'SHA_AES', 'SHA_AES_256', 'SHA_224',
@@ -114,7 +115,8 @@ options:
             username:
                 description:
                 - Login username for the switch.
-                - For POAP and RMA, should be C(admin).
+                - For POAP, pre-provision, serial-swap, and RMA operations,
+                  this must be C(admin).
                 type: str
             password:
                 description:
@@ -122,8 +124,21 @@ options:
                 type: str
             use_credential_for_write:
                 description:
-                - Use the supplied discovery credential for LAN access and configuration deployment.
+                - Request that ND use the discovery credential supplied by the selected
+                  onboarding request for LAN access and configuration deployment.
                 - Supported for normal discovery, POAP, pre-provision, and RMA operations.
+                - Normal discovery and normal re-add requests use the top-level
+                  C(username) and C(password). Direct POAP, pre-provision, and RMA
+                  requests send their nested C(discovery_username) and
+                  C(discovery_password) when that pair is provided. When it is
+                  omitted, no separate nested discovery pair is sent.
+                - A reachable POAP or pre-provision mismatch can require a normal
+                  re-add. If its explicit nested discovery credential differs from
+                  the top-level pair, the module fails before discovery or removal
+                  because the normal re-add endpoint cannot honor the nested pair.
+                - After normal add, POAP, and RMA processing, the module stores the
+                  top-level credential through the switch-credential endpoint before
+                  optional configuration save and deployment.
                 - Serial-swap operations do not support this option. An explicit C(true)
                   value is rejected for a swap.
                 type: bool
@@ -152,10 +167,14 @@ options:
             preserve_config:
                 description:
                 - Set to C(false) for greenfield deployment, C(true) for brownfield.
-                - When omitted, defaults to C(false), except for External and
-                  Inter-Fabric Connectivity fabrics, which require C(true).
-                - With C(false), ND removes existing switch configuration except
-                  management configuration immediately after import.
+                - When omitted, defaults to C(true) for AI VXLAN iBGP, External,
+                  and Inter-Fabric Connectivity fabrics. It defaults to C(false)
+                  for Campus VXLAN, Data Center VXLAN iBGP/eBGP, AI VXLAN eBGP,
+                  and AI Routed fabrics.
+                - For normal imports and normal re-adds, C(false) makes ND remove
+                  existing switch configuration except management configuration
+                  immediately after import. POAP, pre-provision, serial-swap, and
+                  RMA request payloads do not include this control.
                 - Supported explicit values depend on the target fabric type. See
                   C(notes).
                 type: bool
@@ -163,6 +182,8 @@ options:
                 description:
                 - Platform type of the switch.
                 - When omitted for add operations, the module uses C(nx-os).
+                - For a switch already in inventory, an explicit value must
+                  match the platform reported by ND.
                 - Supported values depend on the target fabric type. See C(notes).
                 type: str
                 choices:
@@ -335,6 +356,9 @@ notes:
   against the resolved fabric type for configurations that require discovery or
   write operations. Existing idempotent switches are not rejected only because
   onboarding-only options were omitted.
+- Existing SONiC and APIC inventory entries are available through O(state=gathered)
+  but are read-only. The module rejects role changes, replacement, targeted
+  deletion, and override cleanup for those entries before issuing a removal.
 - Supported fabric families are Data Center VXLAN iBGP/eBGP, AI VXLAN
   iBGP/eBGP, AI Routed, Campus VXLAN, and External and Inter-Fabric
   Connectivity.
@@ -352,9 +376,20 @@ notes:
 - When C(preserve_config) is omitted, the module derives C(false) for Campus,
   Data Center VXLAN iBGP/eBGP, AI VXLAN eBGP, and AI Routed fabrics. It derives
   C(true) for AI VXLAN iBGP and External and Inter-Fabric Connectivity fabrics.
-- AI VXLAN iBGP/eBGP supports C(leaf), C(spine), C(border),
+- Data Center VXLAN iBGP greenfield onboarding with C(preserve_config=false)
+  supports C(leaf), C(spine), C(border), C(border_spine), C(border_gateway),
+  C(border_gateway_spine), C(super_spine), C(border_super_spine),
+  C(border_gateway_super_spine), and C(tor). Brownfield onboarding with
+  C(preserve_config=true) rejects all three Super Spine roles. Brownfield ToR
+  onboarding is supported only as an incremental import into an existing
+  Data Center VXLAN iBGP fabric.
+- AI VXLAN eBGP and AI VXLAN iBGP greenfield onboarding with
+  C(preserve_config=false) support C(leaf), C(spine), C(border),
   C(border_gateway), C(border_gateway_spine), C(super_spine),
   C(border_super_spine), C(border_gateway_super_spine), and C(tor) roles.
+- AI VXLAN iBGP brownfield onboarding with C(preserve_config=true) supports
+  C(leaf), C(spine), C(border), C(border_spine), C(border_gateway), and
+  C(border_gateway_spine). It rejects C(tor) and all three Super Spine roles.
 - AI Routed supports C(leaf), C(spine), C(border), C(super_spine), and
   C(border_super_spine) roles.
 - Campus VXLAN supports C(leaf), C(spine), and C(border) roles for IOS-XE switches
@@ -567,7 +602,7 @@ api_payload:
   sample:
     - switches:
         - switchRole: leaf
-          preserveConfig: false
+      preserveConfig: false
 api_response:
   description: Raw normalized REST responses returned by ND.
   returned: with verbosity C(-vvv) or C(output_level=debug)
@@ -602,9 +637,9 @@ api_metadata:
       state: merged
 accepted_operations:
   description:
-  - Nonsecret summaries of registered successful changes preserved when a later bootstrap candidate wait fails.
+  - Nonsecret summaries of registered successful changes preserved when a later switch operation or bootstrap candidate wait fails.
   - Contains at most 100 entries. This records accepted operations, not verified final controller state or rollback.
-  returned: on bootstrap candidate wait failure
+  returned: on failure after one or more registered switch mutations were accepted
   type: list
   elements: dict
   sample:
@@ -613,7 +648,7 @@ accepted_operations:
       changed: true
 accepted_operations_truncated:
   description: Whether additional accepted-operation summaries exceed the 100-entry diagnostic bound.
-  returned: on bootstrap candidate wait failure
+  returned: with C(accepted_operations)
   type: bool
   sample: false
 bootstrap_wait_failure:
@@ -651,6 +686,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.co
 from ansible_collections.cisco.nd.plugins.module_utils.manage_switches.nd_switch_resources import (
     BootstrapWaitError,
     NDSwitchResourceModule,
+    build_switch_failure_result,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.nd_v2 import (
     NDModule,
@@ -659,37 +695,11 @@ from ansible_collections.cisco.nd.plugins.module_utils.nd_v2 import (
 )
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
 
-_ACCEPTED_SWITCH_ACTIONS = frozenset(
-    (
-        "create",
-        "delete",
-        "update_role",
-        "bootstrap",
-        "preprovision",
-        "swap_serial",
-        "save_credentials",
-        "config_save",
-        "deploy_switches",
-        "deploy_config",
-        "rma",
-    )
-)
-
 
 def _fail_bootstrap_wait(module, results, error):
     """Retain accepted results at the real Ansible termination boundary."""
-    results.build_final_result()
-    final = results.final_result
-    accepted = [
-        {"action": row["action"], "sequence_number": row["sequence_number"], "changed": True}
-        for row in results.accepted_changes
-        if row.get("action") in _ACCEPTED_SWITCH_ACTIONS
-    ]
+    final = build_switch_failure_result(results)
     final.update(
-        failed=True,
-        changed=True in results.changed,
-        accepted_operations=accepted[:100],
-        accepted_operations_truncated=len(accepted) > 100,
         bootstrap_wait_failure=error.to_dict(),
     )
     module.fail_json(msg=str(error), **final)
