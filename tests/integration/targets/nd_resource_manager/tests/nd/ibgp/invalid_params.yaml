@@ -46,14 +46,14 @@
           - invalid_pool_name.msg is search("INSTANCE_ID")
 
 
-    - name: iBGP delta pools - Dynamic CIDR pool name is unsupported outside eBGP
+    - name: iBGP delta pools - CIDR pool prefix is out of range
       cisco.nd.nd_manage_resource_manager:
         state: merged
         fabric_name: "{{ ansible_it_fabric }}"
         config:
           - entity_name: "ibgp_invalid_dynamic_{{ ansible_sno_1 }}~{{ intf_1_3 }}~{{ ansible_sno_2 }}~{{ intf_1_3 }}"
             pool_type: "SUBNET"
-            pool_name: "10.4.99.0/30"
+            pool_name: "10.4.99.0/33"
             scope_type: "link"
             switches:
               - "{{ ansible_switch1 }}"
@@ -67,7 +67,7 @@
           - invalid_dynamic_pool_name is failed
           - invalid_dynamic_pool_name.msg is defined
           - invalid_dynamic_pool_name.msg is search("Unsupported pool_name")
-          - invalid_dynamic_pool_name.msg is search("10.4.99.0/30")
+          - invalid_dynamic_pool_name.msg is search("10.4.99.0/33")
 
     - name: iBGP gathered filters - Unsupported property
       cisco.nd.nd_manage_resource_manager:

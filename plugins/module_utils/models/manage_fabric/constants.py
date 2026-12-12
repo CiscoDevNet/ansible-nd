@@ -14,7 +14,7 @@ FABRIC_SUPPORTED_POOLS
 FABRIC_DYNAMIC_POOL_PATTERNS
     Maps each FabricTypeEnum to a tuple of compiled regex patterns that match
     dynamically-named pools (e.g. user-supplied IPv4/IPv6 CIDR pool names).
-    Only FabricTypeEnum.VXLAN_EBGP currently has dynamic pool patterns.
+    Data Center and AI Data Center VXLAN use CIDR-named pools for numbered links.
 
 FABRIC_TYPE_STRING_MAP
     Maps string fabric type values ("vxlanIbgp", "vxlanEbgp", etc.) to their
@@ -42,8 +42,9 @@ To check whether *pool_name* is supported for *fabric_type* (enum or string)::
     is_supported = is_pool_supported("vxlanEbgp", pool_name)
 """
 
-import re
 import logging
+import re
+from ipaddress import ip_network
 from typing import Union
 
 from .enums import FabricTypeEnum
@@ -66,6 +67,8 @@ __all__ = [
 # dynamic pools) are intentionally excluded here; use FABRIC_DYNAMIC_POOL_PATTERNS
 # for those.
 # =============================================================================
+_AI_VXLAN_UNDERLAY_POOLS = frozenset({"ANYCAST_RP_IP_POOL", "LOOPBACK0_IP_POOL", "LOOPBACK1_IP_POOL", "SUBNET"})
+
 FABRIC_SUPPORTED_POOLS: dict[FabricTypeEnum, frozenset[str]] = {
     FabricTypeEnum.VXLAN_IBGP: frozenset(
         {
@@ -124,6 +127,8 @@ FABRIC_SUPPORTED_POOLS: dict[FabricTypeEnum, frozenset[str]] = {
             "vrfVlan",
         }
     ),
+    FabricTypeEnum.AIML_VXLAN_IBGP: _AI_VXLAN_UNDERLAY_POOLS,
+    FabricTypeEnum.AIML_VXLAN_EBGP: _AI_VXLAN_UNDERLAY_POOLS,
     FabricTypeEnum.EXTERNAL_CONNECTIVITY: frozenset(
         {
             "DCI subnet pool",
@@ -152,8 +157,8 @@ FABRIC_SUPPORTED_POOLS: dict[FabricTypeEnum, frozenset[str]] = {
 # FABRIC_DYNAMIC_POOL_PATTERNS
 # Maps each FabricTypeEnum to a tuple of compiled regex patterns matching
 # dynamically-named (user-supplied) pool names such as bare IPv4/IPv6 CIDR
-# blocks. Only FabricTypeEnum.VXLAN_EBGP has dynamic pool patterns; all other
-# fabric types return an empty tuple.
+# blocks. Resource Manager puts a numbered link's endpoint allocations in a
+# pool named for the link subnet.
 #
 # Patterns:
 #   _IPV4_CIDR_RE  - Matches IPv4 CIDR notation, e.g. "10.4.0.0/30"
@@ -162,12 +167,13 @@ FABRIC_SUPPORTED_POOLS: dict[FabricTypeEnum, frozenset[str]] = {
 _IPV4_CIDR_RE: re.Pattern[str] = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$")
 _IPV6_CIDR_RE: re.Pattern[str] = re.compile(r"^([0-9a-fA-F]*:)+[0-9a-fA-F]*\/\d{1,3}$")
 
+_CIDR_POOL_PATTERNS = (_IPV4_CIDR_RE, _IPV6_CIDR_RE)
+
 FABRIC_DYNAMIC_POOL_PATTERNS: dict[FabricTypeEnum, tuple[re.Pattern[str], ...]] = {
-    FabricTypeEnum.VXLAN_IBGP: (),
-    FabricTypeEnum.VXLAN_EBGP: (
-        _IPV4_CIDR_RE,
-        _IPV6_CIDR_RE,
-    ),
+    FabricTypeEnum.VXLAN_IBGP: _CIDR_POOL_PATTERNS,
+    FabricTypeEnum.VXLAN_EBGP: _CIDR_POOL_PATTERNS,
+    FabricTypeEnum.AIML_VXLAN_IBGP: _CIDR_POOL_PATTERNS,
+    FabricTypeEnum.AIML_VXLAN_EBGP: _CIDR_POOL_PATTERNS,
     FabricTypeEnum.EXTERNAL_CONNECTIVITY: (),
 }
 
@@ -179,6 +185,8 @@ FABRIC_DYNAMIC_POOL_PATTERNS: dict[FabricTypeEnum, tuple[re.Pattern[str], ...]] 
 FABRIC_TYPE_STRING_MAP: dict[str, FabricTypeEnum] = {
     "vxlanIbgp": FabricTypeEnum.VXLAN_IBGP,
     "vxlanEbgp": FabricTypeEnum.VXLAN_EBGP,
+    "aimlVxlanIbgp": FabricTypeEnum.AIML_VXLAN_IBGP,
+    "aimlVxlanEbgp": FabricTypeEnum.AIML_VXLAN_EBGP,
     "externalConnectivity": FabricTypeEnum.EXTERNAL_CONNECTIVITY,
 }
 
@@ -244,8 +252,8 @@ def is_pool_supported(
     """
     Check whether a pool name is supported for a given fabric type.
 
-    Supports both exact-match (standard named pools) and regex-match (dynamic
-    IP-address pools) for the given fabric_type.
+    Supports standard named pools and dynamic pools with valid CIDR names for
+    the given fabric type. Validation preserves the pool name sent to ND.
 
     Args:
         fabric_type: FabricTypeEnum or string value ("vxlanIbgp", "vxlanEbgp",
@@ -262,11 +270,10 @@ def is_pool_supported(
         return True
 
     patterns = get_dynamic_patterns(fabric_type)
-    dynamic = any(p.match(pool_name) for p in patterns)
-    LOGGER.debug(
-        "is_pool_supported: dynamic_match=%s for pool_name=%s using pattern_count=%s",
-        dynamic,
-        pool_name,
-        len(patterns),
-    )
-    return dynamic
+    if not any(pattern.fullmatch(pool_name) for pattern in patterns):
+        return False
+    try:
+        ip_network(pool_name, strict=False)
+    except ValueError:
+        return False
+    return True
