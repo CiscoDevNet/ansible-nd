@@ -151,9 +151,10 @@ class NetworkStateMachine:
             current_network_name_set = set(current_network_names)
             desired_network_name_set = set(desired_network_names)
             current_desired_network_names = [network_name for network_name in desired_network_names if network_name in current_network_name_set]
-            if state in ("overridden", "staged"):
+            detach_omitted = state == "overridden" or (state == "staged" and module_args.get("staged_attachment_scope") != "listed")
+            if detach_omitted:
                 attachment_query_network_names = current_network_names
-            elif state == "replaced" or desired_attachments:
+            elif state in ("replaced", "staged") or desired_attachments:
                 attachment_query_network_names = current_desired_network_names
             else:
                 attachment_query_network_names = []
@@ -202,7 +203,7 @@ class NetworkStateMachine:
             manager.validate_planned_attachments(module_args, strategy, post_plan.get("payloads", []))
 
             pre_delete_traces: list[dict[str, Any]] = []
-            if state in ("overridden", "staged"):
+            if detach_omitted:
                 omitted_network_names = [network_name for network_name in current_network_names if network_name not in desired_network_name_set]
                 pre_delete_traces = self._prepare_overridden_deletions(
                     module_args,

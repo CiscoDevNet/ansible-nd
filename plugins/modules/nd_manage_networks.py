@@ -56,16 +56,26 @@ options:
       - V(gathered) returns current Network state.
       - V(staged) uses V(replaced) definition semantics for listed Networks,
         so omitted definition properties can be reset to their defaults.
-      - V(staged) uses fabric-wide V(overridden) attachment scope. Attachments
-        not present in the desired config are detached, but Network definitions
-        are retained.
+      - V(staged) uses fabric-wide V(overridden) attachment scope by default.
+        Use O(staged_attachment_scope=listed) to preserve attachments on unlisted Networks.
+        Staged detachment never removes Network definitions.
       - V(staged) always skips deployment. Item-level C(deploy=true) is ignored;
         deploy staged changes later with a deployment workflow.
       - V(staged) with C(config=[]) stages detachment of every current Network
-        attachment while retaining all Network definitions.
+        attachment with O(staged_attachment_scope=fabric), or does nothing with O(staged_attachment_scope=listed).
     type: str
     choices: [ merged, replaced, overridden, deleted, gathered, staged ]
     default: merged
+  staged_attachment_scope:
+    description:
+      - Controls which Networks are considered for attachment reconciliation in O(state=staged).
+      - V(fabric) stages detachment of attachments omitted from the full desired fabric configuration.
+      - V(listed) stages attachment changes only for Networks named in O(config). Other Networks and their attachments remain unchanged.
+      - For a listed Network, omit C(attach) or set C(attach=[]) to stage detachment from all switches.
+      - This option does not change definition reconciliation or trigger deployment. V(listed) is only valid with O(state=staged).
+    type: str
+    choices: [ fabric, listed ]
+    default: fabric
   config_actions:
     description:
       - Controls optional deployment after Network changes.
@@ -675,6 +685,16 @@ EXAMPLES = r"""
             interfaces:
               - interface_range: Ethernet1/11
                 mode: trunk
+
+- name: Stage removal of a switch from one Network without touching other Networks
+  cisco.nd.nd_manage_networks:
+    fabric_name: fab1
+    state: staged
+    staged_attachment_scope: listed
+    config:
+      - network_name: Network_BLUE
+        attach:
+          - ip_address: 192.0.2.10
 """
 RETURN = r"""
 network_staging_effects:
@@ -682,6 +702,7 @@ network_staging_effects:
     - Compact request-bound effect scope for V(staged), independent of output verbosity.
     - Reports affected whole switches from accepted attachment writes and changed Network definitions using existing native observations.
     - C(complete=true) requires successful non-check-mode execution, complete snapshots and bounded known effects.
+    - O(staged_attachment_scope=listed) reports C(observed_scope=listed_staged_attachments) and cannot produce a complete fabric-wide receipt.
     - Custom or dynamic effects, incomplete observations and unknown switch identities require the caller to use full reconciliation.
     - This receipt describes staging effects and does not prove deployment or successful completion of the caller's whole run.
   type: dict
@@ -900,6 +921,7 @@ def main():
             default="merged",
             choices=["merged", "replaced", "overridden", "deleted", "gathered", "staged"],
         ),
+        staged_attachment_scope=dict(type="str", default="fabric", choices=["fabric", "listed"]),
         config=dict(
             type="list",
             elements="dict",

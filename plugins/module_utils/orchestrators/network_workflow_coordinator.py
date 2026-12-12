@@ -94,7 +94,13 @@ class NetworkWorkflowCoordinator:
         # defaults/aliases and before CRUD temporarily substitutes module.params.
         params = getattr(module, "params", {})
         self._network_staging_request_sha256 = (
-            network_staging_request_digest(params.get("fabric_name"), "staged", params.get("config"), params.get("config_actions"))
+            network_staging_request_digest(
+                params.get("fabric_name"),
+                "staged",
+                params.get("config"),
+                params.get("config_actions"),
+                staged_attachment_scope=params.get("staged_attachment_scope"),
+            )
             if params.get("state") == "staged"
             else None
         )
@@ -133,6 +139,8 @@ class NetworkWorkflowCoordinator:
         Returns a result dict suitable for module.exit_json(**result).
         """
         module_args: dict = dict(self.module.params)
+        if module_args.get("staged_attachment_scope") == "listed" and module_args.get("state") != "staged":
+            raise NDStateMachineError("staged_attachment_scope=listed requires state=staged.")
         self._resolve_config_actions(module_args)
         if self.strategy is None:
             self.strategy = self._resolve_strategy(module_args)

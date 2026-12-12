@@ -1,7 +1,7 @@
 # Copyright: (c) 2026, Mike Wiebe (@mikewiebe)
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
-"""Public workflow replacements must reject bad ports before any mutation."""
+"""Public Network attachment planning and scope regressions."""
 
 from copy import deepcopy
 import json
@@ -28,7 +28,8 @@ class ArgumentModule(basic.AnsibleModule):
 
 
 class Controller:
-    def __init__(self, reject, reject_peer=False, *, missing_peer=False, adding_port=False):
+    def __init__(self, reject, reject_peer=False, *, missing_peer=False, adding_port=False, fabric_type="vxlanIbgp"):
+        self.fabric_type = fabric_type
         self.reject = reject
         self.reject_peer = reject_peer
         self.calls = []
@@ -38,7 +39,7 @@ class Controller:
                 "networkName": name,
                 "networkId": network_id,
                 "networkMode": "layer2",
-                "networkType": "vxlanIbgp",
+                "networkType": fabric_type,
                 "vrfName": "NA",
                 "vlanId": vlan,
                 "networkStatus": "deployed",
@@ -78,7 +79,7 @@ class Controller:
         body = deepcopy(sender.payload)
         self.calls.append({"method": method, "path": uri, "body": body})
         if method == "GET" and uri.endswith("/fabrics/MAIN"):
-            data = {"name": "MAIN", "category": "fabric", "management": {"type": "vxlanIbgp"}}
+            data = {"name": "MAIN", "category": "fabric", "management": {"type": self.fabric_type}}
         elif method == "GET" and uri.endswith("/fabrics"):
             data = {"fabrics": []}
         elif method == "GET" and uri.endswith("/switches"):
@@ -168,6 +169,10 @@ def invoke(monkeypatch, state, *, reject=False, reject_peer=False, check=False, 
                 "attach": [{"ip_address": "192.0.2.1", "interfaces": [{"mode": "trunk", "interface_range": "Ethernet1/3"}]}],
             }
         )
+    return controller, run_module(monkeypatch, controller, state, config, check=check)
+
+
+def run_module(monkeypatch, controller, state, config, *, check=False, **options):
     args = {
         "host": "offline.invalid",
         "username": "fixture",
@@ -176,6 +181,7 @@ def invoke(monkeypatch, state, *, reject=False, reject_peer=False, check=False, 
         "state": state,
         "config": config,
         "_ansible_check_mode": check,
+        **options,
     }
     monkeypatch.setattr(basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
     if hasattr(basic, "_ANSIBLE_PROFILE"):
@@ -191,7 +197,7 @@ def invoke(monkeypatch, state, *, reject=False, reject_peer=False, check=False, 
         monkeypatch.setattr(nd_manage_networks, "setup_logging", lambda *_args, **_kwargs: None)
     with pytest.raises(ModuleFinished) as finished:
         nd_manage_networks.main()
-    return controller, finished.value.result
+    return finished.value.result
 
 
 @pytest.mark.parametrize("state", ["staged", "replaced", "overridden"])
@@ -284,3 +290,77 @@ def test_existing_and_new_network_plans_share_one_attach_post(monkeypatch):
         ("BLUE", "S2", True),
         ("NEW", "S1", True),
     }
+
+
+@pytest.fixture
+def external_controller():
+    controller = Controller(False, fabric_type="externalConnectivity")
+    for row in controller.attachments:
+        row.pop("peerSwitchId", None)
+        row["interfaces"] = []
+    controller.attachments[-1]["switchId"] = "S2"
+    return controller
+
+
+def _assert_staging_writes(controller, expected):
+    writes = [call for call in controller.calls if call["method"] != "GET" and not call["path"].endswith(("/query", "/validateInterfaces"))]
+    assert all(call["method"] == "POST" and call["path"].endswith("/networkAttachments") for call in writes)
+    assert {(row["networkName"], row["switchId"], row["attach"]) for call in writes for row in call["body"]["attachments"]} == expected
+
+
+def test_listed_staging_detaches_one_switch_and_preserves_unlisted_network(monkeypatch, external_controller):
+    controller = external_controller
+    config = [{"network_name": "BLUE", "attach": [{"ip_address": "192.0.2.1"}]}]
+    baseline = deepcopy(controller.attachments)
+    definitions = deepcopy(controller.definitions)
+
+    preview = run_module(monkeypatch, controller, "staged", config, check=True, staged_attachment_scope="listed")
+    assert not preview.get("failed"), preview
+    assert preview["changed"]
+    _assert_staging_writes(controller, set())
+    assert controller.attachments == baseline
+    controller.calls.clear()
+
+    result = run_module(monkeypatch, controller, "staged", config, staged_attachment_scope="listed")
+    assert not result.get("failed"), result
+    assert result["changed"]
+    _assert_staging_writes(controller, {("BLUE", "S2", False)})
+    assert [row["attach"] for row in controller.attachments] == [True, False, True]
+    assert controller.attachments[2] == baseline[2]
+    assert controller.definitions == definitions
+    assert all(call["body"]["networkNames"] == ["BLUE"] for call in controller.calls if call["path"].endswith("/networkAttachments/query"))
+    assert result["network_staging_effects"]["complete"] is False
+    assert result["network_staging_effects"]["observed_scope"] == "listed_staged_attachments"
+
+    controller.calls.clear()
+    repeat = run_module(monkeypatch, controller, "staged", config, staged_attachment_scope="listed")
+    assert not repeat.get("failed"), repeat
+    assert repeat["changed"] is False
+    _assert_staging_writes(controller, set())
+    assert controller.attachments[2] == baseline[2]
+
+
+@pytest.mark.parametrize(
+    "scope,config,expected",
+    [
+        (None, [], {("BLUE", "S1", False), ("BLUE", "S2", False), ("SHARED", "S2", False)}),
+        ("fabric", [], {("BLUE", "S1", False), ("BLUE", "S2", False), ("SHARED", "S2", False)}),
+        ("listed", [], set()),
+        ("listed", [{"network_name": "BLUE"}], {("BLUE", "S1", False), ("BLUE", "S2", False)}),
+        ("listed", [{"network_name": "BLUE", "attach": []}], {("BLUE", "S1", False), ("BLUE", "S2", False)}),
+    ],
+)
+def test_staged_empty_config_and_empty_attachment_scope(monkeypatch, external_controller, scope, config, expected):
+    options = {} if scope is None else {"staged_attachment_scope": scope}
+    result = run_module(monkeypatch, external_controller, "staged", config, **options)
+    assert not result.get("failed"), result
+    assert result["changed"] is bool(expected)
+    _assert_staging_writes(external_controller, expected)
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "deleted", "gathered"])
+def test_listed_scope_requires_staged_before_any_controller_call(monkeypatch, external_controller, state):
+    result = run_module(monkeypatch, external_controller, state, [], staged_attachment_scope="listed")
+    assert result["failed"] is True
+    assert "staged_attachment_scope=listed requires state=staged" in result["msg"]
+    assert external_controller.calls == []
