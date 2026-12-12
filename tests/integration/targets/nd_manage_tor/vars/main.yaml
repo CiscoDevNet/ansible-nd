@@ -1,0 +1,69 @@
+---
+# Variables for the nd_manage_tor ND 4.x harness scenarios.
+#
+# For ansible-test network-integration, set these in the selected inventory
+# under the ND host or group variables (for example, [nd:vars]):
+#   test_tor_fabric_name
+#   test_tor_switch_serial
+#   test_leaf_switch_serial
+#   test_vpc_tor_switch_serial
+#   test_vpc_tor_peer_serial
+#   test_vpc_leaf_switch_serial
+#   test_vpc_leaf_peer_serial
+#   test_tor2_switch_serial
+#   nd4x_tor_destructive_tests_enabled=true
+
+# Reserved scope for harness setup, cleanup, and the overridden preflight:
+#   - Standalone ToR (test_tor_switch_serial) to standalone leaf (test_leaf_switch_serial).
+#   - ToR vPC pair (test_vpc_tor_switch_serial, test_vpc_tor_peer_serial) to leaf
+#     vPC pair (test_vpc_leaf_switch_serial, test_vpc_leaf_peer_serial).
+# Reserved port-channel IDs: 501, 502, 511, 512, 521, 522, and 601–604.
+# Reserved vPC IDs: 10 and 20.
+# The second standalone ToR is used only in a check-mode validation.
+
+tor_single_association:
+  - access_or_tor_switch: "{{ test_tor_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+
+tor_single_association_with_resources:
+  - access_or_tor_switch: "{{ test_tor_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+    access_or_tor_port_channel_id: 501
+    aggregation_or_leaf_port_channel_id: 502
+
+tor_single_association_updated:
+  - access_or_tor_switch: "{{ test_tor_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+    access_or_tor_port_channel_id: 511
+    aggregation_or_leaf_port_channel_id: 512
+
+tor_single_association_changed:
+  - access_or_tor_switch: "{{ test_tor_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+    access_or_tor_port_channel_id: 521
+    aggregation_or_leaf_port_channel_id: 522
+
+tor_vpc_association:
+  - access_or_tor_switch: "{{ test_vpc_tor_switch_id }}"
+    access_or_tor_peer_switch: "{{ test_vpc_tor_peer_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_vpc_leaf_switch_id }}"
+    aggregation_or_leaf_peer_switch: "{{ test_vpc_leaf_peer_switch_id }}"
+
+tor_vpc_association_with_resources:
+  - access_or_tor_switch: "{{ test_vpc_tor_switch_id }}"
+    access_or_tor_peer_switch: "{{ test_vpc_tor_peer_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_vpc_leaf_switch_id }}"
+    aggregation_or_leaf_peer_switch: "{{ test_vpc_leaf_peer_switch_id }}"
+    access_or_tor_port_channel_id: 601
+    aggregation_or_leaf_port_channel_id: 602
+    access_or_tor_peer_port_channel_id: 603
+    aggregation_or_leaf_peer_port_channel_id: 604
+    access_or_tor_vpc_id: 10
+    aggregation_or_leaf_vpc_id: 20
+
+tor_vpc_association_without_resources:
+  - access_or_tor_switch: "{{ test_tor2_switch_id }}"
+    aggregation_or_leaf_switch: "{{ test_vpc_leaf_switch_id }}"
+    aggregation_or_leaf_peer_switch: "{{ test_vpc_leaf_peer_switch_id }}"
+
+tor_harness_cleanup_associations: "{{ tor_single_association + tor_vpc_association }}"
