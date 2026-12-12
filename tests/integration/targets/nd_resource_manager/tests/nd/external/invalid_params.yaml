@@ -44,7 +44,7 @@
           - invalid_pool_name.msg is search("LOOPBACK1_IP_POOL")
 
 
-    - name: External delta pools - Dynamic CIDR pool name is unsupported outside eBGP
+    - name: External delta pools - Dynamic CIDR pool name is unsupported for External fabrics
       cisco.nd.nd_manage_resource_manager:
         state: merged
         fabric_name: "{{ ansible_it_fabric }}"

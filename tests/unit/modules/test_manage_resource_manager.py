@@ -2371,6 +2371,267 @@ def test_manage_state_merged_fetches_filtered_candidates_before_diffing():
     assert "filter=" not in path
 
 
+def _vtep_config(owner="SER1", peer="SER2", **overrides):
+    return {
+        "entity_name": f"{owner}~{peer}~loopback1",
+        "pool_type": "IP",
+        "pool_name": "LOOPBACK1_IP_POOL",
+        "scope_type": "device_interface",
+        "switches": [owner],
+        "resource": "10.3.0.9",
+        **overrides,
+    }
+
+
+def _vtep_response(owner="SER2", peer="SER1", resource_id=120635, **scope_overrides):
+    return {
+        "entityName": f"{owner}~{peer}~loopback1",
+        "poolName": "LOOPBACK1_IP_POOL",
+        "resourceId": resource_id,
+        "resourceValue": "10.3.0.9",
+        "vrfName": "default",
+        "isPreAllocated": True,
+        "scopeDetails": {
+            "scopeType": "deviceInterface",
+            "switchId": owner,
+            "interfaceName": peer,
+            **scope_overrides,
+        },
+    }
+
+
+def _vtep_manager(config=None, state="merged", check_mode=False, inventory=None):
+    nd = _mock_nd_module(
+        state=state,
+        config=config or [_vtep_config()],
+        check_mode=check_mode,
+        fabric_type="vxlanEbgp",
+    )
+    nd.module._verbosity = 0
+    if inventory is None:
+        inventory = _mock_fabric_inventory()
+        for switch in inventory.switches:
+            switch.vpc_data = None
+    with patch(
+        "ansible_collections.cisco.nd.plugins.module_utils.manage_resource_manager.nd_manage_resource_manager_resources.FabricSwitchInventory.from_fabric",
+        return_value=inventory,
+    ):
+        manager = NDResourceManagerModule(nd, Results(), log=LOG)
+    nd.request.reset_mock()
+    return manager, nd
+
+
+def _allocation_page(*rows):
+    return {
+        "resources": list(rows),
+        "meta": {"counts": {"remaining": 0, "total": len(rows)}},
+    }
+
+
+@pytest.mark.parametrize("owner,peer", [("SER1", "SER2"), ("SER2", "SER1")])
+def test_existing_shared_vtep_reuses_recorded_owner_in_either_order(owner, peer):
+    module, nd = _vtep_manager()
+    nd.request.side_effect = lambda path, verb, **kwargs: (
+        _allocation_page(_vtep_response(owner, peer)) if parse_qs(urlparse(path).query)["switchId"] == [owner] else _allocation_page()
+    )
+
+    module.manage_state()
+
+    queries = [parse_qs(urlparse(call.args[0]).query) for call in nd.request.call_args_list]
+    assert [query["switchId"] for query in queries] == [["SER1"], ["SER2"]]
+    assert all(query["poolName"] == ["LOOPBACK1_IP_POOL"] for query in queries)
+    assert all(call.args[1] == HttpVerbEnum.GET for call in nd.request.call_args_list)
+    assert module.proposed[0].switches == [owner]
+    assert module.proposed[0].entity_name == f"{owner}~{peer}~loopback1"
+    assert module.changed_dict[0]["merged"] == module.changed_dict[0]["deleted"] == []
+
+
+@pytest.mark.parametrize(
+    "config, message",
+    [
+        (
+            _vtep_config(entity_name="SER1~SER1~loopback1"),
+            "must contain exactly 1 tilde",
+        ),
+        (
+            _vtep_config(entity_name="SER1~SER2~loopback2"),
+            "must contain exactly 1 tilde",
+        ),
+        (_vtep_config(pool_name="ANYCAST_RP_IP_POOL"), "must contain exactly 1 tilde"),
+        (_vtep_config(switches=["SER2"]), "must select exactly its first chassis"),
+        (
+            _vtep_config(switches=["SER1", "SER2"]),
+            "must select exactly its first chassis",
+        ),
+        (
+            _vtep_config(resource=None, is_pre_allocated=False),
+            "requires an explicit pre-allocated IP",
+        ),
+    ],
+)
+def test_invalid_shared_vtep_configuration_is_rejected(config, message):
+    with pytest.raises(ValueError, match=message):
+        module, _ = _vtep_manager([config])
+        module.manage_state()
+
+
+def test_shared_vtep_requires_both_chassis_in_the_fabric():
+    inventory = _mock_fabric_inventory({"192.0.2.10": "SER1"})
+    with pytest.raises(ValueError, match="Both shared VTEP chassis must be present"):
+        _vtep_manager(inventory=inventory)
+
+
+def test_shared_vtep_rejects_an_existing_different_vpc_peer():
+    inventory = _mock_fabric_inventory()
+    owners = inventory.by_id.return_value
+    owners["SER1"].vpc_data = MagicMock(peer_switch_id="SER3")
+    owners["SER2"].vpc_data = None
+    with pytest.raises(ValueError, match="reports a different vPC peer"):
+        _vtep_manager(inventory=inventory)
+
+
+def test_shared_vtep_rejects_duplicate_intent_in_reverse_order():
+    module, nd = _vtep_manager([_vtep_config(), _vtep_config("SER2", "SER1")])
+    nd.request.side_effect = lambda path, verb, **kwargs: _allocation_page()
+
+    with pytest.raises(ValueError, match="Duplicate shared VTEP intent"):
+        module.manage_state()
+
+    assert all(call.args[1] == HttpVerbEnum.GET for call in nd.request.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "resources,message",
+    [
+        (
+            (_vtep_response(interfaceName="SER1~loopback1"),),
+            "contradictory shared VTEP",
+        ),
+        ((_vtep_response(switchId="SER1"),), "contradictory shared VTEP"),
+        ((_vtep_response(resource_id="invalid"),), "contradictory shared VTEP"),
+        (
+            (_vtep_response(), _vtep_response("SER1", "SER2", resource_id=120636)),
+            "more than one shared VTEP allocation",
+        ),
+    ],
+)
+def test_shared_vtep_rejects_conflicting_controller_identity(resources, message):
+    module, nd = _vtep_manager()
+    nd.request.side_effect = lambda path, verb, **kwargs: _allocation_page(*resources)
+
+    with pytest.raises(ValueError, match=message):
+        module.manage_state()
+
+    assert all(call.args[1] == HttpVerbEnum.GET for call in nd.request.call_args_list)
+
+
+@pytest.mark.parametrize("same_response", [False, True])
+def test_shared_vtep_rejects_different_observations_of_the_same_resource_id(
+    same_response,
+):
+    module, nd = _vtep_manager()
+    original = _vtep_response()
+    contradictory = _vtep_response(interfaceName="SER1~loopback1")
+    nd.request.side_effect = [_allocation_page(original, contradictory)] if same_response else [_allocation_page(original), _allocation_page(contradictory)]
+
+    with pytest.raises(ValueError, match="conflicting observations for shared VTEP resource ID 120635"):
+        module.manage_state()
+
+    assert all(call.args[1] == HttpVerbEnum.GET for call in nd.request.call_args_list)
+
+
+def test_shared_vtep_cold_check_mode_uses_explicit_owner_and_peer_serial():
+    module, nd = _vtep_manager(check_mode=True)
+    nd.request.side_effect = lambda path, verb, **kwargs: _allocation_page()
+
+    module.manage_state()
+
+    (payload,) = module.changed_dict[0]["merged"]
+    assert payload["entityName"] == "SER1~SER2~loopback1"
+    assert payload["scopeDetails"] == {
+        "scopeType": "deviceInterface",
+        "switchId": "SER1",
+        "interfaceName": "SER2",
+    }
+    assert payload["resourceValue"] == "10.3.0.9"
+    assert payload["isPreAllocated"] is True
+    assert all(call.args[1] == HttpVerbEnum.GET for call in nd.request.call_args_list)
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_shared_vtep_created_value_and_peer_order_are_verified_on_readback(valid):
+    module, nd = _vtep_manager()
+    response = _vtep_response()
+    if not valid:
+        response["resourceValue"] = "10.3.0.99"
+    nd.request.side_effect = [
+        _allocation_page(),
+        _allocation_page(),
+        {"resources": [{"entityName": response["entityName"], "status": "created"}]},
+        _allocation_page(),
+        _allocation_page(response),
+    ]
+
+    module.manage_state()
+    if valid:
+        module.exit_module()
+        assert nd.module.exit_json.call_args.kwargs["after"][0]["resource_id"] == 120635
+    else:
+        with pytest.raises(ValueError, match="resource: provided"):
+            module.exit_module()
+
+    writes = [call for call in nd.request.call_args_list if call.args[1] == HttpVerbEnum.POST]
+    assert len(writes) == 1
+    assert writes[0].kwargs["data"]["resources"][0]["scopeDetails"]["switchId"] == "SER1"
+
+
+@pytest.mark.parametrize("existing_overrides", [{"resourceValue": "10.3.0.99"}, {"isPreAllocated": False}])
+def test_shared_vtep_replacement_holds_existing_reservation(existing_overrides):
+    module, nd = _vtep_manager()
+    response = {**_vtep_response(), **existing_overrides}
+    nd.request.side_effect = [_allocation_page(), _allocation_page(response)]
+
+    with pytest.raises(ValueError, match="Replacing the existing shared VTEP allocation"):
+        module.manage_state()
+
+    assert all(call.args[1] == HttpVerbEnum.GET for call in nd.request.call_args_list)
+
+
+def test_explicit_shared_vtep_delete_check_uses_the_recorded_resource_id():
+    module, nd = _vtep_manager(state="deleted", check_mode=True)
+    nd.request.side_effect = [_allocation_page(), _allocation_page(_vtep_response())]
+
+    module.manage_state()
+
+    assert module.changed_dict[0]["deleted"] == ["120635"]
+    assert all(call.args[1] == HttpVerbEnum.GET for call in nd.request.call_args_list)
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_explicit_shared_vtep_delete_verifies_the_recorded_resource_is_gone(removed):
+    module, nd = _vtep_manager(state="deleted")
+    reservation = _allocation_page(_vtep_response())
+    nd.request.side_effect = [
+        _allocation_page(),
+        reservation,
+        {"resources": [{"resourceValue": "10.3.0.9", "status": "success"}]},
+        _allocation_page(),
+        _allocation_page() if removed else reservation,
+    ]
+
+    module.manage_state()
+    if removed:
+        module.exit_module()
+        assert nd.module.exit_json.call_args.kwargs["after"] == []
+    else:
+        with pytest.raises(ValueError, match="remains in ND"):
+            module.exit_module()
+
+    (write,) = [call for call in nd.request.call_args_list if call.args[1] == HttpVerbEnum.POST]
+    assert write.args[0].endswith("/resources/actions/remove")
+    assert write.kwargs["data"] == {"resourceIds": [120635]}
+
+
 def test_manage_state_deleted_fetches_filtered_candidates_before_matching():
     """Deleted state narrows resource inventory by requested pool and switch."""
     config = [
@@ -2614,16 +2875,62 @@ def test_manage_state_gathered_local_only_filters_fetch_candidates_and_narrow_re
     assert gathered_resources == expected_resources
 
 
-def test_manage_resource_manager_merged_rejects_unsupported_pool_for_fabric_type():
+@pytest.mark.parametrize("fabric_type", ["vxlanIbgp", "vxlanEbgp", "aimlVxlanIbgp", "aimlVxlanEbgp"])
+def test_manual_underlay_plans_named_and_numbered_link_pools(fabric_type):
+    """The real module prepares loopback and numbered-link requests without rewriting pool names."""
+    allocations = [
+        _config(entity_name="SER1~loopback0", pool_type="IP", pool_name="LOOPBACK0_IP_POOL", scope_type="device_interface", resource="192.0.2.101"),
+        _config(
+            entity_name="SER2~loopback1",
+            pool_type="IP",
+            pool_name="LOOPBACK1_IP_POOL",
+            scope_type="device_interface",
+            switches=["SER2"],
+            resource="192.0.2.102",
+        ),
+        _config(entity_name="ANYCAST_RP", pool_type="IP", pool_name="ANYCAST_RP_IP_POOL", scope_type="fabric", switches=None, resource="192.0.2.103"),
+        _config(entity_name="SER1~Ethernet1/1~SER2~Ethernet1/1", pool_type="SUBNET", pool_name="SUBNET", scope_type="link", resource="192.0.2.4/30"),
+        _config(entity_name="SER1~Ethernet1/1", pool_type="IP", pool_name="192.0.2.4/30", scope_type="device_interface", resource="192.0.2.5"),
+        _config(
+            entity_name="SER2~Ethernet1/1", pool_type="IP", pool_name="192.0.2.4/30", scope_type="device_interface", switches=["SER2"], resource="192.0.2.6"
+        ),
+    ]
+    config = [allocation.model_dump(mode="json", exclude_none=True) for allocation in allocations]
+    nd = _mock_nd_module(fabric_type=fabric_type, config=config, check_mode=True)
+
+    with patch(
+        "ansible_collections.cisco.nd.plugins.module_utils.manage_resource_manager.nd_manage_resource_manager_resources.FabricSwitchInventory.from_fabric",
+        return_value=_mock_fabric_inventory(),
+    ):
+        module = NDResourceManagerModule(nd, Results(), log=LOG)
+        module.manage_state()
+
+    planned = module.changed_dict[0]["merged"]
+    assert {item["entityName"]: (item["poolName"], item["resourceValue"], item["scopeDetails"]["scopeType"]) for item in planned} == {
+        "SER1~loopback0": ("LOOPBACK0_IP_POOL", "192.0.2.101", "deviceInterface"),
+        "SER2~loopback1": ("LOOPBACK1_IP_POOL", "192.0.2.102", "deviceInterface"),
+        "ANYCAST_RP": ("ANYCAST_RP_IP_POOL", "192.0.2.103", "fabric"),
+        "SER1~Ethernet1/1~SER2~Ethernet1/1": ("SUBNET", "192.0.2.4/30", "link"),
+        "SER1~Ethernet1/1": ("192.0.2.4/30", "192.0.2.5", "deviceInterface"),
+        "SER2~Ethernet1/1": ("192.0.2.4/30", "192.0.2.6", "deviceInterface"),
+    }
+    assert all(call.args[1] == HttpVerbEnum.GET for call in nd.request.call_args_list)
+
+
+@pytest.mark.parametrize(
+    ("fabric_type", "pool_name"),
+    [("vxlanIbgp", "ROUTER_ID_POOL"), ("aimlVxlanIbgp", "L3_VNI"), ("aimlVxlanEbgp", "VPC_DOMAIN_ID")],
+)
+def test_manage_resource_manager_merged_rejects_unsupported_pool_for_fabric_type(fabric_type, pool_name):
     """Merged config rejects pool_name values unsupported for the fabric type."""
     nd = _mock_nd_module(
         state="merged",
-        fabric_type="vxlanIbgp",
+        fabric_type=fabric_type,
         config=[
             {
                 "entity_name": "router_id_a",
                 "pool_type": "ID",
-                "pool_name": "ROUTER_ID_POOL",
+                "pool_name": pool_name,
                 "scope_type": "fabric",
                 "resource": "100",
             }

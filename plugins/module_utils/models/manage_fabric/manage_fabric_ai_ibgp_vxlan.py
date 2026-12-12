@@ -14,6 +14,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.enums import FabricTypeEnum
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.manage_fabric_ibgp_vxlan import (
     FabricIbgpModel,
+    IbgpTelemetrySettingsModel,
     VxlanIbgpManagementModel,
 )
 
@@ -23,9 +24,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.mana
 This module provides Pydantic models for creating, updating, and deleting
 AI iBGP VXLAN fabrics through the Nexus Dashboard (ND) API.
 
-The AI iBGP VXLAN fabric type (aimlVxlanIbgp) is structurally identical to
-the standard iBGP VXLAN fabric type (vxlanIbgp) — they share the same
-management properties. The only difference is the type discriminator value.
+The AI iBGP VXLAN fabric type (aimlVxlanIbgp) shares its management and
+telemetry structure with the standard iBGP VXLAN fabric type (vxlanIbgp).
 
 ## Models
 
@@ -77,6 +77,8 @@ class FabricAiIbgpVxlanModel(FabricIbgpModel):
     """
 
     _fabric_type: ClassVar[FabricTypeEnum] = FabricTypeEnum.AIML_VXLAN_IBGP
+
+    telemetry_settings: IbgpTelemetrySettingsModel | None = Field(alias="telemetrySettings", description="Telemetry configuration", default=None)
 
     # Core Management Configuration
     management: AimlVxlanIbgpManagementModel | None = Field(description="AI iBGP VXLAN management configuration", default=None)

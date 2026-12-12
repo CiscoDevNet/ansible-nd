@@ -7,6 +7,7 @@ import ipaddress
 
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_resource_manager.resource_manager_config_model import (
     ResourceManagerConfigModel,
+    split_shared_vtep_entity,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_resource_manager.resource_manager_request_model import (
     ResourceManagerRequest,
@@ -278,7 +279,15 @@ class ResourceManagerResourceHelpersMixin:
             vrf_name,
         )
 
-        scope = self._build_scope_details(scope_type, switch_ip, entity_name=entity_name)
+        shared_vtep = split_shared_vtep_entity(entity_name, pool_name) if scope_type == "device_interface" and pool_type == "IP" else None
+        if shared_vtep is None:
+            scope = self._build_scope_details(scope_type, switch_ip, entity_name=entity_name)
+        else:
+            owner, peer = shared_vtep
+            if switch_ip != owner:
+                raise ValueError("The shared VTEP switch selector must identify the first chassis")
+            # ND stores the peer chassis serial in interfaceName for this reservation.
+            scope = DeviceInterfaceScope(switch_id=owner, interface_name=peer)
 
         request = ResourceManagerRequest(
             pool_name=pool_name,
