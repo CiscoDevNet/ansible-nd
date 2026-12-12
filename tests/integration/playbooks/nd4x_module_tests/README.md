@@ -53,6 +53,23 @@ contains this contributor guide and reusable examples. It is not a second source
 
 Do not maintain duplicate executable scenarios under both `playbooks/` and `targets/`. The target-local hierarchy is authoritative because `ansible-test network-integration` packages and executes integration targets from `tests/integration/targets/`.
 
+### Listed VRF and Network staging
+
+Run `nd_manage_vrfs` and/or `nd_manage_networks` with `--tags nd4x_staged_listed`.
+Use a collection with both modules' `staged_attachment_scope` support and reserve two
+existing test definitions per target on a managed standalone External Connectivity fabric.
+Set `nd_vrf_harness_listed_target` and `nd_vrf_harness_listed_unlisted`, or
+`nd_network_harness_listed_target` and `nd_network_harness_listed_unlisted`.
+Set `ansible_it_fabric`, `ansible_switch1` (retained binding), and `ansible_switch2`
+(detached from the listed resource). Both switches must be independent and the fixture
+bindings must be undeployed. Use Network fixtures without port bindings.
+
+Each case seeds the listed fixture on both switches and the unlisted fixture on the
+second switch. It compares controller snapshots around check mode, verifies one exact
+detach and one unchanged repeat, and compares the retained and unlisted bindings with
+their original rows. The case bypasses the normal harness cleanup and leaves both
+definitions and the resulting pending bindings in place. It does not deploy.
+
 ## Responsibility split
 
 ### Responsibilities handled by the action plugin

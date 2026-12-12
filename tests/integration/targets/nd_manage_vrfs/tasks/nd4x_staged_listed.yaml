@@ -1,0 +1,181 @@
+---
+# This opt-in case uses two reserved definitions and leaves their test bindings staged.
+- name: Require explicitly reserved VRF fixtures and module support for listed staging
+  vars:
+    nd4x_vrf_listed_module_options: >-
+      {{ ((( nd4x_vrf_module_contracts.results
+         | selectattr('item', 'equalto', 'cisco.nd.nd_manage_vrfs') | first).stdout | from_json)
+         ['cisco.nd.nd_manage_vrfs']).doc.options }}
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - nd4x_vrf_topology == 'standalone'
+      - nd4x_vrf_fabric | length > 0
+      - (nd_vrf_harness_listed_target | default('')) is match('^[A-Za-z0-9_.-]+$')
+      - (nd_vrf_harness_listed_unlisted | default('')) is match('^[A-Za-z0-9_.-]+$')
+      - nd_vrf_harness_listed_target != nd_vrf_harness_listed_unlisted
+      - nd_vrf_standalone_switch | length > 0
+      - nd_vrf_standalone_switch2 | length > 0
+      - nd_vrf_standalone_switch != nd_vrf_standalone_switch2
+      - "'listed' in nd4x_vrf_listed_module_options.staged_attachment_scope.choices | default([])"
+    fail_msg: Reserve two test definitions and two managed External switches, and install the module with listed staging support.
+
+- name: Verify scoped staging on reserved VRF bindings without deployment
+  vars:
+    nd4x_vrf_listed_attachment_path: "{{ nd4x_vrf_api }}/vrfAttachments/query?includeAll=true&max=5&offset=0"
+    nd4x_vrf_listed_query:
+      vrfNames: ["{{ nd_vrf_harness_listed_target }}", "{{ nd_vrf_harness_listed_unlisted }}"]
+  environment:
+    ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"
+  block:
+    - name: Verify the fabric, switches and two existing definitions before staging
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_vrf_api }}{{ item }}"
+        method: get
+      loop:
+        - ""
+        - "/switches?max=3&offset=0"
+        - "/vrfs/{{ nd_vrf_harness_listed_target }}"
+        - "/vrfs/{{ nd_vrf_harness_listed_unlisted }}"
+      register: nd4x_vrf_listed_inventory
+
+    - name: Require a managed External fabric and exactly the two reserved independent switches
+      ansible.builtin.assert:
+        that:
+          - nd4x_vrf_listed_inventory.results[0].current.management.type == 'externalConnectivity'
+          - not (nd4x_vrf_listed_inventory.results[0].current.management.monitoredMode | default(false) | bool)
+          - nd4x_vrf_listed_inventory.results[1].current.switches | length == 2
+          - nd4x_vrf_listed_inventory.results[1].current.meta.counts.remaining | default(0) | int == 0
+          - >-
+            nd4x_vrf_listed_inventory.results[1].current.switches | map(attribute='fabricManagementIp') | sort ==
+            [nd_vrf_standalone_switch, nd_vrf_standalone_switch2] | sort
+          - not (nd4x_vrf_listed_inventory.results[1].current.switches | selectattr('vpcConfigured', 'defined')
+                 | selectattr('vpcConfigured', 'equalto', true) | list)
+          - nd4x_vrf_listed_inventory.results[2].current.vrfName == nd_vrf_harness_listed_target
+          - nd4x_vrf_listed_inventory.results[3].current.vrfName == nd_vrf_harness_listed_unlisted
+
+    - name: Resolve both fixture switch IDs
+      ansible.builtin.set_fact:
+        nd4x_vrf_listed_keep_id: >-
+          {{ (nd4x_vrf_listed_inventory.results[1].current.switches
+              | selectattr('fabricManagementIp', 'equalto', nd_vrf_standalone_switch) | first).switchId }}
+        nd4x_vrf_listed_remove_id: >-
+          {{ (nd4x_vrf_listed_inventory.results[1].current.switches
+              | selectattr('fabricManagementIp', 'equalto', nd_vrf_standalone_switch2) | first).switchId }}
+
+    - name: Verify the reserved VRF bindings are not deployed before seeding
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_vrf_listed_attachment_path }}"
+        method: post
+        content: "{{ nd4x_vrf_listed_query }}"
+      register: nd4x_vrf_listed_seed_check
+
+    - name: Require only pending or unapplied fixture bindings
+      ansible.builtin.assert:
+        that:
+          - nd4x_vrf_listed_seed_check.current.meta.counts.remaining | default(0) | int == 0
+          - nd4x_vrf_listed_seed_check.current.attachments | rejectattr('status', 'in', ['pending', 'notApplicable']) | list == []
+          - nd4x_vrf_listed_seed_check.current.attachments | selectattr('peerSwitchId', 'defined') | selectattr('peerSwitchId') | list == []
+
+    - name: Seed the listed VRF on both switches and the unlisted VRF on the second switch
+      cisco.nd.nd_manage_vrfs:
+        fabric_name: "{{ nd4x_vrf_fabric }}"
+        config_actions: {type: resource, deploy: false}
+        output_level: debug
+        state: merged
+        config:
+          - vrf_name: "{{ nd_vrf_harness_listed_target }}"
+            attach:
+              - ip_address: "{{ nd_vrf_standalone_switch }}"
+              - ip_address: "{{ nd_vrf_standalone_switch2 }}"
+          - vrf_name: "{{ nd_vrf_harness_listed_unlisted }}"
+            attach:
+              - ip_address: "{{ nd_vrf_standalone_switch2 }}"
+      register: nd4x_vrf_listed_seed
+
+    - name: Snapshot both seeded VRF attachments before listed staging
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_vrf_listed_attachment_path }}"
+        method: post
+        content: "{{ nd4x_vrf_listed_query }}"
+      register: nd4x_vrf_listed_before
+
+    - name: Verify the exact three pending attachments and no seed deployment
+      vars:
+        nd4x_vrf_listed_active: "{{ nd4x_vrf_listed_before.current.attachments | selectattr('attach', 'equalto', true) | list }}"
+      ansible.builtin.assert:
+        that:
+          - nd4x_vrf_listed_seed.api_paths | select('search', '/deploy') | list == []
+          - nd4x_vrf_listed_before.current.attachments | length == 4
+          - nd4x_vrf_listed_before.current.meta.counts.remaining | default(0) | int == 0
+          - nd4x_vrf_listed_active | length == 3
+          - nd4x_vrf_listed_active | rejectattr('status', 'equalto', 'pending') | list == []
+          - >-
+            nd4x_vrf_listed_active | selectattr('vrfName', 'equalto', nd_vrf_harness_listed_target)
+            | map(attribute='switchId') | sort == [nd4x_vrf_listed_keep_id, nd4x_vrf_listed_remove_id] | sort
+          - >-
+            nd4x_vrf_listed_active | selectattr('vrfName', 'equalto', nd_vrf_harness_listed_unlisted)
+            | map(attribute='switchId') | list == [nd4x_vrf_listed_remove_id]
+
+    - name: STAGED LISTED - preview, detach only the listed VRF, and repeat once
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_vrfs
+        state: staged
+        common_args: "{{ nd4x_vrf_common_args }}"
+        module_args:
+          staged_attachment_scope: listed
+        config:
+          - vrf_name: "{{ nd_vrf_harness_listed_target }}"
+            attach:
+              - ip_address: "{{ nd_vrf_standalone_switch }}"
+        check_mode_queries:
+          - name: Compare both VRF attachments before and after check mode
+            path: "{{ nd4x_vrf_listed_attachment_path }}"
+            method: post
+            content: "{{ nd4x_vrf_listed_query }}"
+            expected_status: 200
+            unordered_paths: ['/attachments']
+        expected: "{{ nd4x_vrf_expected_change }}"
+        idempotency_retries: 1
+      register: nd4x_vrf_listed_stage
+
+    - name: Require a single scoped detach and no writes on the repeat
+      vars:
+        nd4x_vrf_listed_detach:
+          vrfName: "{{ nd_vrf_harness_listed_target }}"
+          switchId: "{{ nd4x_vrf_listed_remove_id }}"
+          attach: false
+      ansible.builtin.assert:
+        that:
+          - nd4x_vrf_listed_stage.check_mode_result.check_mode_attachment_payloads == [nd4x_vrf_listed_detach]
+          - nd4x_vrf_listed_stage.check_mode_result.api_verbs | reject('equalto', 'GET') | list == []
+          - nd4x_vrf_listed_stage.first_run_result.api_verbs | reject('equalto', 'GET') | list == ['POST']
+          - nd4x_vrf_listed_stage.first_run_result.api_paths | select('equalto', nd4x_vrf_api ~ '/vrfAttachments') | list | length == 1
+          - >-
+            nd4x_vrf_listed_stage.first_run_result.api_payload | reject('none') | list ==
+            [{'attachments': [nd4x_vrf_listed_detach]}]
+          - not nd4x_vrf_listed_stage.second_run_result.changed
+          - nd4x_vrf_listed_stage.second_run_result.api_verbs | reject('equalto', 'GET') | list == []
+
+    - name: Read both VRF attachments after apply and repeat
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_vrf_listed_attachment_path }}"
+        method: post
+        content: "{{ nd4x_vrf_listed_query }}"
+      register: nd4x_vrf_listed_after
+
+    - name: Verify only the selected binding changed and the unlisted VRF was untouched
+      vars:
+        nd4x_vrf_listed_old_target: "{{ nd4x_vrf_listed_before.current.attachments | selectattr('vrfName', 'equalto', nd_vrf_harness_listed_target) | list }}"
+        nd4x_vrf_listed_new_target: "{{ nd4x_vrf_listed_after.current.attachments | selectattr('vrfName', 'equalto', nd_vrf_harness_listed_target) | list }}"
+      ansible.builtin.assert:
+        that:
+          - nd4x_vrf_listed_after.current.meta.counts.remaining | default(0) | int == 0
+          - nd4x_vrf_listed_new_target | map(attribute='switchId') | sort == [nd4x_vrf_listed_keep_id, nd4x_vrf_listed_remove_id] | sort
+          - not (nd4x_vrf_listed_new_target | selectattr('switchId', 'equalto', nd4x_vrf_listed_remove_id) | first).attach
+          - >-
+            nd4x_vrf_listed_new_target | selectattr('switchId', 'equalto', nd4x_vrf_listed_keep_id) | list ==
+            nd4x_vrf_listed_old_target | selectattr('switchId', 'equalto', nd4x_vrf_listed_keep_id) | list
+          - >-
+            nd4x_vrf_listed_after.current.attachments | selectattr('vrfName', 'equalto', nd_vrf_harness_listed_unlisted) | sort(attribute='switchId') ==
+            nd4x_vrf_listed_before.current.attachments | selectattr('vrfName', 'equalto', nd_vrf_harness_listed_unlisted) | sort(attribute='switchId')

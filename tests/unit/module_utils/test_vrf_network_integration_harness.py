@@ -393,25 +393,65 @@ def test_tag_selection_keeps_state_includes_isolated_and_cleanup_selected(resour
     assert cleanup["apply"]["tags"] == ["always"]
 
 
-def test_staged_vpc_tag_selects_only_the_fixture_case_without_harness_cleanup():
-    target, variables, templar = fixture_context("network", "standalone", "4.3.1")
+@pytest.mark.parametrize(("resource", "tag"), [("network", "nd4x_staged_vpc"), ("network", "nd4x_staged_listed"), ("vrf", "nd4x_staged_listed")])
+def test_isolated_staged_tag_selects_only_the_fixture_case_without_harness_cleanup(resource, tag):
+    target, variables, templar = fixture_context(resource, "standalone", "4.3.1")
     del templar
     tasks = yaml.safe_load((target / "tasks/main.yaml").read_text())
-    tags = ["nd4x_staged_vpc"]
+    tags = [tag]
     variables["ansible_run_tags"] = tags
     facts = tasks[0]["ansible.builtin.set_fact"]
     variables.update(Templar(loader=DataLoader(), variables=variables).template(facts))
-    variables["nd4x_network_supported"] = True
-    variables["nd4x_network_ownership_claimed"] = True
-    assert to_bool(variables["nd4x_network_harness_only"])
+    variables[f"nd4x_{resource}_supported"] = True
+    variables[f"nd4x_{resource}_ownership_claimed"] = True
+    assert to_bool(variables[f"nd4x_{resource}_harness_only"])
+    preflight = next(
+        task
+        for task in tasks
+        if isinstance(task.get("ansible.builtin.include_tasks"), dict) and task["ansible.builtin.include_tasks"].get("file") == "nd4x_preflight.yaml"
+    )
+    assert not assert_conditions(preflight["when"], variables)
     outer = next(task for task in tasks if "always" in task)
     assert not assert_conditions(outer["when"], variables)
     loader = DataLoader()
     block = Block.load(data={"block": tasks}, loader=loader, variable_manager=VariableManager(loader=loader))
-    case = next(task for task in walk_tasks(block) if task.args.get("file", task.args.get("_raw_params")) == "nd4x_staged_vpc.yaml")
+    case = next(task for task in walk_tasks(block) if task.args.get("file", task.args.get("_raw_params")) == f"{tag}.yaml")
     assert case.evaluate_tags(tags, [], {})
     assert not case.evaluate_tags(["nd4x"], [], {})
     assert not case.evaluate_tags(["nd4x_staged"], [], {})
+    case_tasks = yaml.safe_load((target / f"tasks/{tag}.yaml").read_text())
+    Block.load(data={"block": case_tasks}, loader=loader, variable_manager=VariableManager(loader=loader))
+
+
+@pytest.mark.parametrize("resource", RESOURCES)
+@pytest.mark.parametrize("unlisted_attachment_survives", [True, False])
+def test_listed_staging_readback_requires_the_unlisted_attachment(resource, unlisted_attachment_survives):
+    target, _, _ = fixture_context(resource, "standalone", "4.3.1")
+    tasks = yaml.safe_load((target / "tasks/nd4x_staged_listed.yaml").read_text())[-1]["block"]
+    check = tasks[-1]
+    assertions = check["ansible.builtin.assert"]["that"]
+    env = Environment()
+    prefix = f"nd4x_{resource}_listed"
+    name_key = f"{resource}Name"
+    listed = [{name_key: "listed", "switchId": switch, "attach": True} for switch in ("S1", "S2")]
+    unlisted = {name_key: "unlisted", "switchId": "S2", "attach": True}
+    before = {"current": {"attachments": [*listed, unlisted]}}
+    after = {
+        "current": {
+            "meta": {"counts": {"remaining": 0}},
+            "attachments": [listed[0], {**listed[1], "attach": False}, {**unlisted, "attach": unlisted_attachment_survives}],
+        }
+    }
+    variables = {
+        f"{prefix}_keep_id": "S1",
+        f"{prefix}_remove_id": "S2",
+        f"nd_{resource}_harness_listed_target": "listed",
+        f"nd_{resource}_harness_listed_unlisted": "unlisted",
+        f"{prefix}_before": before,
+        f"{prefix}_after": after,
+    }
+    variables.update({name: env.compile_expression(value.removeprefix("{{ ").removesuffix(" }}"))(**variables) for name, value in check["vars"].items()})
+    assert all(env.compile_expression(expression)(**variables) for expression in assertions) is unlisted_attachment_survives
 
 
 def assert_conditions(conditions, variables):
