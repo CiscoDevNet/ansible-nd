@@ -902,6 +902,13 @@ class FabricCampusIbgpVxlanModel(FabricBaseModel):
             object.__setattr__(comparison, "management", management)
         return super(FabricCampusIbgpVxlanModel, comparison_existing).get_diff(comparison_proposed, exclude_unset=exclude_unset)
 
+    @classmethod
+    def get_argument_spec(cls, *, include_defaults: bool = False) -> dict:
+        """Expose gather-all without enabling gathered filtering."""
+        argument_spec = super().get_argument_spec(include_defaults=include_defaults)
+        argument_spec["state"]["choices"].append("gathered")
+        return argument_spec
+
     def _post_validate_consistency(self) -> None:
         """Default the Campus site ID to the fabric BGP ASN."""
         super()._post_validate_consistency()

@@ -39,3 +39,24 @@
         | selectattr('name', 'equalto', extended_community_list_tenant_identity_name)
         | selectattr('tenant_name', 'in', [nd_test_tenant_name_a, nd_test_tenant_name_b])
         | list | length == 2
+
+- name: "TENANT IDENTITY: Gather extended community lists for the first tenant"
+  cisco.nd.nd_manage_extended_community_list:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    state: gathered
+    config:
+      - tenant_name: "{{ nd_test_tenant_name_a }}"
+  register: nm_gathered_by_tenant
+
+- name: "TENANT IDENTITY: Verify the matching extended community list is returned"
+  ansible.builtin.assert:
+    that:
+      - nm_gathered_by_tenant is not changed
+      - >-
+        nm_gathered_by_tenant.gathered | map(attribute='tenant_name')
+        | unique | list == [nd_test_tenant_name_a]
+      - >-
+        nm_gathered_by_tenant.gathered
+        | selectattr('name', 'equalto', extended_community_list_tenant_identity_name)
+        | list | length == 1
