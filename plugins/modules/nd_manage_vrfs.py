@@ -41,16 +41,27 @@ options:
         fabrics when targeted directly).
       - V(staged) uses V(replaced) definition semantics for listed VRFs, so
         omitted definition properties can be reset to their defaults.
-      - V(staged) uses fabric-wide V(overridden) attachment scope. Attachments
-        not present in the desired config are detached, but VRF definitions are
-        retained.
+      - V(staged) uses fabric-wide V(overridden) attachment scope by default.
+        Use O(staged_attachment_scope=listed) to preserve attachments on unlisted VRFs.
+        Neither scope deletes VRF definitions.
       - V(staged) always skips deployment. Item-level C(deploy=true) is ignored;
         deploy staged changes later with a deployment workflow.
       - V(staged) with C(config=[]) stages detachment of every current VRF
-        attachment while retaining all VRF definitions.
+        attachment with O(staged_attachment_scope=fabric), or does nothing with O(staged_attachment_scope=listed).
     type: str
     choices: [ merged, replaced, overridden, deleted, gathered, staged ]
     default: merged
+  staged_attachment_scope:
+    description:
+      - Controls which VRFs are included in attachment reconciliation with O(state=staged).
+      - V(fabric) detaches attachments omitted from the desired configuration, including attachments on unlisted VRFs.
+      - V(listed) detaches only from VRFs named in O(config), leaving unlisted VRFs and their attachments unchanged.
+      - For each listed VRF, specify all switches that should remain attached. An empty or omitted C(attach) list
+        detaches all switches from that VRF.
+      - V(listed) is only valid with O(state=staged). The scope does not change definition reconciliation or enable deployment.
+    type: str
+    choices: [ fabric, listed ]
+    default: fabric
   config_actions:
     description:
       - Controls optional deployment after VRF changes.
@@ -848,6 +859,16 @@ EXAMPLES = r"""
         vrf_description: "Green VRF"
         attach:
           - ip_address: 192.0.2.11
+
+- name: Stage attachment changes for one External VRF without touching other VRFs
+  cisco.nd.nd_manage_vrfs:
+    fabric_name: external_fabric
+    state: staged
+    staged_attachment_scope: listed
+    config:
+      - vrf_name: EdgeVRF
+        attach:
+          - ip_address: 192.0.2.10
 """
 
 RETURN = r"""
@@ -1075,6 +1096,7 @@ def main():
                 "staged",
             ],
         ),
+        staged_attachment_scope=dict(type="str", default="fabric", choices=["fabric", "listed"]),
         deletion_mode=dict(type="str", default="standard", choices=["standard", "finalize"]),
         config=dict(
             type="list",

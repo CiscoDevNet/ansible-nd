@@ -12,9 +12,9 @@ This wrapper owns the VRF-specific workflow around that CRUD phase:
   - post-attach for merged/replaced/overridden
   - deploy of pending attachment changes
 
-The ``staged`` state follows overridden attachment handling but maps the CRUD
-phase to replaced and suppresses deploy so omitted VRFs are detached without
-deploy or delete calls.
+The ``staged`` state defaults to overridden attachment scope but maps the CRUD
+phase to replaced and suppresses deploy. Listed scope preserves attachments on
+omitted VRFs.
 
 It deliberately composes the generic NDStateMachine through the workflow
 coordinator helpers instead of changing the shared state-machine contract.
@@ -128,12 +128,13 @@ class VrfStateMachine:
 
         The pre-detach phase must only query attachments for VRFs that already
         exist. First-create ``state=replaced`` tasks can then create the VRF
-        before the post-attach phase runs. The ``staged`` state uses overridden
-        detach scope but runs CRUD as replaced to suppress deletes.
+        before the post-attach phase runs. The ``staged`` state runs CRUD as
+        replaced to suppress deletes regardless of attachment scope.
         """
         state = module_args.get("state", "merged")
         config = module_args.get("config") or []
         desired_vrf_names = self.coordinator._configured_vrf_names(config)
+        detach_omitted = state == "overridden" or (state == "staged" and module_args.get("staged_attachment_scope") != "listed")
 
         sm, original_config, original_state = self.coordinator._new_state_machine(module_args, strategy)
         try:
@@ -144,9 +145,9 @@ class VrfStateMachine:
             current_vrf_name_set = set(current_vrf_names)
             desired_vrf_name_set = set(desired_vrf_names)
             current_desired_vrf_names = [vrf_name for vrf_name in desired_vrf_names if vrf_name in current_vrf_name_set]
-            if state in ("overridden", "staged"):
+            if detach_omitted:
                 attachment_query_vrf_names = current_vrf_names
-            elif state == "replaced" or desired_attachments:
+            elif state in ("replaced", "staged") or desired_attachments:
                 attachment_query_vrf_names = current_desired_vrf_names
             else:
                 attachment_query_vrf_names = []
@@ -194,7 +195,7 @@ class VrfStateMachine:
             )
 
             pre_delete_traces: list[dict[str, Any]] = []
-            if state in ("overridden", "staged"):
+            if detach_omitted:
                 omitted_vrf_names = [vrf_name for vrf_name in current_vrf_names if vrf_name not in desired_vrf_name_set]
                 pre_delete_traces = self._prepare_overridden_deletions(
                     module_args,

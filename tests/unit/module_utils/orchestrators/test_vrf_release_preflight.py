@@ -61,7 +61,7 @@ class _Controller:
             rows = deepcopy(self.rows.get(fabric, []))
             data = {"vrfs": rows, "metadata": {"counts": {"total": len(rows), "remaining": 0}}}
         elif method == "GET" and path.endswith("/switches"):
-            data = {"switches": [{"switchId": "SERIAL1", "ipAddress": "192.0.2.50"}]}
+            data = {"switches": [{"switchId": "SERIAL1", "ipAddress": "192.0.2.50"}, {"switchId": "SERIAL2", "ipAddress": "192.0.2.51"}]}
         elif method == "GET" and path.endswith("/networks"):
             data = {"networks": []}
         elif method == "POST" and path.endswith("/vrfAttachments/query"):
@@ -69,7 +69,7 @@ class _Controller:
             data = {"attachments": rows, "metadata": {"counts": {"total": len(rows), "remaining": 0}}}
         elif method == "POST" and path.endswith("/vrfAttachments"):
             for update in body["attachments"]:
-                row = next(row for row in self.attachments if row["vrfName"] == update["vrfName"])
+                row = next(row for row in self.attachments if (row["vrfName"], row["switchId"]) == (update["vrfName"], update["switchId"]))
                 row.update(deepcopy(update))
             data = {"results": [{"vrfName": row["vrfName"], "switchId": row["switchId"], "status": "success"} for row in body["attachments"]]}
         elif method == "POST" and path.endswith("/vrfs"):
@@ -98,7 +98,7 @@ def invoke(monkeypatch):
     monkeypatch.setattr(nd_manage_vrfs, "AnsibleModule", _ArgumentModule)
     monkeypatch.setattr(nd_manage_vrfs, "setup_logging", lambda *_args: None)
 
-    def run(config, *, state="staged", check=False, version="4.2.1.10", strategy=None, controller=None):
+    def run(config, *, state="staged", check=False, version="4.2.1.10", strategy=None, controller=None, **options):
         strategy = strategy or StandaloneVrfStrategy(fabric_name="FAB", fabric_data={"managementType": "vxlanIbgp"})
         controller = controller or _Controller(strategy)
         monkeypatch.setattr(VrfFabricResolver, "resolve", lambda _self: strategy)
@@ -122,6 +122,7 @@ def invoke(monkeypatch):
             "config": deepcopy(config),
             "output_level": "normal",
             "_ansible_check_mode": check,
+            **options,
         }
         monkeypatch.setattr(basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
         if hasattr(basic, "_ANSIBLE_PROFILE"):
@@ -272,6 +273,90 @@ def test_overridden_missing_vpc_peer_prevents_all_vrf_writes(invoke, topology, c
     assert controller.mutations == []
     assert controller.rows[strategy.fabric_name] == original_definitions
     assert controller.attachments == original_attachments
+
+
+@pytest.fixture
+def external_staging_controller():
+    strategy = StandaloneVrfStrategy(fabric_name="EXT", fabric_data={"managementType": "externalConnectivity"})
+    controller = _Controller(strategy, attached=False)
+    controller.rows["EXT"] = [
+        {"fabricName": "EXT", "vrfName": name, "vrfType": "externalConnectivity", "description": name} for name in ("EdgeVRF", "SharedVRF")
+    ]
+    controller.attachments = [
+        {"vrfName": name, "switchId": switch_id, "attach": True, "status": "inSync"}
+        for name, switch_id in (("EdgeVRF", "SERIAL1"), ("EdgeVRF", "SERIAL2"), ("SharedVRF", "SERIAL2"))
+    ]
+    return strategy, controller
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_listed_external_staging_detaches_only_one_switch_and_never_deploys(invoke, external_staging_controller, check):
+    strategy, controller = external_staging_controller
+    original = deepcopy(controller.rows["EXT"])
+    config = [{"vrf_name": "EdgeVRF", "vrf_description": "EdgeVRF", "attach": [{"ip_address": "192.0.2.50"}]}]
+    options = {"strategy": strategy, "controller": controller, "version": "4.3.1.175", "staged_attachment_scope": "listed"}
+    result, controller = invoke(config, check=check, **options)
+
+    assert not result.get("failed"), result
+    assert result["changed"] is True
+    assert controller.rows["EXT"] == original
+    assert [body["vrfNames"] for method, path, body in controller.calls if method == "POST" and path.endswith("/vrfAttachments/query")] == [["EdgeVRF"]]
+    detach = {"vrfName": "EdgeVRF", "switchId": "SERIAL2", "attach": False}
+    if check:
+        assert controller.mutations == []
+        assert result["check_mode_attachment_payloads"] == [detach]
+        assert [row["attach"] for row in controller.attachments] == [True, True, True]
+    else:
+        assert controller.mutations == [("POST", "/api/v1/manage/fabrics/EXT/vrfAttachments", {"attachments": [detach]})]
+        assert [row["attach"] for row in controller.attachments] == [True, False, True]
+        controller.calls.clear()
+        repeat, controller = invoke(config, **options)
+        assert repeat.get("changed") is False, repeat
+        assert controller.mutations == []
+
+
+@pytest.mark.parametrize("attach_fields", [{}, {"attach": []}])
+def test_listed_external_staging_can_detach_all_switches_from_only_one_vrf(invoke, external_staging_controller, attach_fields):
+    strategy, controller = external_staging_controller
+    config = [{"vrf_name": "EdgeVRF", "vrf_description": "EdgeVRF", **attach_fields}]
+    result, controller = invoke(config, strategy=strategy, controller=controller, version="4.3.1.175", staged_attachment_scope="listed")
+
+    assert not result.get("failed"), result
+    assert result["changed"] is True
+    assert [row["attach"] for row in controller.attachments] == [False, False, True]
+    ((method, path, body),) = controller.mutations
+    assert method == "POST" and path.endswith("/vrfAttachments")
+    assert body["attachments"] == [
+        {"vrfName": "EdgeVRF", "switchId": "SERIAL1", "attach": False},
+        {"vrfName": "EdgeVRF", "switchId": "SERIAL2", "attach": False},
+    ]
+
+
+@pytest.mark.parametrize("scope, expected", [(None, [False, False, False]), ("fabric", [False, False, False]), ("listed", [True, True, True])])
+def test_external_staging_with_empty_config_preserves_default_fabric_scope(invoke, external_staging_controller, scope, expected):
+    strategy, controller = external_staging_controller
+    original = deepcopy(controller.rows["EXT"])
+    options = {"staged_attachment_scope": scope} if scope is not None else {}
+    result, controller = invoke([], strategy=strategy, controller=controller, version="4.3.1.175", **options)
+
+    assert not result.get("failed"), result
+    assert controller.rows["EXT"] == original
+    assert [row["attach"] for row in controller.attachments] == expected
+    if scope == "listed":
+        assert result["changed"] is False
+        assert all(method == "GET" for method, _path, _body in controller.calls)
+    else:
+        assert result["changed"] is True
+        assert len(controller.mutations) == 1
+        assert controller.mutations[0][1].endswith("/vrfAttachments")
+
+
+def test_listed_staging_scope_rejects_nonstaged_state_before_controller_requests(invoke):
+    result, controller = invoke([], state="overridden", staged_attachment_scope="listed")
+
+    assert result.get("failed") is True
+    assert "staged_attachment_scope=listed requires state=staged" in result["msg"]
+    assert controller.calls == []
 
 
 @pytest.mark.parametrize("strategy_cls", [MultisiteParentVrfStrategy, MulticlusterParentVrfStrategy])
