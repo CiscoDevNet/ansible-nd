@@ -758,6 +758,9 @@ class SwitchWaitUtils:
     # Sleep multipliers for each phase
     _MIGRATION_SLEEP_FACTOR: float = 2.0
     _REDISCOVERY_SLEEP_FACTOR: float = 3.5
+    _POAP_REBOOT_GRACE: int = 300  # seconds after the first observed unreachable state
+    _POAP_REDISCOVERY_INTERVAL: int = 180  # seconds between requests for the same serial
+    _POAP_REDISCOVERY_LIMIT: int = 3
 
     def __init__(
         self,
@@ -887,6 +890,7 @@ class SwitchWaitUtils:
         nxos_preserve: list[str],
         ready_without_reload: list[str],
         skip_greenfield_check: bool = False,
+        poap_rediscovery: bool = False,
     ) -> bool:
         """Wait for mixed post-add switches with one poll loop.
 
@@ -906,6 +910,9 @@ class SwitchWaitUtils:
                 to enter the NX-OS reload transition.
         - `skip_greenfield_check`: Bypass greenfield debug shortcut for POAP
                 bootstrap/swap flows.
+        - `poap_rediscovery`: Allow bounded rediscovery of exact NX-OS targets
+                after POAP bootstrap or serial replacement. The readiness
+                checks still require a fresh ``ok`` after observing ``unreachable``.
 
         ## Returns
 
@@ -940,6 +947,8 @@ class SwitchWaitUtils:
         )
 
         saw_unreachable: set[str] = set()
+        poap_rediscovery_at: dict[str, float] = {}
+        poap_rediscoveries: dict[str, int] = {}
 
         for attempt in range(1, self.max_attempts + 1):
             switch_data = self._fetch_switch_data()
@@ -982,13 +991,24 @@ class SwitchWaitUtils:
                 if status == "unreachable":
                     saw_unreachable.add(serial_number)
                     pending.append(serial_number)
+                    if poap_rediscovery and attempt < self.max_attempts:
+                        # ND can keep the pre-reboot status even after the
+                        # switch has returned. Give the reboot time to finish.
+                        now = time.monotonic()
+                        retry_at = poap_rediscovery_at.setdefault(serial_number, now + self._POAP_REBOOT_GRACE)
+                        sent = poap_rediscoveries.get(serial_number, 0)
+                        if now >= retry_at and sent < self._POAP_REDISCOVERY_LIMIT:
+                            rediscover.append(serial_number)
+                            poap_rediscoveries[serial_number] = sent + 1
+                            poap_rediscovery_at[serial_number] = now + self._POAP_REDISCOVERY_INTERVAL
                     continue
 
                 if serial_number in saw_unreachable and status == "ok":
                     continue
 
                 pending.append(serial_number)
-                rediscover.append(serial_number)
+                if not poap_rediscovery:
+                    rediscover.append(serial_number)
 
             if not pending:
                 self.log.info(

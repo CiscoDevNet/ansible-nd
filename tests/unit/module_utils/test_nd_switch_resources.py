@@ -1247,6 +1247,7 @@ def test_post_add_processing_waits_saves_updates_roles_and_finalize_paths():
             "nxos_preserve": ["SERIAL1"],
             "ready_without_reload": [],
             "skip_greenfield_check": True,
+            "poap_rediscovery": False,
         }
     ]
     assert [entry["action"] for entry in ctx.results.metadata] == ["save_credentials", "update_role", "config_save", "deploy_switches"]
@@ -1298,6 +1299,7 @@ def test_post_add_processing_splits_reload_waits_by_platform():
             "nxos_preserve": ["NXOS2"],
             "ready_without_reload": ["IOSXE1", "IOSXR1"],
             "skip_greenfield_check": True,
+            "poap_rediscovery": False,
         }
     ]
     assert ctx.results.metadata[-1]["action"] == "deploy_switches"
@@ -1337,6 +1339,13 @@ def test_post_add_processing_forces_poap_and_swap_nxos_reload_observation():
 
     assert [serial for serial, _cfg in wait_sets.nxos_reload] == ["POAP1", "NEW1"]
     assert [serial for serial, _cfg in wait_sets.nxos_preserve] == ["NORMAL1"]
+
+    ops = SwitchFabricOps(_ctx(), fabric_utils=RecordingFinalizeFabricUtils([]))
+    wait = RecordingWait()
+    for context, serial, cfg in (("bootstrap", "POAP1", poap_cfg), ("swap", "NEW1", swap_cfg)):
+        ops.post_add_processing(PostAddProcessingSpec([(serial, cfg)], wait, context, skip_greenfield_check=True))
+        assert wait.post_add_calls[-1]["poap_rediscovery"] is True
+        assert wait.post_add_calls[-1]["nxos_reload"] == [serial]
 
 
 def test_default_ibgp_preserve_config_keeps_poap_reload_observation():
@@ -2620,6 +2629,63 @@ def test_switch_wait_utils_combined_post_add_wait(monkeypatch):
     wait._fetch_switch_data = lambda: []
     wait._trigger_rediscovery = lambda serials: None
     assert wait.wait_for_post_add_switches(nxos_reload=[], nxos_preserve=[], ready_without_reload=["SERIAL1"]) is False
+
+
+def test_poap_post_add_wait_rediscovery_targets_real_serial_and_requires_fresh_ok(monkeypatch):
+    """An early ok and the rediscovery response are not proof of a completed reboot."""
+    elapsed = [0.0]
+    monkeypatch.setattr(
+        "ansible_collections.cisco.nd.plugins.module_utils.manage_switches.utils.time",
+        SimpleNamespace(monotonic=lambda: elapsed[0], sleep=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)),
+    )
+    nd = FakeND()
+    wait = SwitchWaitUtils(SimpleNamespace(nd=nd), "FAB1", ListLogger(), max_attempts=14, fabric_details_cache=SimpleNamespace())
+
+    def inventory():
+        status = {0: "ok", 385: "rediscovering", 455: "ok"}.get(elapsed[0], "unreachable")
+        return [
+            {"serialNumber": "REAL1", "additionalData": {"systemMode": "normal", "discoveryStatus": status}},
+            {"serialNumber": "PLACEHOLDER", "additionalData": {"systemMode": "normal", "discoveryStatus": "unreachable"}},
+        ]
+
+    wait._fetch_switch_data = inventory
+    request = nd.request
+    request_times = []
+
+    def record_request(*args, **kwargs):
+        request_times.append(elapsed[0])
+        return request(*args, **kwargs)
+
+    nd.request = record_request
+
+    assert wait.wait_for_post_add_switches(nxos_reload=["REAL1"], nxos_preserve=[], ready_without_reload=[], skip_greenfield_check=True, poap_rediscovery=True)
+    assert elapsed[0] == 455
+    assert request_times == [350]
+    assert nd.calls[0]["path"] == "/api/v1/manage/fabrics/FAB1/switchActions/rediscover"
+    assert nd.calls[0]["data"] == {"switchIds": ["REAL1"]}
+
+
+@pytest.mark.parametrize("poap_rediscovery,expected_attempts", [(True, [315, 525, 735]), (False, [])])
+def test_post_add_wait_limits_rediscovery_while_unreachable(monkeypatch, poap_rediscovery, expected_attempts):
+    """Only a POAP wait retries a switch stuck unreachable, then honors the original timeout."""
+    elapsed = [0.0]
+    monkeypatch.setattr(
+        "ansible_collections.cisco.nd.plugins.module_utils.manage_switches.utils.time",
+        SimpleNamespace(monotonic=lambda: elapsed[0], sleep=lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)),
+    )
+    wait = SwitchWaitUtils(SimpleNamespace(nd=FakeND()), "FAB1", ListLogger(), max_attempts=30, fabric_details_cache=SimpleNamespace())
+    wait._fetch_switch_data = lambda: [{"serialNumber": "REAL1", "additionalData": {"systemMode": "normal", "discoveryStatus": "unreachable"}}]
+    attempts = []
+    wait._trigger_rediscovery = lambda serials: attempts.append(elapsed[0]) if serials else None
+
+    assert not wait.wait_for_post_add_switches(
+        nxos_reload=["REAL1"],
+        nxos_preserve=[],
+        ready_without_reload=[],
+        skip_greenfield_check=True,
+        poap_rediscovery=poap_rediscovery,
+    )
+    assert attempts == expected_attempts
 
 
 def test_switch_wait_utils_wait_for_discovery_success_failure_and_timeout(monkeypatch):

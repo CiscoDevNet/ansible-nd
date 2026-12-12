@@ -1713,6 +1713,7 @@ class SwitchFabricOps:
             nxos_preserve=[sn for sn, _cfg in wait_sets.nxos_preserve],
             ready_without_reload=[sn for sn, _cfg in wait_sets.ready_without_reload],
             skip_greenfield_check=spec.skip_greenfield_check,
+            poap_rediscovery=spec.context in {"bootstrap", "swap"},
         )
         if not success:
             msg = self._post_add_wait_failure_message(spec.context, spec.switch_actions)
