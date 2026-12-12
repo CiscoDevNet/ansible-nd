@@ -353,12 +353,13 @@ class HttpApi(HttpApiBase):
             raise ConnectionError(json.dumps(self._verify_response(None, method, full_path, None)))
         return self._verify_response(response, method, full_path, rdata)
 
-    def send_file_request(self, method, path, file=None, data=None, remote_path=None, file_key="file", file_ext=None):
+    def send_file_request(self, method, path, file=None, data=None, remote_path=None, file_key="file", file_ext=None, file_content_type=None):
         """This method handles file download and upload operations
         :arg method (str): Method can be GET or POST
         :arg path (str): Path should be the resource path
         :arg file (str): The absolute file path of the target file
         :arg file_ext (str): The file extension, with leading dot, to be used for the file. If file has already an extension, it will be replaced
+        :arg file_content_type (str): Optional MIME type for the uploaded file part
         :arg data (dict): Data should be the dictionary object
         :arg remote_path (str): Remote directory path to download/upload the file object
 
@@ -388,11 +389,12 @@ class HttpApi(HttpApiBase):
 
         # If file_ext is provided, replace the file extension (if present) or add it
         if file_ext is not None:
-            if not file_ext.startswith(".") or file_ext not in set(mimetypes.types_map.keys()):
+            if not file_ext.startswith(".") or (file_ext not in mimetypes.types_map and file_ext not in mimetypes.encodings_map):
                 raise ValueError("Invalid file extension provided. Please provide a valid file extension, with leading dot")
             filename = os.path.splitext(os.path.basename(file))[0] + file_ext
         else:
             filename = os.path.basename(file)
+        content_type = file_content_type or mimetypes.guess_type(filename)
 
         try:
             # create data field
@@ -407,13 +409,13 @@ class HttpApi(HttpApiBase):
             fields = None
             # create fields for MultipartEncoder
             if remote_path:
-                fields = dict(rdir=remote_path, name=(filename, open(file, "rb"), mimetypes.guess_type(filename)))
-            elif file_key in ["importfile", "files"]:
-                fields = {file_key: (filename, open(file, "rb"), mimetypes.guess_type(filename))}
+                fields = dict(rdir=remote_path, name=(filename, open(file, "rb"), content_type))
+            elif file_key == "file":
+                fields = dict(data=("data.json", data_str, "application/json"), file=(filename, open(file, "rb"), content_type))
+            else:
+                fields = {file_key: (filename, open(file, "rb"), content_type)}
                 if file_key == "importfile":
                     fields["spec"] = json.dumps(data)
-            else:
-                fields = dict(data=("data.json", data_str, "application/json"), file=(filename, open(file, "rb"), mimetypes.guess_type(filename)))
 
             if not HAS_MULTIPART_ENCODER:
                 if sys.version_info.major == 2:
