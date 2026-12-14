@@ -140,6 +140,107 @@ def test_absent_access_delete_cannot_replay_configured_foreign_trunk(monkeypatch
     assert orchestrator.rest_send.response_count == 0
 
 
+@pytest.mark.parametrize("outcome", ["reset", "stale_trunk", "fabric_link"])
+def test_ai_ebgp_reset_waits_for_scoped_preview_after_typed_put(monkeypatch, outcome) -> None:
+    """An accepted typed reset cannot deploy until the preview removes stale trunk configuration."""
+    interface_name, switch_id, switch_ip = "Ethernet1/40", "FDO12345ABC", "192.0.2.10"
+    orchestrator = _build_orchestrator(ResponseGenerator(iter(())))
+    context = orchestrator.fabric_context
+    context._switch_map = {switch_ip: switch_id}
+    context._switch_map_by_id = {switch_id: switch_ip}
+    context._switch_records_by_id = {
+        switch_id: {
+            "switchId": switch_id,
+            "fabricManagementIp": switch_ip,
+            "fabricName": "fabric_1",
+            "fabricType": "aimlVxlanEbgp",
+            "switchRole": "leaf",
+            "additionalData": {"platformType": "nx-os"},
+        }
+    }
+    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216}}
+    current = {
+        "interfaceName": interface_name,
+        "interfaceType": "ethernet",
+        "switchId": switch_id,
+        "operData": {"mode": "trunk", "portChannelId": -1},
+        "configData": {"mode": "trunk", "networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "trunkHost", "allowedVlans": "none"}}},
+    }
+    expected_policy = {
+        "policyType": "accessHost",
+        "adminState": True,
+        "bpduFilter": "default",
+        "bpduGuard": "enable",
+        "linkType": "auto",
+        "mtu": "jumbo",
+        "netflow": False,
+        "portTypeEdgeTrunk": True,
+        "speed": "auto",
+    }
+    events = []
+    staged = dict(current)
+
+    def request(*, path, verb, data):
+        if verb == HttpVerbEnum.PUT:
+            events.append("put")
+            assert path.endswith(f"switches/{switch_id}/interfaces/Ethernet1%2F40")
+            assert data == {
+                "interfaceName": interface_name,
+                "interfaceType": "ethernet",
+                "switchId": switch_id,
+                "configData": {"mode": "access", "networkOS": {"networkOSType": "nx-os", "policy": expected_policy}},
+            }
+            staged.update(deepcopy(data))
+            return {}
+        events.append("preview")
+        assert verb == HttpVerbEnum.POST
+        assert "switchActions/preview?forceShowRun=true&recompute=true&showBrief=false" in path
+        assert data == {"switchIds": [switch_id]}
+        running = [f"interface {interface_name}", "  switchport mode trunk", "  switchport trunk allowed vlan none"]
+        pending = [f"interface {interface_name}", "  no switchport mode trunk", "  switchport mode access"]
+        if outcome == "reset":
+            pending.append("  no switchport trunk allowed vlan none")
+        return {
+            "items": [
+                {
+                    "switchId": switch_id,
+                    "switchIp": switch_ip,
+                    "fabricName": "fabric_1",
+                    "status": "outOfSync",
+                    "runningConfigs": running,
+                    "expectedConfigs": [f"interface {interface_name}", "  switchport mode access"],
+                    "pendingConfigs": pending,
+                }
+            ]
+        }
+
+    def refresh(switch_ids):
+        events.append("refresh")
+        assert switch_ids == {switch_id}
+        return {switch_id: {interface_name.casefold(): staged}}
+
+    monkeypatch.setattr(orchestrator, "_request", request)
+    monkeypatch.setattr(orchestrator.state_snapshot, "refresh", refresh)
+    links = {(switch_id, interface_name.casefold()): {}} if outcome == "fabric_link" else {}
+    monkeypatch.setattr(orchestrator, "_fabric_link_endpoints", lambda *, include_discovered: links if include_discovered else {})
+    _seed_inventory(orchestrator, switch_id, {interface_name.casefold(): current})
+    orchestrator._queue_reset(interface_name, switch_id)
+
+    if outcome == "fabric_link":
+        with pytest.raises(RuntimeError, match="observed fabric link endpoint"):
+            orchestrator.remove_pending()
+        assert not events
+        return
+    if outcome == "reset":
+        orchestrator.remove_pending()
+        assert orchestrator.reset_auto_negotiation_deploy_blocks == ()
+    else:
+        with pytest.raises(RuntimeError, match="preview still carries old switchport intent"):
+            orchestrator.remove_pending()
+        assert orchestrator.reset_auto_negotiation_deploy_blocks == ((switch_id, interface_name.casefold()),)
+    assert events == ["put", "refresh", "preview"]
+
+
 def test_absent_access_delete_can_replay_exact_reset_target(monkeypatch) -> None:
     """A defaults-only trunk echo remains eligible to finish a staged access deletion."""
 

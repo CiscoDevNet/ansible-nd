@@ -15,6 +15,7 @@ import json
 import re
 from typing import Any
 
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import ai_ebgp_reset_target, matches_ai_ebgp_reset
 from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters import (
     INTERFACE_FAMILY_ADAPTERS,
     InterfaceDeleteStrategy,
@@ -319,6 +320,7 @@ class InterfaceWorkflowPlan:
     logical_staged_deletions: tuple[LogicalStagedDeletionProof, ...] = ()
     member_preparations: tuple[InterfaceMemberPreparation, ...] = field(default=(), repr=False, compare=False)
     missing_member_verifications: tuple[InterfaceMemberPreparation, ...] = field(default=(), repr=False, compare=False)
+    ai_ebgp_reset_replays: tuple[tuple[str, str], ...] = ()
 
     @property
     def changed(self) -> bool:
@@ -380,6 +382,7 @@ class InterfaceWorkflowPlanner:
         self._staged_parent_member_cache: dict[tuple[str, str], set[str] | None] = {}
         self._staged_parent_member_commands_cache: dict[tuple[str, str], dict[str, set[str]]] = {}
         self._member_preparations: list[InterfaceMemberPreparation] = []
+        self._ai_ebgp_reset_replays: list[tuple[str, str]] = []
 
     def plan(self, resources: list[dict[str, Any]]) -> InterfaceWorkflowPlan:
         """Return a complete read-only plan or raise before any mutation method is called."""
@@ -395,6 +398,7 @@ class InterfaceWorkflowPlanner:
         self._staged_parent_member_cache = {}
         self._staged_parent_member_commands_cache = {}
         self._member_preparations = []
+        self._ai_ebgp_reset_replays.clear()
 
         resource_plans: list[InterfaceResourcePlan] = []
         for resource_index, adapter, state, proposed in validated:
@@ -475,6 +479,7 @@ class InterfaceWorkflowPlanner:
             member_preparations=tuple(self._member_preparations),
             missing_member_verifications=missing_member_verifications,
             parent_deployment_barriers=parent_deployment_barriers,
+            ai_ebgp_reset_replays=tuple(dict.fromkeys(self._ai_ebgp_reset_replays)),
         )
 
     def _validate_resource_groups(self, resources: list[dict[str, Any]]) -> list[tuple[int, InterfaceFamilyAdapter, str, NDConfigCollection]]:
@@ -1965,12 +1970,10 @@ class InterfaceWorkflowPlanner:
                         continue
                     structural_collisions.append(self._structural_collision(resource, desired, current_records))
                     continue
-                repair_reset = (
-                    isinstance(resource.orchestrator, EthernetBaseOrchestrator)
-                    and len(current_records) == 1
-                    and resource.orchestrator.requires_reset_auto_negotiation(desired, current_records[0][1])
-                )
-                if self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset:
+                ethernet_reset = isinstance(resource.orchestrator, EthernetBaseOrchestrator) and len(current_records) == 1
+                ai_target = ai_ebgp_reset_target(self.fabric_context, desired_target[1]) if ethernet_reset else None
+                repair_reset = ethernet_reset and resource.orchestrator.requires_reset_auto_negotiation(desired, current_records[0][1])
+                if ai_target is None and self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset:
                     continue
                 errors.extend(
                     self._dependency_errors(
@@ -1981,6 +1984,10 @@ class InterfaceWorkflowPlanner:
                         action="delete or reset",
                     )
                 )
+                if ai_target is not None and matches_ai_ebgp_reset(current_records[0][1], ai_target):
+                    self._ai_ebgp_reset_replays.append(desired_target)
+                    self._staged_delete_targets.append(desired_target)
+                    continue
                 current_policy_type = InterfaceStateSnapshot.policy_type(current_records[0][1])
                 if current_policy_type is None and resource.adapter.resource_type in {"loopback", "svi"}:
                     # `_staged_logical_delete_echo` accepts a row without a policy only when the preview of that exact name proves

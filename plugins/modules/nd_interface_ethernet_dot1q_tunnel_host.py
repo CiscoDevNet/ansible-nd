@@ -21,6 +21,7 @@ description:
 - Manage the NX-OS C(dot1qTunnelHost) Ethernet policy (C(int_dot1q_tunnel_host) template).
 - Each O(config[]) group applies the same policy to its O(config[].interface_names) on one switch.
 - Physical Ethernet interfaces are reset to the default for their switch role, not removed, by O(state=deleted).
+- On supported NX-OS AI Data Center eBGP fabrics, leaf and ToR ports are reset to access.
 author:
 - Mike Wiebe (@mikewiebe)
 options:

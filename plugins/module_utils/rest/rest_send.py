@@ -25,6 +25,18 @@ from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Resul
 from ansible_collections.cisco.nd.plugins.module_utils.rest.read_history import compact_consumed_get_response
 
 
+def is_preview_request(path: str) -> bool:
+    """Recognize interface and switch preview commands that do not write intent."""
+    return path.partition("?")[0].endswith(("/interfaceActions/preview", "/switchActions/preview"))
+
+
+def is_read_only_post(path: str) -> bool:
+    """Recognize nonmutating POSTs used by the interface workflow."""
+    prefix, namespace, suffix = path.partition("?")[0].partition("/api/v1/manage/fabrics/")
+    parts = suffix.split("/")
+    return is_preview_request(path) or (not prefix and bool(namespace) and len(parts) == 3 and bool(parts[0]) and parts[1:] == ["networkAttachments", "query"])
+
+
 class RestSend:  # pylint: disable=too-many-public-methods
     """
     # Summary
@@ -359,7 +371,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
                 request_path = str(self.path or "")
                 if "interfaceActions/deploy" in request_path:
                     self.deployment_attempt_count += 1
-                elif "interfaceActions/preview" not in request_path:
+                elif not is_read_only_post(request_path):
                     self.mutation_attempt_count += 1
             try:
                 attempts += 1

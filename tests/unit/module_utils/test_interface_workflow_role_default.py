@@ -20,6 +20,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import ai_ebgp_reset_target
 from ansible_collections.cisco.nd.plugins.module_utils.interface_observed_satisfaction import observed_satisfaction
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_coordinator import InterfaceWorkflowCoordinator
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
@@ -230,3 +231,17 @@ def test_interface_workflow_role_default_00140(state, role, mode, policy) -> Non
     assert plan.changed is True
     assert plan.resources[0].transitions == ()
     assert plan.request_stats["interface_summary_gets"] == 0
+
+
+@pytest.mark.parametrize("switch_fabric_type", [None, "vxlanEbgp"])
+def test_ai_ebgp_reset_rejects_switch_without_matching_fabric_type(switch_fabric_type) -> None:
+    """A missing or mismatched inventory fabric type cannot select the generic reset."""
+    planner, recorder = _planner()
+    context = planner.fabric_context
+    context._fabric_summary = {"management": {"type": "aimlVxlanEbgp"}}
+    context._switch_records_by_id = {SWITCH_ID: {"switchId": SWITCH_ID, "fabricType": switch_fabric_type}}
+
+    with pytest.raises(RuntimeError, match="verified same-fabric NX-OS switch identity"):
+        ai_ebgp_reset_target(context, SWITCH_ID)
+
+    assert not recorder.calls

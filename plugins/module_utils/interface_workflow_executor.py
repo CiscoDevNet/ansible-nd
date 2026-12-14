@@ -35,6 +35,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_ba
     EthernetBaseOrchestrator,
 )
 
+from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import is_read_only_post
+
 Target = tuple[str, str]
 
 _FAILURE_STATUSES = frozenset({"failed", "failure", "error"})
@@ -303,7 +305,7 @@ class InterfaceWorkflowExecutor:
                 continue
             method = getattr(response.get("METHOD"), "value", response.get("METHOD"))
             path = str(response.get("REQUEST_PATH") or "")
-            if str(method).upper() == "GET" or "interfaceActions/preview" in path:
+            if str(method).upper() == "GET" or is_read_only_post(path):
                 continue
             result = results[index] if index < len(results) and isinstance(results[index], dict) else {}
             return response, result
@@ -1719,8 +1721,7 @@ class InterfaceWorkflowExecutor:
                     continue
                 if "interfaceActions/deploy" in path:
                     recorded_deployments += 1
-                elif "interfaceActions/preview" in path:
-                    # The preview endpoint is a read-only POST, not an intent mutation.
+                elif is_read_only_post(path):
                     continue
                 else:
                     recorded_mutations += 1
@@ -1779,6 +1780,14 @@ class InterfaceWorkflowExecutor:
         self._reset_preview_sources = self._all_orchestrators(plan)
         self._build_items(plan)
         phases_ok = self._enable_writes_and_preflight(plan)
+        replays = getattr(plan, "ai_ebgp_reset_replays", ())
+        if phases_ok and replays:
+            try:
+                ethernet = next(orc for orc in self._all_orchestrators(plan) if isinstance(orc, EthernetBaseOrchestrator))
+                ethernet.verify_ai_ebgp_resets(replays)
+            except Exception as exc:
+                self._errors.append(f"AI eBGP Ethernet reset replay could not be verified: {exc}")
+                phases_ok = False
         execution_layers = getattr(plan, "execution_layers", ())
         if phases_ok and execution_layers:
             phases_ok = self._execute_scheduled_layers(plan)

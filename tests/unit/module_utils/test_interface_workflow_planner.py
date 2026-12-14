@@ -1688,6 +1688,74 @@ def test_deleted_absent_or_default_ethernet_is_idempotent_without_summary(invent
 
 
 @pytest.mark.parametrize(
+    ("role", "mode", "policy"),
+    [
+        (
+            "leaf",
+            "access",
+            dict(
+                policyType="accessHost",
+                adminState=True,
+                bpduFilter="default",
+                bpduGuard="enable",
+                linkType="auto",
+                mtu="jumbo",
+                netflow=False,
+                portTypeEdgeTrunk=True,
+                speed="auto",
+            ),
+        ),
+        (
+            "tor",
+            "access",
+            dict(
+                policyType="accessHost",
+                adminState=True,
+                bpduFilter="default",
+                bpduGuard="enable",
+                linkType="auto",
+                mtu="jumbo",
+                netflow=False,
+                portTypeEdgeTrunk=True,
+                speed="auto",
+            ),
+        ),
+        ("spine", "routed", dict(policyType="routedHost", adminState=True, mtu=9216, netflow=False, speed="auto")),
+        ("border", "routed", dict(policyType="routedHost", adminState=True, mtu=9216, netflow=False, speed="auto")),
+        ("borderGateway", "routed", dict(policyType="routedHost", adminState=True, mtu=9216, netflow=False, speed="auto")),
+    ],
+)
+def test_deleted_ai_ebgp_default_uses_verified_role_and_plans_preview_replay(role, mode, policy) -> None:
+    """An exact AI default requires replay proof without planning a repeat write."""
+    interface = {
+        "interfaceName": "Ethernet1/1",
+        "interfaceType": "ethernet",
+        "switchId": "SERIAL1",
+        "configData": {"mode": mode, "networkOS": {"networkOSType": "nx-os", "policy": policy}},
+        "operData": {"portChannelId": -1},
+    }
+    planner, recorder = _planner(responses=[{"interfaces": [interface]}])
+    context = planner.fabric_context
+    context._switch_records_by_id = {
+        "SERIAL1": {
+            "switchId": "SERIAL1",
+            "fabricManagementIp": "192.0.2.1",
+            "fabricName": "fabric_1",
+            "fabricType": "aimlVxlanEbgp",
+            "switchRole": role,
+            "additionalData": {"platformType": "nx-os"},
+        }
+    }
+    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216, "fabricMtu": 9216}}
+    plan = planner.plan([{"type": "ethernet_trunk_host", "state": "deleted", "config": [_ethernet("192.0.2.1", trunk=True)]}])
+
+    assert not plan.changed
+    assert plan.ai_ebgp_reset_replays == (("Ethernet1/1", "SERIAL1"),)
+    assert plan.staged_delete_targets == plan.ai_ebgp_reset_replays
+    assert len(recorder.calls) == 1
+
+
+@pytest.mark.parametrize(
     ("policy_type", "mode", "role"),
     [("iosXeRoutedHost", "routed", "coreRouter"), ("iosXeTrunkHost", "trunk", "leaf")],
 )
