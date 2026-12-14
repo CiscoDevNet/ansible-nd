@@ -2557,22 +2557,22 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         errors = ("Unexpected or malformed interface acknowledgement",) if malformed else ()
         return MutationResult(tuple(outcomes), errors)
 
-    def _with_pending_deploy_outcomes(
-        self, receipt: MutationResult, pairs: list[tuple[str, str]], pending_pairs: set[tuple[str, str]]
-    ) -> MutationResult:
+    def _with_pending_deploy_outcomes(self, receipt: MutationResult, pairs: list[tuple[str, str]], pending_pairs: set[tuple[str, str]]) -> MutationResult:
         """Keep the deploy receipt and report targets still pending in a valid preview."""
         pending_targets = set(self._pending_deploy_pairs(pairs, pending_pairs))
         outcomes = tuple(
-            MutationResourceOutcome(
-                outcome.identifier,
-                MutationOutcome.UNKNOWN,
-                after_known=False,
-                statuses=outcome.statuses,
-                messages=(*outcome.messages, "Post-deploy preview shows pending configuration"),
-                evidence=outcome.evidence,
+            (
+                MutationResourceOutcome(
+                    outcome.identifier,
+                    MutationOutcome.UNKNOWN,
+                    after_known=False,
+                    statuses=outcome.statuses,
+                    messages=(*outcome.messages, "Post-deploy preview shows pending configuration"),
+                    evidence=outcome.evidence,
+                )
+                if pair in pending_targets
+                else outcome
             )
-            if pair in pending_targets
-            else outcome
             for pair, outcome in zip(pairs, receipt.outcomes)
         )
         return MutationResult(outcomes, receipt.protocol_errors)

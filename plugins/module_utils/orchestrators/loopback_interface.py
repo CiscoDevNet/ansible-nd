@@ -690,9 +690,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             record(name, "conversion", MutationOutcome.SUCCEEDED, MutationOutcome.SUCCEEDED)
         return results
 
-    def _loopback_multistatus(
-        self, recorded: int, switch_id: str, names: list[str], name_field: str
-    ) -> tuple[dict[str, MutationOutcome], bool]:
+    def _loopback_multistatus(self, recorded: int, switch_id: str, names: list[str], name_field: str) -> tuple[dict[str, MutationOutcome], bool]:
         """Correlate a fresh 207 and flag malformed or foreign acknowledgement rows."""
         if self.rest_send.response_count <= recorded or self.rest_send.return_code != 207:
             return {}, False

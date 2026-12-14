@@ -569,9 +569,7 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
             snapshot["updateGroupSwitches"] = switch_ids
         return FabricUpdateGroupModel.from_response(self._denormalize_switches_in_response(snapshot))
 
-    def _apply_settings(
-        self, model_instance: FabricUpdateGroupModel, current_raw: dict | None = None
-    ) -> tuple[bool | None, dict | None]:
+    def _apply_settings(self, model_instance: FabricUpdateGroupModel, current_raw: dict | None = None) -> tuple[bool | None, dict | None]:
         """
         # Summary
 
@@ -718,7 +716,12 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
         return MutationResult(
             (
                 MutationResourceOutcome(
-                    group_name, MutationOutcome.SUCCEEDED, changed=changed, statuses=("success",) * len(actions), evidence=evidence, after_known=after is not None
+                    group_name,
+                    MutationOutcome.SUCCEEDED,
+                    changed=changed,
+                    statuses=("success",) * len(actions),
+                    evidence=evidence,
+                    after_known=after is not None,
                 ),
             ),
             confirmed_models=(after,) if after is not None else (),
