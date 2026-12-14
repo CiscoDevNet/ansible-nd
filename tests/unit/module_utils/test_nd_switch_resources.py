@@ -1345,6 +1345,32 @@ def test_fabric_capability_validation_allows_ai_fabrics(fabric_type, family, rol
     assert capability.family == family
 
 
+@pytest.mark.parametrize(
+    ("fabric_type", "family"),
+    [
+        ("aimlVxlanIbgp", "AI VXLAN iBGP"),
+        ("aimlVxlanEbgp", "AI VXLAN eBGP"),
+    ],
+)
+def test_ai_vxlan_rma_passes_fabric_validation(fabric_type, family):
+    """Both AI VXLAN variants retain RMA under the existing replacement contract."""
+    cfg = _cfg(
+        "192.0.2.50",
+        platform_type="nx-os",
+        rma=[{"new_serial_number": "RMANEW"}],
+    )
+
+    capability = validate_switch_configs_for_fabric_type("AI_FABRIC", fabric_type, [cfg])
+    plan = SwitchDiffEngine.compute_changes(
+        [cfg],
+        [_sw(cfg.seed_ip, "RMAOLD")],
+        ListLogger(),
+    )
+
+    assert capability.family == family
+    assert plan.to_rma == [cfg]
+
+
 def test_fabric_capability_validation_rejects_ai_routed_border_gateway():
     """AI Routed rejects the VXLAN-only border-gateway role."""
     with pytest.raises(
@@ -1485,6 +1511,69 @@ def test_compute_changes_classifies_poap_preprovision_swap_and_rma():
     assert [cfg.seed_ip for cfg in plan.to_swap] == ["192.0.2.40"]
     assert [cfg.seed_ip for cfg in plan.to_rma] == ["192.0.2.50"]
     assert {sw.fabric_management_ip for sw in plan.to_delete_existing} == {"192.0.2.22", "192.0.2.23", "192.0.2.32", "192.0.2.33"}
+
+
+@pytest.mark.parametrize("fabric_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
+@pytest.mark.parametrize(
+    ("operation", "expected_bucket"),
+    [
+        ("poap", "to_bootstrap"),
+        ("preprovision", "to_preprovision"),
+        ("fulfillment", "to_swap"),
+    ],
+)
+def test_ai_vxlan_onboarding_operations_select_expected_path(fabric_type, operation, expected_bucket):
+    """AI VXLAN iBGP and eBGP allow each special onboarding path."""
+    seed_ip = "192.0.2.60"
+    config = {
+        "seed_ip": seed_ip,
+        "role": "leaf",
+        "platform_type": "nx-os",
+        "username": "admin",
+        "password": "password",
+    }
+    existing = []
+    if operation == "poap":
+        config["poap"] = {"serial_number": "POAPNEW", "hostname": "poap-new"}
+    elif operation == "preprovision":
+        config["preprovision"] = {
+            "serial_number": "PREPROVISIONED",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "hostname": "preprovisioned",
+            "config_data": {
+                "models": ["N9K-C93180YC-EX"],
+                "gateway": "192.0.2.1/24",
+            },
+        }
+    else:
+        config["poap"] = {"serial_number": "PHYSICAL", "hostname": "fulfilled"}
+        config["preprovision"] = {
+            "serial_number": "PREPROVISIONED",
+            "model": "N9K-C93180YC-EX",
+            "version": "10.3(1)",
+            "hostname": "fulfilled",
+            "config_data": {
+                "models": ["N9K-C93180YC-EX"],
+                "gateway": "192.0.2.1/24",
+            },
+        }
+        existing = [_sw(seed_ip, "PREPROVISIONED")]
+
+    resource = _resource(
+        state="merged",
+        config=[config],
+        check_mode=True,
+        existing=existing,
+    )
+    resource.fabric_details_cache = SimpleNamespace(get_fabric_type=lambda: fabric_type)
+
+    resource.manage_state()
+
+    assert resource._plan is not None
+    assert [cfg.seed_ip for cfg in getattr(resource._plan, expected_bucket)] == [seed_ip]
+    assert all(not getattr(resource._plan, bucket) for bucket in ("to_bootstrap", "to_preprovision", "to_swap") if bucket != expected_bucket)
+    assert resource.nd.calls == []
 
 
 def test_bootstrap_cache_caches_refreshes_and_invalidates(monkeypatch):
