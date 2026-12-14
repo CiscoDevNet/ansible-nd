@@ -103,6 +103,10 @@ def _build_access_model(policy_kwargs: dict, interface_name: str = "Ethernet1/1"
 
 def _seed_inventory(orchestrator, switch_id: str, inventory: dict) -> None:
     """Preload the shared snapshot used by current-state safety checks."""
+    # These tests bypass switch resolution, so no switch inventory is served: an identity-only context reports no switch role and every
+    # reset target is the trunk default.
+    if orchestrator.fabric_context._switch_map is None:
+        orchestrator.fabric_context._switch_map = {}
     snapshot = orchestrator.state_snapshot
     snapshot._interfaces_by_switch[switch_id] = deepcopy(inventory)
     snapshot._original_interfaces_by_switch[switch_id] = deepcopy(inventory)
@@ -134,6 +138,123 @@ def test_absent_access_delete_cannot_replay_configured_foreign_trunk(monkeypatch
     assert orchestrator.reconcile_absent_deletes([absent_access]) is False
     assert orchestrator._pending_deploys == []
     assert orchestrator.rest_send.response_count == 0
+
+
+@pytest.mark.parametrize("outcome", ["reset", "stale_trunk", "fabric_link", "retired", "stale_membership", "different_channel"])
+def test_ai_ebgp_reset_waits_for_scoped_preview_after_typed_put(monkeypatch, outcome) -> None:
+    """An accepted typed reset cannot deploy until the preview removes stale trunk configuration."""
+    interface_name, switch_id, switch_ip = "Ethernet1/40", "FDO12345ABC", "192.0.2.10"
+    orchestrator = _build_orchestrator(ResponseGenerator(iter(())))
+    context = orchestrator.fabric_context
+    context._switch_map = {switch_ip: switch_id}
+    context._switch_map_by_id = {switch_id: switch_ip}
+    context._switch_records_by_id = {
+        switch_id: {
+            "switchId": switch_id,
+            "fabricManagementIp": switch_ip,
+            "fabricName": "fabric_1",
+            "fabricType": "aimlVxlanEbgp",
+            "switchRole": "leaf",
+            "additionalData": {"platformType": "nx-os"},
+        }
+    }
+    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216}}
+    current = {
+        "interfaceName": interface_name,
+        "interfaceType": "ethernet",
+        "switchId": switch_id,
+        "operData": {"mode": "trunk", "portChannelId": -1},
+        "configData": {"mode": "trunk", "networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "trunkHost", "allowedVlans": "none"}}},
+    }
+    expected_policy = {
+        "policyType": "accessHost",
+        "adminState": True,
+        "bpduFilter": "default",
+        "bpduGuard": "enable",
+        "linkType": "auto",
+        "mtu": "jumbo",
+        "netflow": False,
+        "portTypeEdgeTrunk": True,
+        "speed": "auto",
+    }
+    events = []
+    staged = dict(current)
+    retired = outcome in {"retired", "stale_membership", "different_channel"}
+
+    def request(*, path, verb, data):
+        if verb == HttpVerbEnum.PUT:
+            events.append("put")
+            assert path.endswith(f"switches/{switch_id}/interfaces/Ethernet1%2F40")
+            assert data == {
+                "interfaceName": interface_name,
+                "interfaceType": "ethernet",
+                "switchId": switch_id,
+                "configData": {"mode": "access", "networkOS": {"networkOSType": "nx-os", "policy": expected_policy}},
+            }
+            staged.update(deepcopy(data))
+            return {}
+        events.append("preview")
+        assert verb == HttpVerbEnum.POST
+        assert "switchActions/preview?forceShowRun=true&recompute=true&showBrief=false" in path
+        assert data == {"switchIds": [switch_id]}
+        running = [f"interface {interface_name}", "  switchport mode trunk", "  switchport trunk allowed vlan none"]
+        pending = [f"interface {interface_name}", "  no switchport mode trunk", "  switchport mode access"]
+        if outcome != "stale_trunk":
+            pending.append("  no switchport trunk allowed vlan none")
+        if retired:
+            running.append(f"  channel-group {17 if outcome == 'different_channel' else 16} mode active")
+        if outcome == "retired":
+            pending.append("  no channel-group 16 force mode active")
+        return {
+            "items": [
+                {
+                    "switchId": switch_id,
+                    "switchIp": switch_ip,
+                    "fabricName": "fabric_1",
+                    "status": "outOfSync",
+                    "runningConfigs": running,
+                    "expectedConfigs": [f"interface {interface_name}", "  switchport mode access"],
+                    "pendingConfigs": pending,
+                }
+            ]
+        }
+
+    def refresh(switch_ids):
+        events.append("refresh")
+        assert switch_ids == {switch_id}
+        return {switch_id: {interface_name.casefold(): staged}}
+
+    monkeypatch.setattr(orchestrator, "_request", request)
+    monkeypatch.setattr(orchestrator.state_snapshot, "refresh", refresh)
+    links = {(switch_id, interface_name.casefold()): {}} if outcome == "fabric_link" else {}
+    monkeypatch.setattr(orchestrator, "_fabric_link_endpoints", lambda *, include_discovered: links if include_discovered else {})
+    if retired:
+        staged["configData"] = {"mode": "access", "networkOS": {"networkOSType": "nx-os", "policy": expected_policy}}
+        staged["operData"] = {"mode": "trunk", "portChannelId": 16}
+        retired_channels = {(interface_name.casefold(), switch_id): 16}
+        if outcome == "retired":
+            orchestrator.verify_ai_ebgp_resets([(interface_name, switch_id)], retired_channels=retired_channels)
+        else:
+            with pytest.raises(RuntimeError, match="preview does not remove the old channel group"):
+                orchestrator.verify_ai_ebgp_resets([(interface_name, switch_id)], retired_channels=retired_channels)
+        assert events == ["refresh", "preview"]
+        return
+    _seed_inventory(orchestrator, switch_id, {interface_name.casefold(): current})
+    orchestrator._queue_reset(interface_name, switch_id)
+
+    if outcome == "fabric_link":
+        with pytest.raises(RuntimeError, match="observed fabric link endpoint"):
+            orchestrator.remove_pending()
+        assert not events
+        return
+    if outcome == "reset":
+        orchestrator.remove_pending()
+        assert orchestrator.reset_auto_negotiation_deploy_blocks == ()
+    else:
+        with pytest.raises(RuntimeError, match="preview still carries old switchport intent"):
+            orchestrator.remove_pending()
+        assert orchestrator.reset_auto_negotiation_deploy_blocks == ((switch_id, interface_name.casefold()),)
+    assert events == ["put", "refresh", "preview"]
 
 
 def test_absent_access_delete_can_replay_exact_reset_target(monkeypatch) -> None:
@@ -183,6 +304,100 @@ def test_absent_access_delete_can_replay_exact_reset_target(monkeypatch) -> None
     absent_access = SimpleNamespace(switch_ip="192.0.2.10", interface_name="Ethernet1/13")
     assert orchestrator.reconcile_absent_deletes([absent_access]) is True
     assert orchestrator._pending_deploys == [("Ethernet1/13", "FDO12345ABC")]
+
+
+_DEFAULT_ROUTED_POLICY = {
+    "policyType": "routedHost",
+    "adminState": True,
+    "fec": "auto",
+    "ipRedirects": False,
+    "mtu": 9216,
+    "netflow": False,
+    "pfc": False,
+    "pimSparse": False,
+    "ptp": "false",
+    "qos": False,
+    "speed": "auto",
+}
+_DEFAULT_TRUNK_POLICY = {"policyType": "trunkHost", "allowedVlans": "none", "adminState": True, "accessVlan": "1", "ptp": "false"}
+
+
+def _absent_delete_orchestrator(monkeypatch, role: str | None, mode: str, policy: dict, pending_lines: int | None):
+    """Build an access orchestrator whose one cached port sits on a switch with `role`; serve one preview when `pending_lines` is set."""
+
+    def responses():
+        if pending_lines is None:
+            return
+        yield {
+            "RETURN_CODE": 207,
+            "METHOD": "POST",
+            "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/interfaceActions/preview",
+            "MESSAGE": "Multi-Status",
+            "DATA": {
+                "configurationDiffs": [
+                    {
+                        "interfaceName": "Ethernet1/13",
+                        "switchId": "FDO12345ABC",
+                        "status": "success",
+                        "combinedConfigs": [{"configType": "pending", "lines": pending_lines}],
+                    }
+                ]
+            },
+        }
+
+    orchestrator = _build_orchestrator(ResponseGenerator(responses()))
+    orchestrator.deploy = True
+    monkeypatch.setattr(EthernetAccessInterfaceOrchestrator, "_resolve_switch_id", lambda self, switch_ip: "FDO12345ABC")
+    orchestrator.fabric_context._switch_map = {"192.0.2.10": "FDO12345ABC"}
+    orchestrator.fabric_context._switch_records_by_id = {"FDO12345ABC": {"switchId": "FDO12345ABC", "switchRole": role}}
+    orchestrator._switch_interfaces_cache["FDO12345ABC"] = {
+        "ethernet1/13": {
+            "interfaceName": "Ethernet1/13",
+            "interfaceType": "ethernet",
+            "switchId": "FDO12345ABC",
+            "configData": {"mode": mode, "networkOS": {"networkOSType": "nx-os", "policy": dict(policy)}},
+        }
+    }
+    _seed_inventory(orchestrator, "FDO12345ABC", orchestrator._switch_interfaces_cache["FDO12345ABC"])
+    return orchestrator
+
+
+def test_absent_delete_replays_a_routed_default_on_a_border_gateway(monkeypatch) -> None:
+    """On a routed-default role, a defaults-only routed port with pending lines is the staged reset to finish (issue #723)."""
+    orchestrator = _absent_delete_orchestrator(monkeypatch, "borderGateway", "routed", _DEFAULT_ROUTED_POLICY, pending_lines=1)
+
+    absent = SimpleNamespace(switch_ip="192.0.2.10", interface_name="Ethernet1/13")
+    assert orchestrator.reconcile_absent_deletes([absent]) is True
+    assert orchestrator._pending_deploys == [("Ethernet1/13", "FDO12345ABC")]
+
+
+def test_absent_delete_leaves_a_clean_routed_default_on_a_border_gateway(monkeypatch) -> None:
+    """A routed default with nothing pending is an untouched port: the preview is read and nothing is deployed."""
+    orchestrator = _absent_delete_orchestrator(monkeypatch, "borderGateway", "routed", _DEFAULT_ROUTED_POLICY, pending_lines=0)
+
+    absent = SimpleNamespace(switch_ip="192.0.2.10", interface_name="Ethernet1/13")
+    assert orchestrator.reconcile_absent_deletes([absent]) is False
+    assert orchestrator._pending_deploys == []
+
+
+@pytest.mark.parametrize(
+    ("role", "mode", "policy"),
+    [
+        ("borderGateway", "trunk", _DEFAULT_TRUNK_POLICY),
+        ("spine", "trunk", _DEFAULT_TRUNK_POLICY),
+        ("leaf", "routed", _DEFAULT_ROUTED_POLICY),
+        (None, "routed", _DEFAULT_ROUTED_POLICY),
+    ],
+    ids=["trunk-default-on-border-gateway", "trunk-default-on-spine", "routed-default-on-leaf", "routed-default-without-role"],
+)
+def test_absent_delete_never_replays_the_other_modes_default(monkeypatch, role, mode, policy) -> None:
+    """A defaults-only port of the wrong mode for the switch role is not a completed reset: no preview, no deploy."""
+    orchestrator = _absent_delete_orchestrator(monkeypatch, role, mode, policy, pending_lines=None)
+
+    absent = SimpleNamespace(switch_ip="192.0.2.10", interface_name="Ethernet1/13")
+    assert orchestrator.reconcile_absent_deletes([absent]) is False
+    assert orchestrator._pending_deploys == []
+    assert orchestrator.rest_send.response_count == 0
 
 
 # =============================================================================
@@ -1204,6 +1419,7 @@ def test_ethernet_access_orchestrator_00630() -> None:
 
     gen_responses = ResponseGenerator(responses())
     instance = _build_orchestrator(gen_responses)
+    instance.fabric_context._switch_map = {}  # queue injected without switch resolution: no role, trunk reset target
     instance._pending_resets = [
         ("Ethernet1/1", "FDO11111AAA"),
         ("Ethernet1/2", "FDO11111AAA"),
@@ -1384,7 +1600,7 @@ def test_ethernet_access_orchestrator_00730() -> None:
 
     - EthernetBaseOrchestrator._xe_reset_payload()
     """
-    payload = EthernetAccessInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB")
+    payload = EthernetAccessInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB", "trunk")
     assert payload["interfaceName"] == "GigabitEthernet1/0/1"
     assert payload["interfaceType"] == "ethernet"
     assert payload["switchId"] == "FDO22222BBB"
@@ -1422,7 +1638,7 @@ def test_ethernet_access_orchestrator_00740() -> None:
         orchestrator.delete_bulk([_build_xe_access_model({"access_vlan": 20})], existing_data={"interfaceName": "probe", "operData": {"portChannelId": -1}})
         orchestrator.remove_pending()
     assert orchestrator._pending_xe_resets == []
-    assert orchestrator.rest_send.committed_payload == EthernetAccessInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB")
+    assert orchestrator.rest_send.committed_payload == EthernetAccessInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB", "trunk")
 
 
 def test_ethernet_access_orchestrator_00750() -> None:

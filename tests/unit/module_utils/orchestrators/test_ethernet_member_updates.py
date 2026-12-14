@@ -249,11 +249,26 @@ class _FabricContext:
         """The synthetic fabric is local, present, and not frozen."""
 
     @staticmethod
+    def get_switch_role(switch_id: str) -> str | None:  # pylint: disable=unused-argument
+        """The synthetic switch is a leaf, whose ethernet reset target is the trunk default."""
+        return "leaf"
+
+    @staticmethod
     def get_switch_id(switch_ip: str) -> str:
         """Resolve the sole test switch."""
         if switch_ip != SWITCH_IP:
             raise RuntimeError(f"Switch with IP '{switch_ip}' not found in fabric 'fabric_1'.")
         return SWITCH_ID
+
+    @staticmethod
+    def get_switch_record(switch_id: str) -> dict[str, str] | None:
+        """Return the synthetic non-AI inventory record."""
+        return {"switchId": switch_id, "fabricType": "vxlanIbgp"} if switch_id == SWITCH_ID else None
+
+    @staticmethod
+    def get_cached_fabric_type() -> str:
+        """Return the synthetic fabric type."""
+        return "vxlanIbgp"
 
     def get_platform_type(self, switch_ip: str) -> PlatformType:
         """Return the platform reported by the synthetic switch inventory."""

@@ -487,6 +487,21 @@ class FabricContext:  # pylint: disable=too-many-instance-attributes
             raise RuntimeError(f"No switch found with fabricManagementIp '{switch_ip}' in fabric '{self._fabric_name}'.")
         return self._platform_map[switch_ip]
 
+    def get_switch_record(self, switch_id: str) -> Mapping | None:
+        """Return switch details from the inventory already loaded by identity resolution."""
+        if self._switch_records_by_id is None:
+            return None
+        return self._switch_records_by_id.get(switch_id)
+
+    def get_cached_fabric_type(self) -> str | None:
+        """Read the fabric type from metadata already fetched by this operation."""
+        for record in (self._fabric_details, self._fabric_summary):
+            management = record.get("management") if isinstance(record, Mapping) else None
+            fabric_type = management.get("type") if isinstance(management, Mapping) else None
+            if isinstance(fabric_type, str):
+                return fabric_type
+        return None
+
     @staticmethod
     def _normalize_config_sync_status(value: object) -> bool | None:
         """Normalize controller switch synchronization spellings to true, false, or unknown."""
@@ -498,6 +513,29 @@ class FabricContext:  # pylint: disable=too-many-instance-attributes
         if normalized in {"outofsync", "notsync", "notsynced", "notsynchronized", "notsynchronised", "pending"}:
             return False
         return None
+
+    def get_switch_role(self, switch_id: str) -> str | None:
+        """
+        # Summary
+
+        Return the `switchRole` of the switch with the given `switchId`, or `None` when the switch is unknown, its record carries no
+        string role, or this context holds identity maps without switch records. Reuses the switch inventory already loaded for IP/ID
+        resolution and does not issue a separate request.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        self._load_switch_maps()
+        if self._switch_records_by_id is None:
+            return None
+        record = self._switch_records_by_id.get(switch_id)
+        if not isinstance(record, Mapping):
+            return None
+        role = record.get("switchRole")
+        return role if isinstance(role, str) else None
 
     def switch_config_in_sync(self, switch_id: str) -> bool | None:
         """

@@ -21,6 +21,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import (
     FabricContext,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import ai_ebgp_reset_payload, ai_ebgp_reset_target
 from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters import (
     INTERFACE_FAMILY_ADAPTERS,
     InterfaceDeleteStrategy,
@@ -53,6 +54,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_planne
     InterfaceWorkflowPlanner,
     InterfaceWorkflowValidationError,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import ResetMode, reset_mode_for_role
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.interface_default_config import (
     InterfaceDefaultConfig,
 )
@@ -957,31 +959,32 @@ class InterfaceWorkflowCoordinator:
         current: Mapping[str, Any] | None = None,
         *,
         retain_auto_negotiation: bool = False,
+        mode: ResetMode = "trunk",
     ) -> dict[str, Any]:
-        """Return the platform-correct prospective state after a physical-port reset."""
+        """
+        # Summary
+
+        Return the prospective state after a physical-port reset: the default for the platform and for the switch-role reset `mode`
+        (`trunkHost` / `routedHost` on NX-OS, `iosXeTrunkHost` / `iosXeRoutedHost` on IOS-XE; issue #723).
+
+        ## Raises
+
+        None
+        """
+        interface_name = getattr(desired, "interface_name")
+        switch_ip = getattr(desired, "switch_ip")
         network_os = ((current or {}).get("configData") or {}).get("networkOS") or {}
         if network_os.get("networkOSType") == "ios-xe":
-            raw = {
-                "interfaceName": getattr(desired, "interface_name"),
-                "interfaceType": "ethernet",
-                "configData": {
-                    "mode": "routed",
-                    "networkOS": {
-                        "networkOSType": "ios-xe",
-                        "policy": {
-                            "policyType": "iosXeRoutedHost",
-                            "adminState": True,
-                        },
-                    },
-                },
-            }
-            return cls._serialize_raw_target(raw, getattr(desired, "switch_ip"))
-        raw = InterfaceDefaultConfig().to_payload()
-        if retain_auto_negotiation:
-            raw["configData"]["networkOS"]["policy"]["extraConfig"] = "negotiate auto"
-        raw["interfaceName"] = getattr(desired, "interface_name")
+            raw = EthernetBaseOrchestrator._xe_reset_payload(interface_name, "", mode)
+        elif mode == "routed":
+            raw = InterfaceDefaultConfig.to_routed_reset_payload(interface_name, "")
+        else:
+            raw = InterfaceDefaultConfig().to_payload()
+            if retain_auto_negotiation:
+                raw["configData"]["networkOS"]["policy"]["extraConfig"] = "negotiate auto"
+        raw["interfaceName"] = interface_name
         raw["interfaceType"] = "ethernet"
-        return cls._serialize_raw_target(raw, getattr(desired, "switch_ip"))
+        return cls._serialize_raw_target(raw, switch_ip)
 
     def _planned_target_after(self, resource) -> list[dict[str, Any]]:
         """Return target-scoped prospective state without changing the shared snapshot."""
@@ -1003,11 +1006,21 @@ class InterfaceWorkflowCoordinator:
                 continue
             if resource.state == "deleted":
                 if resource.adapter.delete_strategy == InterfaceDeleteStrategy.NORMALIZE:
-                    _switch_ip, current = self._raw_target(resource, desired, original=True)
+                    switch_ip, current = self._raw_target(resource, desired, original=True)
+                    mode: ResetMode = "trunk"
+                    if isinstance(resource.orchestrator, EthernetBaseOrchestrator):
+                        context = resource.orchestrator.fabric_context
+                        switch_id = context.get_switch_id(switch_ip)
+                        ai_target = ai_ebgp_reset_target(context, switch_id)
+                        if ai_target is not None:
+                            raw = ai_ebgp_reset_payload(desired.interface_name, switch_id, ai_target)
+                            projected.append(self._serialize_raw_target(raw, switch_ip))
+                            continue
+                        mode = reset_mode_for_role(context.get_switch_role(switch_id))
                     retain = isinstance(resource.orchestrator, EthernetBaseOrchestrator) and resource.orchestrator.retains_reset_auto_negotiation(
                         desired, current
                     )
-                    projected.append(self._default_ethernet_target(desired, current, retain_auto_negotiation=retain))
+                    projected.append(self._default_ethernet_target(desired, current, retain_auto_negotiation=retain, mode=mode))
                 continue
             if isinstance(resource.orchestrator, EthernetBaseOrchestrator):
                 switch_id = resource.orchestrator.fabric_context.get_switch_id(getattr(desired, "switch_ip"))
@@ -1341,7 +1354,7 @@ class InterfaceWorkflowCoordinator:
             if profile is not None:
                 result["performance_profile"] = profile.to_dict()
             return result
-        if not plan.changed and not pending_deployment_targets:
+        if not plan.changed and not pending_deployment_targets and not getattr(plan, "ai_ebgp_reset_replays", ()):
             self._verify_missing_member_success(plan)
             with profile.phase("output") if profile is not None else nullcontext():
                 result = self._format_result(plan)

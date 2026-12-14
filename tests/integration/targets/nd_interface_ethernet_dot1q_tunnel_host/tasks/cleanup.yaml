@@ -8,13 +8,13 @@
       - switch_ip: "{{ test_switch_ip }}"
         interface_names: "{{ test_interface_names }}"
 
-- name: CLEANUP | Verify all reserved physical ports are default trunks again
+- name: CLEANUP | Verify all reserved physical ports are at the switch-role default again
   ansible.builtin.include_tasks: verify.yaml
   vars:
     dot1q_expected:
-      - {name: "{{ test_interface_names[0] }}", policy_type: trunkHost, policy: {description: ''}}
-      - {name: "{{ test_interface_names[1] }}", policy_type: trunkHost, policy: {description: ''}}
-      - {name: "{{ test_interface_names[2] }}", policy_type: trunkHost, policy: {description: ''}}
+      - {name: "{{ test_interface_names[0] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
+      - {name: "{{ test_interface_names[1] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
+      - {name: "{{ test_interface_names[2] }}", policy_type: "{{ test_role_default_policy_type }}", policy: {description: ''}}
 
 - name: CLEANUP | Query the managed family without mutation
   cisco.nd.nd_interface_ethernet_dot1q_tunnel_host:

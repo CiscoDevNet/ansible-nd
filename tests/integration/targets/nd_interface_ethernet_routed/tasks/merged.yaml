@@ -167,12 +167,28 @@
     state: deleted
 
 # --- MERGED DEFAULTS-ONLY (two-run convergence, PR #550 review) ---
-# Ethernet1/34 starts at trunkHost (setup.yaml's state: deleted normalizes it
-# there even on a borderGateway, whose free ports default to a defaults-only
-# routedHost). Making it routed with policy_type only must be a change on the
+# state: deleted leaves Ethernet1/34 at the default for the switch role, which
+# already is a defaults-only routedHost on a spine or border switch (issue #723),
+# so the port is first seeded as a trunk host with the trunk module. From there,
+# making it routed with policy_type only must be a change on the
 # first run and converge on the second: ND echoes every template default, and
 # the module retains that defaults-only interface in before[] because the task
 # names it. Ethernet1/34 is left in this state for replaced.yaml.
+
+- name: "MERGED DEFAULTS-ONLY SEED: Put Ethernet1/34 in trunk mode"
+  cisco.nd.nd_interface_ethernet_trunk_host:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - switch_ip: "{{ test_switch_ip }}"
+        interface_names:
+          - Ethernet1/34
+        config_data:
+          network_os:
+            network_os_type: nx-os
+            policy:
+              admin_state: true
+    state: merged
 
 - name: "MERGED DEFAULTS-ONLY: Make Ethernet1/34 routed with template defaults (check mode)"
   cisco.nd.nd_interface_ethernet_routed: &merge_routed_34_defaults

@@ -49,6 +49,11 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manag
     EpManageInterfacesPost,
     EpManageInterfacesPut,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_member_retirement import (
+    is_ai_retirement_command,
+    is_staged_retirement,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import ai_ebgp_reset_target
 from ansible_collections.cisco.nd.plugins.module_utils.interface_membership import (
     EthernetMembershipIndex,
     MembershipValidationError,
@@ -811,7 +816,7 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         if self.deploy:
             self._queue_preview_derived_discovery(model_instance.interface_name, switch_id)
 
-    def _can_replay_absent_delete(self, existing_data: dict | None) -> bool:
+    def _can_replay_absent_delete(self, existing_data: dict | None, switch_id: str | None = None) -> bool:  # pylint: disable=unused-argument
         """Allow only ND's structurally vPC discovery echo whose policy carries no intent (absent, or only `peerSwitchId` on ND 4.2.1)."""
 
         if existing_data is None:
@@ -828,6 +833,8 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         interface_name: str,
         switch_id: str,
         peer_switch_id: str,
+        *,
+        verify_ai_ebgp_members: bool = False,
     ) -> tuple[VpcDeletionPreviewPeer, ...]:
         """Prove that replay can deploy only the requested pair's staged delete.
 
@@ -835,6 +842,8 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         policy-less record alone does not prove the pending command is a
         deletion, so require an exact successful row for each authoritative
         peer, matching running vPC ID, and an exact parent removal command.
+        For AI eBGP replay, require the old channel-group removal and
+        the staged role default on each former member.
         Return only immutable interface identities after every command passes;
         callers can bind this scope to their own prior ownership receipts.
         """
@@ -854,7 +863,10 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
 
         footprints = []
         managed_external = None
+        ai_memberships = None
         for row in preview["configurationDiffs"]:
+            row_switch_id = self._normalized_interface_pair(row["interfaceName"], row["switchId"])[1]
+            ai_reset = ai_ebgp_reset_target(self.fabric_context, row_switch_id) if verify_ai_ebgp_members else None
             configs = row["combinedConfigs"]
             running = [item.get("config") for item in configs if item["configType"].strip().lower() == "running"]
             pending = [item.get("config") for item in configs if item["configType"].strip().lower() == "pending"]
@@ -931,15 +943,26 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                     )
                 )
                 previous = member_running_commands.get(pending_member, set())
-                if re.fullmatch(rf"no channel-group {po_id} force mode (?:active|passive|on)", line):
-                    if line.removeprefix("no ").replace(" force ", " ") in previous:
-                        detached_members.add(pending_member)
+                if (
+                    re.fullmatch(rf"no channel-group {po_id} force mode (?:active|passive|on)", line)
+                    and line.removeprefix("no ").replace(" force ", " ") in previous
+                ):
+                    detached_members.add(pending_member)
+
+                ai_default = ai_reset is not None and pending_member in detached_members and is_ai_retirement_command(line, ai_reset[0], previous)
+                if ai_reset is not None and line in {"switchport mode trunk", "switchport trunk allowed vlan none"}:
+                    raise RuntimeError(f"AI eBGP vPC delete preview still stages trunk mode on {row_switch_id}/{pending_member}.")
+
                 external_removal = False
-                if pending_member in detached_members and (
-                    line == "no switchport"
-                    or (
-                        (line == "no switchport mode trunk" or re.fullmatch(r"no switchport trunk allowed vlan [0-9,-]+", line))
-                        and line.removeprefix("no ") in previous
+                if (
+                    ai_reset is None
+                    and pending_member in detached_members
+                    and (
+                        line == "no switchport"
+                        or (
+                            (line == "no switchport mode trunk" or re.fullmatch(r"no switchport trunk allowed vlan [0-9,-]+", line))
+                            and line.removeprefix("no ") in previous
+                        )
                     )
                 ):
                     # ND can restore a routed port when removing a managed
@@ -957,16 +980,26 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                         )
                     external_removal = managed_external
                 if pending_member is None or not (
-                    dot1q_removal or external_removal or any(re.fullmatch(pattern, line) for pattern in allowed_member_commands)
+                    dot1q_removal or external_removal or ai_default or any(re.fullmatch(pattern, line) for pattern in allowed_member_commands)
                 ):
                     raise RuntimeError(f"Absent vPC delete preview includes an unproven command: {line!r}.")
+
+            if ai_reset is not None and owned_members:
+                if ai_memberships is None:
+                    inventories = self.state_snapshot.load_switches((switch_id, peer_switch_id))
+                    ai_memberships = EthernetMembershipIndex(inventories, peer_switch_ids={switch_id: peer_switch_id, peer_switch_id: switch_id})
+                current = self.state_snapshot.load_switch(row_switch_id)
+                if owned_members != detached_members or not all(
+                    is_staged_retirement(ai_memberships, current.get(name), ai_reset, row_switch_id, name, int(po_id)) for name in owned_members
+                ):
+                    raise RuntimeError(f"AI eBGP vPC deletion replay could not verify member defaults for {row_switch_id}/{interface_name}.")
 
             def canonical_member(name):
                 return "Ethernet" + "/".join(str(int(value)) for value in name.removeprefix("ethernet").split("/"))
 
             footprints.append(
                 VpcDeletionPreviewPeer(
-                    switch_id=self._normalized_interface_pair(row["interfaceName"], row["switchId"])[1],
+                    switch_id=row_switch_id,
                     interface_name=f"port-channel{int(po_id)}",
                     running_member_ports=tuple(sorted({canonical_member(name) for name in owned_members})),
                     reset_member_ports=tuple(sorted({canonical_member(name) for name in reset_members})),
