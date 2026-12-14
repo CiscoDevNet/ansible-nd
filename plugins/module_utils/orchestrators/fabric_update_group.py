@@ -793,7 +793,7 @@ class FabricUpdateGroupOrchestrator(NDBaseOrchestrator[FabricUpdateGroupModel]):
                 if detached:
                     membership_changed = True
                     current_ids = [switch_id for switch_id in current_ids if switch_id not in to_remove]
-            settings_changed, _ = self._apply_settings(model_instance, current_raw=current_raw)
+            settings_changed, _current_settings = self._apply_settings(model_instance, current_raw=current_raw)
             if not acknowledged_actions:
                 return {}
             after = None

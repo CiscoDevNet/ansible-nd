@@ -2836,7 +2836,8 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
     def _remove_pending_with_receipt(self) -> ResponseType:
         """Keep every removal without exact acceptance out of the deploy scope."""
         recorder = self.record_interface_mutation
-        assert recorder is not None
+        if recorder is None:
+            raise AssertionError()
         submitted = list(self._pending_removes)
         identifiers = self._interface_action_identifiers(submitted)
         recorded = self.rest_send.response_count

@@ -715,7 +715,8 @@ class _TrackedBulkCreateSpy(_FailingBulkCreateSpy):
     def model_post_init(self, __context) -> None:
         super().model_post_init(__context)
         self._initial_inventory: list[dict] = []
-        self._bulk_result: MutationResult | MutationResultError = MutationResult()
+        self._bulk_result = MutationResult()
+        self._bulk_error: MutationResultError | None = None
         self._delete_result: MutationResult | None = None
 
     def query_all(self, model_instance=None, **kwargs) -> ResponseType:
@@ -723,8 +724,9 @@ class _TrackedBulkCreateSpy(_FailingBulkCreateSpy):
 
     def create_bulk(self, model_instances, **kwargs) -> MutationResponseType:
         self._calls.append(("create_bulk", list(model_instances)))
-        if isinstance(self._bulk_result, MutationResultError):
-            raise self._bulk_result
+        bulk_error = self._bulk_error
+        if bulk_error is not None:
+            raise bulk_error
         return self._bulk_result
 
     def delete_bulk(self, model_instances, **kwargs) -> MutationResponseType:
@@ -1382,7 +1384,7 @@ def test_tracked_bulk_create_typed_exception_does_not_reapply_accepted_item(trac
     spy, module = tracked_create_case
     recovered = LoopbackInterfaceModel.from_config(_loopback_config("loopback10", "accepted readback"))
     monkeypatch.setattr(_TrackedBulkCreateSpy, "accepted_mutations", lambda _self, _items: [recovered])
-    spy._bulk_result = MutationResultError("second create rejected by controller", _mixed_bulk_create_receipt())
+    spy._bulk_error = MutationResultError("second create rejected by controller", _mixed_bulk_create_receipt())
     instance = NDStateMachine(module=module, model_orchestrator=spy)
 
     with pytest.raises(NDStateMachineError, match="second create rejected by controller"):

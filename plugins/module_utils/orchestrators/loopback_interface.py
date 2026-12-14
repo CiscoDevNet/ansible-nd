@@ -655,7 +655,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             outcomes is not None and outcome.verb == "accepted" and self.rest_send.response_count > recorded and self.rest_send.return_code == 207
         )
         if tracked_multistatus:
-            statuses, _ = self._loopback_multistatus(recorded, switch_id, names, "name")
+            statuses, _complete = self._loopback_multistatus(recorded, switch_id, names, "name")
             created = [name for name in names if statuses.get(name) is MutationOutcome.SUCCEEDED]
             if len(created) != len(names) and error is None:
                 error = RuntimeError(f"Placeholder create did not report an exact success for each loopback ({len(created)} of {len(names)} confirmed)")
@@ -791,7 +791,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
         if cleanup_statuses is None:
             removed = [name for name in unconverted if name not in left_behind]
         else:
-            statuses, _ = self._loopback_multistatus(recorded, switch_id, unconverted, "interfaceName")
+            statuses, _complete = self._loopback_multistatus(recorded, switch_id, unconverted, "interfaceName")
             cleanup_statuses.update(statuses)
             removed = [name for name in unconverted if cleanup_statuses.get(name) is MutationOutcome.SUCCEEDED]
             left_behind = [name for name in unconverted if cleanup_statuses.get(name) is not MutationOutcome.SUCCEEDED]
