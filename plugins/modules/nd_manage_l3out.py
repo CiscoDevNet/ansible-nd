@@ -972,15 +972,9 @@ def _validate_config_for_state(module: AnsibleModule) -> None:
 
 def _attachment_requests(nd_state_machine: NDStateMachine) -> list:
     """Return only attachment transitions not already satisfied/accepted."""
-    observed = {
-        item.name: item.attach
-        for item in nd_state_machine.before
-        if item.attach is not None
-    }
+    observed = {item.name: item.attach for item in nd_state_machine.before if item.attach is not None}
     effects = getattr(nd_state_machine.model_orchestrator, "attachment_effects", {})
-    written = {
-        item.get_identifier_value() for item in getattr(nd_state_machine, "sent", ())
-    }
+    written = {item.get_identifier_value() for item in getattr(nd_state_machine, "sent", ())}
 
     requests = []
     for item in nd_state_machine.proposed:

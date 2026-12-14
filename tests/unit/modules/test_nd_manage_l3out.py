@@ -82,8 +82,7 @@ def test_attachment_request_survives_shared_proposed_and_existing_models() -> No
         before=[{"name": "one", "attach": True}],
         proposed=[{"name": "one", "attach": True}],
         effects={"one": False},
-        action=lambda requests: calls.append(requests)
-        or {"results": [{"name": "one", "status": "success"}]},
+        action=lambda requests: calls.append(requests) or {"results": [{"name": "one", "status": "success"}]},
     )
     # NDStateMachine may expose the same model objects through proposed and
     # existing after a definition write. Reset projection must not erase the

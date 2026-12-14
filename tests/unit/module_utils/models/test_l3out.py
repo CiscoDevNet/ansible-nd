@@ -307,10 +307,7 @@ def test_l3out_00130(routing_tag):
         routing_tag=routing_tag,
     )
     assert instance.routing_tag == routing_tag
-    assert (
-        instance.model_dump(by_alias=True, exclude_none=True)["routingTag"]
-        == routing_tag
-    )
+    assert instance.model_dump(by_alias=True, exclude_none=True)["routingTag"] == routing_tag
 
 
 @pytest.mark.parametrize("routing_tag", [-1, 4294967296])
@@ -1241,9 +1238,7 @@ def test_l3out_01200():
     assert set(conn_opts["routing_interface_type"]["choices"]) == {"routed", "subInterface", "svi"}
     link_opts = conn_opts["links"]["options"]
     for side in ("switch1_details", "switch2_details"):
-        assert link_opts[side]["options"]["routing_tag"] == {
-            "type": "int"
-        }
+        assert link_opts[side]["options"]["routing_tag"] == {"type": "int"}
 
     # Routing details nested spec
     routing_opts = l3out_opts["routing_details"]["options"]
