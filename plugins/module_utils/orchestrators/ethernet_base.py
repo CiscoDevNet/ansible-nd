@@ -3059,7 +3059,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         pairs = tuple(dict.fromkeys(targets))
         if not pairs:
             return
-        switch_ids = {switch_id for _, switch_id in pairs}
+        switch_ids = {switch_id for _name, switch_id in pairs}
         inventory = self.state_snapshot.refresh(switch_ids)
         staged = {}
         for name, switch_id in pairs:
@@ -3075,14 +3075,14 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             ):
                 raise RuntimeError(f"AI eBGP Ethernet reset did not reach the exact configured default for {switch_id}/{name}")
             self._require_ai_ebgp_reset_source(name, switch_id, current)
-            staged[name, switch_id] = target[0]
+            staged[name, switch_id] = (target[0], retired_channel_id)
 
         previews = self._ai_ebgp_reset_preview_rows(switch_ids)
         cli = {
             switch_id: tuple(self._fabric_interface_index(previews[switch_id][field]) for field in ("runningConfigs", "expectedConfigs", "pendingConfigs"))
             for switch_id in switch_ids
         }
-        for (name, switch_id), mode in staged.items():
+        for (name, switch_id), (mode, retired_channel_id) in staged.items():
             running, expected, pending = (set(blocks.get(name.casefold(), ())) for blocks in cli[switch_id])
             removed_switching = [
                 line for line in running if line.startswith(("switchport trunk ", "switchport access vlan ", "switchport mode trunk")) and line not in expected
@@ -3093,6 +3093,15 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 raise RuntimeError(f"AI eBGP access reset preview lacks access mode for {switch_id}/{name}")
             if mode == "routed" and any(line.startswith("switchport") for line in expected):
                 raise RuntimeError(f"AI eBGP routed reset preview contains Layer 2 configuration for {switch_id}/{name}")
+            if retired_channel_id is not None:
+                if any(line.startswith("channel-group ") for line in expected):
+                    raise RuntimeError(f"AI eBGP retirement preview still assigns a channel group to {switch_id}/{name}")
+                for line in running:
+                    if not line.startswith("channel-group "):
+                        continue
+                    old_membership = re.fullmatch(rf"channel-group {retired_channel_id} mode (active|passive|on)", line)
+                    if old_membership is None or f"no channel-group {retired_channel_id} force mode {old_membership[1]}" not in pending:
+                        raise RuntimeError(f"AI eBGP retirement preview does not remove the old channel group from {switch_id}/{name}")
 
     def _reset_interfaces(self) -> list[ResponseType]:
         """

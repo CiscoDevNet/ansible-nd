@@ -2125,6 +2125,87 @@ def test_vpc_deleted_replays_one_sided_policyless_echo_only_with_exact_pair_prev
     assert receipt["type"] == family and receipt["peer_switch_ids"] == ["SERIAL1", "SERIAL2"]
 
 
+@pytest.mark.parametrize("failure", [None, "other-channel", "trunk-preview"])
+def test_ai_ebgp_vpc_delete_replay_requires_defaults_on_both_peers(monkeypatch, failure):
+    """A saved deletion can publish its existing receipt only after detached defaults are observed."""
+    preview_rows = []
+    inventories = []
+    switch_records = {}
+    for index in (1, 2):
+        serial, channel_id = f"SERIAL{index}", 60 + index
+        switch_records[serial] = {
+            "switchId": serial,
+            "fabricManagementIp": f"192.0.2.{index}",
+            "fabricName": "fabric_1",
+            "fabricType": "aimlVxlanEbgp",
+            "switchRole": "leaf",
+            "additionalData": {"platformType": "nx-os"},
+        }
+        inv = [
+            {"interfaceName": "vpc61", "interfaceType": "vpc", "switchId": serial, "configData": {"mode": "unknown", "networkOS": {}}},
+            {
+                **_wire_interface(
+                    "Ethernet1/1",
+                    "ethernet",
+                    "accessHost",
+                    adminState=True,
+                    bpduFilter="default",
+                    bpduGuard="enable",
+                    linkType="auto",
+                    mtu="jumbo",
+                    netflow=False,
+                    portTypeEdgeTrunk=True,
+                    speed="auto",
+                ),
+                "switchId": serial,
+                "operData": {"portChannelId": 100 if index == 2 and failure == "other-channel" else channel_id},
+            },
+        ]
+        inventories.append({"interfaces": inv})
+        mode = "trunk" if index == 2 and failure == "trunk-preview" else "access"
+        preview_rows.append(
+            {
+                "interfaceName": "vpc61",
+                "switchId": serial,
+                "status": "success",
+                "combinedConfigs": [
+                    {
+                        "configType": "running",
+                        "config": f"interface port-channel{channel_id}\n vpc 61\ninterface Ethernet1/1\n channel-group {channel_id} mode active\n",
+                        "lines": 4,
+                    },
+                    {
+                        "configType": "pending",
+                        "config": (
+                            f"no interface port-channel{channel_id}\ninterface Ethernet1/1\n"
+                            f" no channel-group {channel_id} force mode active\n switchport mode {mode}\n"
+                            " spanning-tree bpduguard enable\n spanning-tree port type edge\n"
+                        ),
+                        "lines": 6,
+                    },
+                ],
+            }
+        )
+    planner, _recorder = _planner(responses=inventories, vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")})
+    context = planner.fabric_context
+    context._switch_records_by_id = switch_records
+    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216}}
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: {"configurationDiffs": preview_rows})
+    request = [{"type": "vpc_access", "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc61"}]}]
+
+    if failure:
+        with pytest.raises(InterfaceWorkflowValidationError):
+            planner.plan(request)
+    else:
+        plan = planner.plan(request)
+        assert not plan.changed
+        (receipt,) = plan.vpc_staged_deletions
+        assert [(peer.interface_name, peer.reset_member_ports) for peer in receipt.peer_footprints] == [
+            ("port-channel61", ("Ethernet1/1",)),
+            ("port-channel62", ("Ethernet1/1",)),
+        ]
+
+
 @pytest.mark.parametrize("peer_is_absent", [True, False])
 def test_vpc_deleted_accepts_converged_one_sided_echo_only_with_both_absent_previews(monkeypatch, peer_is_absent: bool) -> None:
     """A deployed delete can leave one raw echo, but both exact peers must prove no device config or pending CLI."""
@@ -3264,6 +3345,120 @@ def test_aggregate_update_uses_authoritative_member_registry_for_configured_oper
         planner.plan([{"type": "port_channel_access", "state": "merged", "config": [desired]}])
 
     assert "member_ownership_validation" in {conflict.code for conflict in exc_info.value.conflicts}
+
+
+@pytest.mark.parametrize("attached", [False, True])
+def test_ai_ebgp_port_channel_shrink_plans_only_the_retired_member(monkeypatch, attached):
+    """Keep the remaining member. Block retirement when a Network owns the parent."""
+    parent = _wire_interface("port-channel10", "portChannel", "accessPoHost", ports=["Ethernet1/1", "Ethernet1/2"], portChannelMode="active", accessVlan=10)
+    members = [
+        {**_wire_interface(name, "ethernet", "accessPoMember", portChannelId="port-channel10"), "operData": {"portChannelId": 10}}
+        for name in ("Ethernet1/1", "Ethernet1/2")
+    ]
+    planner, _recorder = _planner(responses=[{"interfaces": [parent, *members]}])
+    _set_non_vpc_topology(planner)
+    context = planner.fabric_context
+    context._switch_records_by_id = {
+        "SERIAL1": {
+            "switchId": "SERIAL1",
+            "fabricManagementIp": "192.0.2.1",
+            "fabricName": "fabric_1",
+            "fabricType": "aimlVxlanEbgp",
+            "switchRole": "leaf",
+            "additionalData": {"platformType": "nx-os"},
+        }
+    }
+    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216}}
+    queries = []
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_fabric_link_endpoints", lambda *_args, **_kwargs: {})
+
+    def query_attachments(ethernet, *, path, verb, data):
+        assert ethernet.rest_send.check_mode is False
+        assert verb is HttpVerbEnum.POST
+        assert "/networkAttachments/query" in path
+        queries.append(data)
+        endpoint = "Po10" if attached else "Eth1/48"
+        return {"attachments": [{"switchId": "SERIAL1", "networkName": "Net1", "attach": True, "interfaces": [{"interfaceRange": endpoint}]}]}
+
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_request", query_attachments)
+    desired = [{"type": "port_channel_access", "state": "replaced", "config": [_port_channel("192.0.2.1", members=["Ethernet1/2"])]}]
+    if attached:
+        with pytest.raises(InterfaceWorkflowValidationError, match="would change an attached interface"):
+            planner.plan(desired)
+    else:
+        plan = planner.plan(desired)
+        (retirement,) = plan.ai_ebgp_member_retirements
+        assert retirement.parent_key == plan.execution_layers[0][0].key
+        assert retirement.interface_name == "Ethernet1/1"
+        assert retirement.old_channel_id == 10
+        assert retirement.target[1]["policyType"] == "accessHost"
+    assert queries == [{"switchIds": ["SERIAL1"]}]
+
+
+def test_ai_ebgp_port_channel_delete_replay_requires_the_exact_member_default(monkeypatch):
+    """An already staged removal can be resumed without sending a second DELETE or PUT."""
+    name = "port-channel10"
+    tombstone = {
+        "switchId": "SERIAL1",
+        "interfaceName": name,
+        "interfaceType": "portChannel",
+        "configData": {"networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "userDefined", "templateName": "interface_delete"}}},
+    }
+    member = {
+        **_wire_interface(
+            "Ethernet1/1",
+            "ethernet",
+            "accessHost",
+            adminState=True,
+            bpduFilter="default",
+            bpduGuard="enable",
+            linkType="auto",
+            mtu="jumbo",
+            netflow=False,
+            portTypeEdgeTrunk=True,
+            speed="auto",
+        ),
+        "switchId": "SERIAL1",
+        "operData": {"portChannelId": 10},
+    }
+    planner, _recorder = _planner(responses=[{"interfaces": [tombstone, member]}])
+    context = planner.fabric_context
+    context._switch_records_by_id = {
+        "SERIAL1": {
+            "switchId": "SERIAL1",
+            "fabricManagementIp": "192.0.2.1",
+            "fabricName": "fabric_1",
+            "fabricType": "aimlVxlanEbgp",
+            "switchRole": "leaf",
+            "additionalData": {"platformType": "nx-os"},
+        }
+    }
+    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216}}
+    preview = {
+        "configurationDiffs": [
+            {
+                "switchId": "SERIAL1",
+                "interfaceName": name,
+                "status": "success",
+                "combinedConfigs": [
+                    {"configType": "running", "config": f"interface {name}\ninterface Ethernet1/1\n channel-group 10 mode active\n", "lines": 3},
+                    {
+                        "configType": "pending",
+                        "config": f"no interface {name}\ninterface Ethernet1/1\n no channel-group 10 force mode active\n switchport mode access\n",
+                        "lines": 4,
+                    },
+                    {"configType": "expected", "config": "", "lines": 0},
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: preview)
+    plan = planner.plan([{"type": "port_channel_access", "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": name}]}])
+
+    assert not plan.changed
+    assert not plan.ai_ebgp_member_retirements
+    (proof,) = plan.logical_staged_deletions
+    assert proof.member_interfaces == ("Ethernet1/1",)
 
 
 def test_ios_xe_host_conversion_precedes_port_channel_attach(monkeypatch) -> None:

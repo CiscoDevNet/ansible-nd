@@ -14,6 +14,7 @@ import json
 from time import monotonic, sleep
 from typing import Any, Callable, Iterable
 
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_member_retirement import stage_member_retirements
 from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot import (
     InterfaceStateSnapshot,
 )
@@ -1218,11 +1219,35 @@ class InterfaceWorkflowExecutor:
             else:
                 self._errors.append(f"Interface execution schedule contains unsupported action {action!r}.")
                 return False
+            if not self._stage_ai_ebgp_member_retirements(plan, layer):
+                return False
             if not self._verify_missing_members_after_parents(plan, layer):
                 return False
             parents = tuple(operation for operation in layer if operation.key in barrier_keys)
             if parents and not self._deploy_and_discover_parents(plan, parents):
                 return False
+        return True
+
+    def _stage_ai_ebgp_member_retirements(self, plan: InterfaceWorkflowPlan, layer: Iterable[InterfaceWorkflowOperation]) -> bool:
+        """Stage the physical defaults only after ND accepts the matching aggregate change."""
+        retirements = getattr(plan, "ai_ebgp_member_retirements", ())
+        if not retirements:
+            return True
+        operations = {operation.key: operation for operation in layer}
+        selected = tuple(item for item in retirements if item.parent_key in operations)
+        if not selected:
+            return True
+        resources = {resource.resource_index: resource for resource in plan.resources}
+        for parent_key in {item.parent_key for item in selected}:
+            operation = operations[parent_key]
+            if self._item(resources[operation.resource_index], operation.action, operation.model).status != "succeeded":
+                self._errors.append(f"AI eBGP member retirement has no accepted aggregate change for {parent_key[2]}/{parent_key[3]}.")
+                return False
+        try:
+            stage_member_retirements(plan.ai_ebgp_retirement_orchestrator, selected, plan.ai_ebgp_retirement_peers)
+        except Exception as exc:  # pylint: disable=broad-except
+            self._errors.append(f"AI eBGP aggregate member retirement could not be verified: {exc}")
+            return False
         return True
 
     def _refresh_scheduled_members(self, plan: InterfaceWorkflowPlan, operations: Iterable[InterfaceWorkflowOperation]) -> bool:
@@ -1602,9 +1627,10 @@ class InterfaceWorkflowExecutor:
         # A vPC orchestrator expands every verification pair to its peer.
         # Use an ordinary orchestrator for a mixed-family request so only the
         # vPC parents proven by their sources receive that expansion.
+        member_source = getattr(plan, "ai_ebgp_retirement_orchestrator", None)
         target = next(
             (resource.orchestrator for resource in plan.resources if resource.adapter.ownership_domain != "vpc"),
-            plan.resources[0].orchestrator,
+            member_source if member_source is not None else plan.resources[0].orchestrator,
         )
         target.deploy = True
         markers: tuple[int, int] | None = None
@@ -1805,7 +1831,7 @@ class InterfaceWorkflowExecutor:
                 phases_ok = self._execute_creates(plan)
         if phases_ok:
             phases_ok = self._deploy_pending(plan, deployment_targets)
-        elif self.deploy:
+        elif self.deploy and not getattr(plan, "ai_ebgp_member_retirements", ()):
             queued_deploys = {self._target_key(pair): pair for orchestrator in self._all_orchestrators(plan) for pair in orchestrator.pending_deploys}
             accepted_targets = tuple(
                 dict.fromkeys(

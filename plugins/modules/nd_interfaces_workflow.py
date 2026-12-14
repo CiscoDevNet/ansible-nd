@@ -312,8 +312,11 @@ notes:
   that resource group. Aggregate-interface members remain visible inside the requested port-channel or vPC policy instead of being mixed
   into the result as unrelated Ethernet-family records.
 - Target-scoped C(before) and C(after) include C(policy_type), including when a requested identity starts in another eligible policy family.
-  A deleted logical interface is absent from C(after). A deleted physical NX-OS Ethernet interface remains present with the normalized
-  default V(trunkHost) policy; a deleted IOS-XE routed interface remains present with a defaults-only V(iosXeRoutedHost) policy.
+  A deleted logical interface is absent from C(after). A reset Ethernet interface remains present with the default policy for its fabric and switch role.
+  An IOS-XE port with a routed default remains present with a defaults-only V(iosXeRoutedHost) policy.
+- On supported NX-OS AI Data Center eBGP fabrics, an eligible standalone Ethernet reset returns leaf and ToR ports to V(accessHost)
+  and spine, border, and border gateway ports to V(routedHost). The reset requires an enabled default and a 9216-byte MTU.
+  When an eligible port-channel or vPC is removed or loses members, the workflow verifies detachment and stages the same defaults on the former members.
 - C(resources[].operations) is the single operation ledger. It combines create, update, transition, physical-reset, and logical-delete
   actions with their target identities and execution status; update-like actions can include leaf-level C(changes).
 - A member-limited update also reports C(requested_state), C(effective_state), C(member_limited=true), C(applied_fields), and

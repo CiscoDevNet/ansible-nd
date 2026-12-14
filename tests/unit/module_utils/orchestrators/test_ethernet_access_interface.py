@@ -140,7 +140,7 @@ def test_absent_access_delete_cannot_replay_configured_foreign_trunk(monkeypatch
     assert orchestrator.rest_send.response_count == 0
 
 
-@pytest.mark.parametrize("outcome", ["reset", "stale_trunk", "fabric_link"])
+@pytest.mark.parametrize("outcome", ["reset", "stale_trunk", "fabric_link", "retired", "stale_membership", "different_channel"])
 def test_ai_ebgp_reset_waits_for_scoped_preview_after_typed_put(monkeypatch, outcome) -> None:
     """An accepted typed reset cannot deploy until the preview removes stale trunk configuration."""
     interface_name, switch_id, switch_ip = "Ethernet1/40", "FDO12345ABC", "192.0.2.10"
@@ -179,6 +179,7 @@ def test_ai_ebgp_reset_waits_for_scoped_preview_after_typed_put(monkeypatch, out
     }
     events = []
     staged = dict(current)
+    retired = outcome in {"retired", "stale_membership", "different_channel"}
 
     def request(*, path, verb, data):
         if verb == HttpVerbEnum.PUT:
@@ -198,8 +199,12 @@ def test_ai_ebgp_reset_waits_for_scoped_preview_after_typed_put(monkeypatch, out
         assert data == {"switchIds": [switch_id]}
         running = [f"interface {interface_name}", "  switchport mode trunk", "  switchport trunk allowed vlan none"]
         pending = [f"interface {interface_name}", "  no switchport mode trunk", "  switchport mode access"]
-        if outcome == "reset":
+        if outcome != "stale_trunk":
             pending.append("  no switchport trunk allowed vlan none")
+        if retired:
+            running.append(f"  channel-group {17 if outcome == 'different_channel' else 16} mode active")
+        if outcome == "retired":
+            pending.append("  no channel-group 16 force mode active")
         return {
             "items": [
                 {
@@ -223,6 +228,17 @@ def test_ai_ebgp_reset_waits_for_scoped_preview_after_typed_put(monkeypatch, out
     monkeypatch.setattr(orchestrator.state_snapshot, "refresh", refresh)
     links = {(switch_id, interface_name.casefold()): {}} if outcome == "fabric_link" else {}
     monkeypatch.setattr(orchestrator, "_fabric_link_endpoints", lambda *, include_discovered: links if include_discovered else {})
+    if retired:
+        staged["configData"] = {"mode": "access", "networkOS": {"networkOSType": "nx-os", "policy": expected_policy}}
+        staged["operData"] = {"mode": "trunk", "portChannelId": 16}
+        retired_channels = {(interface_name.casefold(), switch_id): 16}
+        if outcome == "retired":
+            orchestrator.verify_ai_ebgp_resets([(interface_name, switch_id)], retired_channels=retired_channels)
+        else:
+            with pytest.raises(RuntimeError, match="preview does not remove the old channel group"):
+                orchestrator.verify_ai_ebgp_resets([(interface_name, switch_id)], retired_channels=retired_channels)
+        assert events == ["refresh", "preview"]
+        return
     _seed_inventory(orchestrator, switch_id, {interface_name.casefold(): current})
     orchestrator._queue_reset(interface_name, switch_id)
 
