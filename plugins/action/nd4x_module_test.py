@@ -20,6 +20,7 @@ except ImportError:
 
 from ansible.errors import AnsibleActionFail
 from ansible.plugins.action import ActionBase
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 
 
 class ActionModule(ActionBase):
@@ -379,6 +380,16 @@ class ActionModule(ActionBase):
                     )
 
     def run(self, tmp=None, task_vars=None):
+        args = self._task.args
+        try:
+            return mask_log_fields(self._run(tmp, task_vars), args)
+        except AnsibleActionFail as exc:
+            message = mask_log_fields(str(exc), args, exc.result)
+            failure = AnsibleActionFail(message, result=mask_log_fields(exc.result, args))
+            failure.result = mask_log_fields(failure.result, args, exc.result)
+            raise failure from None
+
+    def _run(self, tmp=None, task_vars=None):
         if task_vars is None:
             task_vars = {}
 

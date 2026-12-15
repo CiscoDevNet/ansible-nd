@@ -194,7 +194,7 @@ EXAMPLES = r"""
 RETURN = r"""
 jsondata:
   description:
-  - The complete parsed JSON response body, including individual results from HTTP 207 responses.
+  - The parsed JSON response body, including individual results from HTTP 207 responses, with registered secret fields masked.
   - In check mode, this contains the supplied request content.
   returned: success
   type: raw
