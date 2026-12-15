@@ -38,6 +38,9 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.va
 )
 
 SECONDARY_PVLAN_ROUTE_TARGET_BOTH_DEFAULT = False
+_NORMAL_L3_IGMP_DEFAULT_TYPES = frozenset(
+    {NetworkType.VXLAN_IBGP.value, NetworkType.VXLAN_EBGP.value, NetworkType.AIML_VXLAN_IBGP.value, NetworkType.AIML_VXLAN_EBGP.value}
+)
 
 
 class MetadataCounts(NDNestedModel):
@@ -448,14 +451,15 @@ class NetworkBaseModel(NetworkCommonModel):
         group changes remain authoritative. VLAN IDs and VNIs have no default
         exemption here.
         """
-        standard_l3_ibgp = (
-            self.network_type == NetworkType.VXLAN_IBGP.value
-            and self.network_mode == NetworkMode.LAYER3.value
-            and self.vlan_network_type == VlanNetworkType.NORMAL.value
-        )
+        standard_l3 = self.network_mode == NetworkMode.LAYER3.value and self.vlan_network_type == VlanNetworkType.NORMAL.value
         display_name = data.get("displayName")
         super()._apply_reverse_diff_scope(data)
-        if not standard_l3_ibgp:
+        if standard_l3 and self.network_type in _NORMAL_L3_IGMP_DEFAULT_TYPES:
+            fabric_data = (data.get("l3Data") or {}).get("fabricData")
+            # ND re-echoes IGMP 2 after omitting it on TRM-enabled Networks.
+            if isinstance(fabric_data, dict) and fabric_data.get("igmpVersion") == 2:
+                fabric_data.pop("igmpVersion", None)
+        if not standard_l3 or self.network_type != NetworkType.VXLAN_IBGP.value:
             return
         # Generic Network schemas preserve server labels. The qualified normal
         # L3 scope still exposes custom labels as authoritative removal intent.
@@ -465,7 +469,6 @@ class NetworkBaseModel(NetworkCommonModel):
             ("vlanNetworkType",): "normal",
             ("l2Data", "xConnect"): False,
             ("l3Data", "fabricData", "gatewayOnBorder"): False,
-            ("l3Data", "fabricData", "igmpVersion"): 2,
             ("l3Data", "fabricData", "ipv6Trm"): False,
         }
         for path, default in defaults.items():

@@ -3425,6 +3425,61 @@ def inactive_trm_network_readback():
     }
 
 
+@pytest.mark.parametrize("network_type", ["vxlanIbgp", "vxlanEbgp", "aimlVxlanIbgp", "aimlVxlanEbgp"])
+@pytest.mark.parametrize("state", ["replaced", "overridden", "staged"])
+@pytest.mark.parametrize("check_mode", [True, False])
+@pytest.mark.parametrize("saved_igmp,requested_igmp,changed", [(2, None, False), (3, None, True), (3, 2, True), (2, 2, False)])
+def test_active_trm_igmp_default_only_affects_authoritative_removals(network_type, state, check_mode, saved_igmp, requested_igmp, changed):
+    config = [{"network_name": "N", "network_id": 30000, "network_mode": "layer3", "vrf_name": "BLUE", "trm_enable": True, "deploy": False}]
+    config[0]["gateway_ipv4_address"] = "192.0.2.1/24"
+    if requested_igmp is not None:
+        config[0]["igmp_version"] = requested_igmp
+    readback = {
+        "fabricName": "fab1",
+        "networkName": "N",
+        "networkId": 30000,
+        "networkType": network_type,
+        "networkMode": "layer3",
+        "vlanNetworkType": "normal",
+        "vrfName": "BLUE",
+        "l2Data": {"xConnect": False},
+        "l3Data": {
+            "gatewayIpv4Address": "192.0.2.1/24",
+            "mtu": 9216,
+            "arpSuppression": False,
+            "fabricData": {"igmpVersion": saved_igmp, "ipv4Trm": True, "ipv6Trm": False, "netflow": False, "gatewayOnBorder": False},
+        },
+    }
+    coordinator, sm, parsed, orchestrator = _network_mode_validation_state_machine(config, [readback], check_mode, network_type=network_type, state=state)
+    sm.state = crud_module_args({"state": state})["state"]
+    coordinator._resolve_proposed_networks(sm, parsed, sm.state, orchestrator.strategy)
+    sm.manage_state()
+    assert sm.output.format()["changed"] is changed
+    assert sm.before.get("N").to_payload()["l3Data"]["fabricData"]["igmpVersion"] == saved_igmp
+    assert len(orchestrator.written_payloads) == int(changed and not check_mode)
+    if orchestrator.written_payloads:
+        fabric = orchestrator.written_payloads[0]["l3Data"]["fabricData"]
+        assert ("igmpVersion" in fabric) is (requested_igmp is not None)
+        assert fabric.get("igmpVersion") == requested_igmp
+
+
+@pytest.mark.parametrize("network_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
+@pytest.mark.parametrize("check_mode", [True, False])
+@pytest.mark.parametrize("feature", ["trm_enable", "netflow_enable"])
+def test_ai_network_rejects_feature_disabled_on_fabric_before_write(network_type, check_mode, feature, inactive_trm_network_readback):
+    readback = {**inactive_trm_network_readback, "networkType": network_type}
+    management = {"type": network_type, "tenantRoutedMulticast": False, "netflowSettings": {"netflow": False}}
+    config = [{"network_name": "N", feature: True}]
+    coordinator, sm, parsed, orchestrator = _network_mode_validation_state_machine(
+        config, [readback], check_mode, network_type=network_type, management=management
+    )
+    coordinator._resolve_proposed_networks(sm, parsed, "merged", orchestrator.strategy)
+    with pytest.raises(NDStateMachineError, match=f"{feature}=true requires"):
+        coordinator._preflight_fabric_features(sm, {"state": "merged", "config": parsed}, orchestrator.strategy)
+    assert not orchestrator.written_payloads
+    assert orchestrator.query_count == 1
+
+
 @pytest.mark.parametrize("topology", ["standalone", "msd", "mcfg"])
 @pytest.mark.parametrize("check_mode", [False, True])
 @pytest.mark.parametrize("controller_version", ["4.2.1.10", "4.3.1.175"])
