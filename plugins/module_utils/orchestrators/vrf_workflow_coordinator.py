@@ -73,6 +73,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
 from ansible_collections.cisco.nd.plugins.module_utils.utils import prune_to_spec
 
+_L3VNI_MODE_VRF_TYPES = VXLAN_VRF_TYPES | {VrfType.AIML_VXLAN_IBGP.value, VrfType.AIML_VXLAN_EBGP.value}
+
 
 class VrfWorkflowCoordinator:
     """
@@ -436,7 +438,7 @@ class VrfWorkflowCoordinator:
                     updating=current is not None and sm.existing.get_diff_config(proposed, exclude_unset=state == "merged") == "changed",
                 )
                 continue
-            if proposed.vrf_type not in VXLAN_VRF_TYPES:
+            if proposed.vrf_type not in _L3VNI_MODE_VRF_TYPES:
                 continue
 
             self._resolve_l3vni_mode(proposed, current, entry, fabric_default)
@@ -448,6 +450,13 @@ class VrfWorkflowCoordinator:
                 and (proposed.fabric_data or {}).get("l3VniWithoutVlan") is not True
             ):
                 proposed.vlan_id = current.vlan_id
+
+            if entry.get("l3vni_wo_vlan") is True and set(entry).intersection(
+                {"vlan_id", "vrf_vlan_name", "vrf_intf_desc", "vrf_int_mtu", "ipv6_linklocal_enable"}
+            ):
+                VrfConfigModel.from_config(entry, context={"state": state})
+            if proposed.vrf_type not in VXLAN_VRF_TYPES:
+                continue
 
             core = proposed.core_data if isinstance(proposed.core_data, dict) else {}
             current_core = current.core_data if current is not None and isinstance(current.core_data, dict) else {}
@@ -469,10 +478,6 @@ class VrfWorkflowCoordinator:
             else:
                 effective = proposed
             effective_payload = effective.to_payload()
-            if effective_payload.get("fabricData", {}).get("l3VniWithoutVlan") is True and set(entry).intersection(
-                {"vlan_id", "vrf_vlan_name", "vrf_intf_desc", "vrf_int_mtu", "ipv6_linklocal_enable"}
-            ):
-                VrfConfigModel.from_config({**entry, "l3vni_wo_vlan": True}, context={"state": state})
             VrfDataModel.normalize_no_vlan(effective_payload)
             public = VrfDataModel.from_config(effective_payload).to_gathered_config()
             public_fields = set(getattr(VrfConfigModel, "model_fields", {}))
@@ -499,7 +504,7 @@ class VrfWorkflowCoordinator:
             sm.model_orchestrator.configure_write_models(proposed, current)
             if proposed.vrf_id is None and current is not None and current.vrf_id is not None:
                 proposed.vrf_id = current.vrf_id
-            if proposed.vrf_type in VXLAN_VRF_TYPES:
+            if proposed.vrf_type in _L3VNI_MODE_VRF_TYPES:
                 cls._resolve_l3vni_mode(proposed, current, entry, fabric_default)
             if state != "merged" and current is not None:
                 # Replace child-owned fabric data, not the inherited parent definition.
