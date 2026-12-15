@@ -73,6 +73,13 @@ def test_mask_sensitive_fields_accepts_pydantic_models_without_mutating_them():
         "ebgpPassword",
         "defaultVrfEbgpNeighborPassword",
         "macsecPrimaryKeyString",
+        "secret",
+        "bgpPasswdEncryptSecret",
+        "sitePassword",
+        "proxyPassword",
+        "loginPassword",
+        "encryptionKey",
+        "ntpKey",
     ],
 )
 def test_shared_masking_covers_listed_secret_fields_and_aliases(field):
@@ -91,6 +98,24 @@ def test_freeform_masking_recognizes_cli_secrets_and_keeps_other_content():
     assert masked["templateInputs"]["PASSWORD"] == "********"
     assert masked["extraConfigLeaf"] == "key-string 6 ********"
     assert payload["extraConfigLeaf"] == "key-string 6 mykey"
+
+
+def test_ntp_api_key_is_masked_in_context_and_not_mutated():
+    payload = {
+        "clusterConfig": {"ntpConfig": {"keys": [{"id": 1, "key": "controller-ntp-secret"}, {"id": 2, "key": None}]}},
+        "other": {"key": "visible-identifier"},
+        "message": "NTP key controller-ntp-secret rejected",
+    }
+    result = mask_log_fields(payload)
+    assert result["clusterConfig"]["ntpConfig"]["keys"] == [{"id": 1, "key": "********"}, {"id": 2, "key": None}]
+    assert result["other"]["key"] == "visible-identifier"
+    assert result["message"] == "NTP key ******** rejected"
+    assert payload["clusterConfig"]["ntpConfig"]["keys"][0]["key"] == "controller-ntp-secret"
+
+
+def test_ntp_api_key_in_serialized_json_is_masked():
+    payload = {"response": json.dumps({"ntpConfig": {"keys": [{"key": "serialized-secret"}]}})}
+    assert json.loads(mask_log_fields(payload)["response"]) == {"ntpConfig": {"keys": [{"key": "********"}]}}
 
 
 @pytest.mark.parametrize(
