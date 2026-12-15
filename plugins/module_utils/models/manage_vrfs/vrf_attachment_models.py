@@ -356,6 +356,7 @@ class VrfAttachmentModel(NDNestedModel):
         default=None,
         alias="extraConfig",
         description=("Additional CLI configuration to append to this attachment"),
+        json_schema_extra={"sensitive_container": True},
     )
     # vrfAttachment additional field
     attach: bool = Field(
@@ -475,6 +476,7 @@ class VrfAttachmentDetailModel(NDNestedModel):
         default=None,
         alias="extraConfig",
         description="Additional CLI configuration for this attachment",
+        json_schema_extra={"sensitive_container": True},
     )
     # vrfAttachmentQueryCommon fields
     switch_name: str | None = Field(
