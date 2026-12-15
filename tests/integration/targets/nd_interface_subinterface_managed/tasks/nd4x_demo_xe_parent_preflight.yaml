@@ -41,7 +41,7 @@
          | default(nd4x_xe_parent_interfaces_result.jsondata.interfaces | default([], true), true) }}
     nd4x_xe_parent_links: >-
       {{ nd4x_xe_parent_links_result.current.links
-         | default(nd4x_xe_parent_links_result.jsondata.links | default([], true), true) }}
+         | default(nd4x_xe_parent_links_result.jsondata.links | default(none)) }}
     nd4x_xe_parent_diff_configs: >-
       {{ nd4x_xe_parent_diff_result.current.diffConfigs
          | default(nd4x_xe_parent_diff_result.jsondata.diffConfigs | default([], true), true) }}
@@ -57,6 +57,7 @@
       - nd4x_xe_parent_interfaces | selectattr('interfaceName', 'defined') | list | length == nd4x_xe_parent_interfaces | length
       - nd4x_xe_parent_interfaces | selectattr('interfaceType', 'defined') | list | length == nd4x_xe_parent_interfaces | length
       - nd4x_xe_parent_interfaces | length < 500
+      - nd4x_xe_parent_links is not none
       - nd4x_xe_parent_links is sequence
       - nd4x_xe_parent_links is not string
       - nd4x_xe_parent_links | selectattr('srcSwitchId', 'defined') | list | length == nd4x_xe_parent_links | length
