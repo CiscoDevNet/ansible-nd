@@ -668,11 +668,15 @@ class VrfDataModel(NDBaseModel):
     def to_diff_dict(self, **kwargs) -> dict[str, Any]:
         """Compare cleared route targets without expanding sparse intent."""
         data = super().to_diff_dict(**kwargs)
-        if self.vrf_type in VXLAN_VRF_TYPES and not kwargs.get("exclude_unset", False):
+        full_comparison = not kwargs.get("exclude_unset", False)
+        is_vxlan = self.vrf_type in VXLAN_VRF_TYPES
+        has_vxlan_route_targets = is_vxlan or self.vrf_type in (VrfType.AIML_VXLAN_IBGP.value, VrfType.AIML_VXLAN_EBGP.value)
+        if full_comparison and has_vxlan_route_targets:
             core = data.get("coreData") or {}
             data["coreData"] = core
-            for key in ("vrfVlanName", "vrfInterfaceDescription", "vrfDescription"):
-                core.setdefault(key, "")
+            if is_vxlan:
+                for key in ("vrfVlanName", "vrfInterfaceDescription", "vrfDescription"):
+                    core.setdefault(key, "")
             for name, field in VxlanCoreData.model_fields.items():
                 if field.default_factory is list:
                     alias = field.alias or name

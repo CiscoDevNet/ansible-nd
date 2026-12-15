@@ -29,6 +29,15 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrfs import
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.capabilities import VrfWriteCapabilities
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 
+VPN_ROUTE_TARGETS = {
+    "routeTargetImport": "import_vpn_rt",
+    "routeTargetExport": "export_vpn_rt",
+    "evpnRouteTargetImport": "import_evpn_rt",
+    "evpnRouteTargetExport": "export_evpn_rt",
+}
+MVPN_ROUTE_TARGETS = {"mvpnRouteTargetImport": "import_mvpn_rt", "mvpnRouteTargetExport": "export_mvpn_rt"}
+ROUTE_TARGETS = VPN_ROUTE_TARGETS | MVPN_ROUTE_TARGETS
+
 
 class _Module:
     def __init__(self, params, check_mode):
@@ -93,6 +102,10 @@ def vrf_controller(monkeypatch):
         current["coreData"] = {key: value for key, value in core.items() if value not in (None, "", [])}
         trm = (current.get("fabricData") or {}).get("trmData")
         if isinstance(trm, dict):
+            if current["vrfType"] in ("aimlVxlanIbgp", "aimlVxlanEbgp"):
+                for key in MVPN_ROUTE_TARGETS:
+                    if trm.get(key) in (None, []):
+                        trm.pop(key, None)
             for key in ("ipv4Trm", "ipv6Trm", "v4RpAbsent", "v4RpExternal", "v6RpAbsent", "v6RpExternal", "trmOnBgw", "mvpnInterAs"):
                 trm.setdefault(key, False)
         controller["row"] = current
@@ -415,6 +428,101 @@ def test_authoritative_route_target_clear_converges(strategy_cls, state, empty_r
             if empty_readback != "omitted":
                 vrf_controller["row"]["coreData"].update({key: None if empty_readback == "null" else value for key, value in fields.items()})
     assert vrf_controller["row"]["coreData"]["vrfDescription"] == "UPDATED"
+
+
+def _route_targets(data):
+    core = data.get("coreData", {})
+    trm = data.get("fabricData", {}).get("trmData", {})
+    return {key: core[key] for key in VPN_ROUTE_TARGETS if key in core} | {key: trm[key] for key in MVPN_ROUTE_TARGETS if key in trm}
+
+
+def _ai_vrf_entry():
+    return {
+        "vrf_name": "BLUE",
+        "vrf_id": 51001,
+        "vlan_id": 3101,
+        "l3vni_wo_vlan": False,
+        "attach": [],
+        "trm_enable": True,
+        "no_rp": True,
+        "underlay_mcast_ip": "239.1.1.0",
+    }
+
+
+@pytest.mark.parametrize("vrf_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
+@pytest.mark.parametrize("state", ["staged", "replaced", "overridden"])
+@pytest.mark.parametrize("custom_route_targets", [False, True])
+def test_ai_authoritative_replay_matches_omitted_empty_route_targets(vrf_type, state, custom_route_targets, vrf_controller):
+    strategy = StandaloneVrfStrategy(fabric_name="FAB", fabric_data={"managementType": vrf_type})
+    vrf_controller["row"] = None
+    entry = _ai_vrf_entry()
+    populated = {key: [f"65000:{index}"] for index, key in enumerate(ROUTE_TARGETS, 1)} if custom_route_targets else {}
+    seed = {**entry, **{ROUTE_TARGETS[key]: value for key, value in populated.items()}}
+
+    assert _run(strategy, seed, state).output.format()["changed"] is True
+    assert vrf_controller["row"]["vrfType"] == vrf_type
+    assert _route_targets(vrf_controller["row"]) == populated
+    vrf_controller["writes"].clear()
+
+    assert _run(strategy, seed, state).output.format()["changed"] is False
+    assert not vrf_controller["writes"]
+
+    preview = _run(strategy, entry, state, check_mode=True)
+    assert preview.output.format()["changed"] is custom_route_targets
+    assert not vrf_controller["writes"]
+
+    result = _run(strategy, entry, state)
+    assert result.output.format()["changed"] is custom_route_targets
+    if custom_route_targets:
+        (write,) = vrf_controller["writes"]
+        assert _route_targets(write["data"]) == dict.fromkeys(ROUTE_TARGETS, [])
+        vrf_controller["writes"].clear()
+    assert not _route_targets(vrf_controller["row"])
+
+    assert _run(strategy, entry, state).output.format()["changed"] is False
+    assert not vrf_controller["writes"]
+
+
+@pytest.mark.parametrize("vrf_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
+def test_ai_sparse_merged_update_preserves_route_targets(vrf_type, vrf_controller):
+    strategy = StandaloneVrfStrategy(fabric_name="FAB", fabric_data={"managementType": vrf_type})
+    vrf_controller["row"] = None
+    saved = {key: [f"65000:{index}"] for index, key in enumerate(ROUTE_TARGETS, 1)}
+    seed = {**_ai_vrf_entry(), **{ROUTE_TARGETS[key]: value for key, value in saved.items()}}
+    assert _run(strategy, seed, "staged").output.format()["changed"] is True
+    assert _route_targets(vrf_controller["row"]) == saved
+    vrf_controller["writes"].clear()
+    entry = {"vrf_name": "BLUE", "vrf_description": "UPDATED"}
+
+    assert _run(strategy, entry).output.format()["changed"] is True
+    (write,) = vrf_controller["writes"]
+    assert _route_targets(write["data"]) == saved
+    assert _route_targets(vrf_controller["row"]) == saved
+    vrf_controller["writes"].clear()
+    assert _run(strategy, entry).output.format()["changed"] is False
+    assert not vrf_controller["writes"]
+
+
+@pytest.mark.parametrize("vrf_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
+@pytest.mark.parametrize("empty_lists", [{}, dict.fromkeys(ROUTE_TARGETS, []), dict.fromkeys(ROUTE_TARGETS)])
+def test_ai_vrf_route_target_normalization_is_full_comparison_only(vrf_type, empty_lists):
+    model = VrfDataModel.from_response(
+        {
+            "fabricName": "FAB",
+            "vrfName": "BLUE",
+            "vrfType": vrf_type,
+            "coreData": {"maxBgpPaths": 1, **{key: empty_lists[key] for key in VPN_ROUTE_TARGETS if key in empty_lists}},
+            "fabricData": {"trmData": {"ipv4Trm": True, **{key: empty_lists[key] for key in MVPN_ROUTE_TARGETS if key in empty_lists}}},
+        }
+    )
+    payload = model.to_payload()
+    sparse = model.to_diff_dict(exclude_unset=True)
+    diff = model.to_diff_dict()
+    assert _route_targets(diff) == dict.fromkeys(ROUTE_TARGETS, [])
+    assert set(diff["coreData"]) == {"maxBgpPaths", *VPN_ROUTE_TARGETS}
+    assert set(diff["fabricData"]["trmData"]) == {"ipv4Trm", *MVPN_ROUTE_TARGETS}
+    assert _route_targets(sparse) == empty_lists
+    assert model.to_payload() == payload
 
 
 @pytest.mark.parametrize("state", ["replaced", "overridden", "staged"])
