@@ -278,8 +278,8 @@ notes:
 - For V(deleted), the selected type supplies the input and execution contract, but explicit identity lookup is policy-independent within
   that structural interface domain. A physical Ethernet delete resets the interface to the unconfigured default instead of removing the
   physical interface.
-- For V(ethernet_routed), an NX-OS delete resets the physical port to the default V(trunkHost) policy. An IOS-XE delete keeps the physical
-  port under V(iosXeRoutedHost) but clears its configurable policy fields to the IOS-XE template defaults.
+- For V(ethernet_routed), an NX-OS delete resets the physical port to the default policy for its fabric and switch role. An IOS-XE delete
+  keeps the physical port under V(iosXeRoutedHost) but clears its configurable policy fields to the IOS-XE template defaults.
 - An unconfigured default V(trunkHost) physical interface retains the ordinary bulk-create path and is never converted into a
   per-interface transition, preserving the workflow's scale advantage.
 - Interface inventory and safety data must be complete and internally consistent before planning or mutation; incomplete or
@@ -314,9 +314,10 @@ notes:
 - Target-scoped C(before) and C(after) include C(policy_type), including when a requested identity starts in another eligible policy family.
   A deleted logical interface is absent from C(after). A reset Ethernet interface remains present with the default policy for its fabric and switch role.
   An IOS-XE port with a routed default remains present with a defaults-only V(iosXeRoutedHost) policy.
-- On supported NX-OS AI Data Center eBGP fabrics, an eligible standalone Ethernet reset returns leaf and ToR ports to V(accessHost)
-  and spine, border, and border gateway ports to V(routedHost). The reset requires an enabled default and a 9216-byte MTU.
-  When an eligible port-channel or vPC is removed or loses members, the workflow verifies detachment and stages the same defaults on the former members.
+- On NX-OS AI Data Center iBGP and eBGP VXLAN EVPN fabrics, an eligible standalone Ethernet reset returns leaf and ToR ports to V(accessHost)
+  and spine, border, and border gateway ports to V(routedHost). The reset requires verified fabric and switch inventory, an enabled host
+  default, and a 9216-byte MTU. When an eligible port-channel or vPC is removed or loses members, the workflow verifies detachment and
+  stages the same defaults on the former members.
 - C(resources[].operations) is the single operation ledger. It combines create, update, transition, physical-reset, and logical-delete
   actions with their target identities and execution status; update-like actions can include leaf-level C(changes).
 - A member-limited update also reports C(requested_state), C(effective_state), C(member_limited=true), C(applied_fields), and

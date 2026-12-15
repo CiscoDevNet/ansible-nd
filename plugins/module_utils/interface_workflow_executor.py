@@ -1241,12 +1241,12 @@ class InterfaceWorkflowExecutor:
         for parent_key in {item.parent_key for item in selected}:
             operation = operations[parent_key]
             if self._item(resources[operation.resource_index], operation.action, operation.model).status != "succeeded":
-                self._errors.append(f"AI eBGP member retirement has no accepted aggregate change for {parent_key[2]}/{parent_key[3]}.")
+                self._errors.append(f"AI VXLAN EVPN member retirement has no accepted aggregate change for {parent_key[2]}/{parent_key[3]}.")
                 return False
         try:
             stage_member_retirements(plan.ai_ebgp_retirement_orchestrator, selected, plan.ai_ebgp_retirement_peers)
         except Exception as exc:  # pylint: disable=broad-except
-            self._errors.append(f"AI eBGP aggregate member retirement could not be verified: {exc}")
+            self._errors.append(f"AI VXLAN EVPN aggregate member retirement could not be verified: {exc}")
             return False
         return True
 
@@ -1812,7 +1812,7 @@ class InterfaceWorkflowExecutor:
                 ethernet = next(orc for orc in self._all_orchestrators(plan) if isinstance(orc, EthernetBaseOrchestrator))
                 ethernet.verify_ai_ebgp_resets(replays)
             except Exception as exc:
-                self._errors.append(f"AI eBGP Ethernet reset replay could not be verified: {exc}")
+                self._errors.append(f"AI VXLAN EVPN Ethernet reset replay could not be verified: {exc}")
                 phases_ok = False
         execution_layers = getattr(plan, "execution_layers", ())
         if phases_ok and execution_layers:

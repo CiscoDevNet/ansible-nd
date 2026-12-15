@@ -842,7 +842,7 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         policy-less record alone does not prove the pending command is a
         deletion, so require an exact successful row for each authoritative
         peer, matching running vPC ID, and an exact parent removal command.
-        For AI eBGP replay, require the old channel-group removal and
+        For AI VXLAN EVPN replay, require the old channel-group removal and
         the staged role default on each former member.
         Return only immutable interface identities after every command passes;
         callers can bind this scope to their own prior ownership receipts.
@@ -950,7 +950,7 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                     detached_members.add(pending_member)
                 ai_default = ai_reset is not None and pending_member in detached_members and is_ai_retirement_command(line, ai_reset[0], previous)
                 if ai_reset is not None and line in {"switchport mode trunk", "switchport trunk allowed vlan none"}:
-                    raise RuntimeError(f"AI eBGP vPC delete preview still stages trunk mode on {row_switch_id}/{pending_member}.")
+                    raise RuntimeError(f"AI VXLAN EVPN vPC delete preview still stages trunk mode on {row_switch_id}/{pending_member}.")
                 if pending_member is None or not (dot1q_removal or ai_default or any(re.fullmatch(pattern, line) for pattern in allowed_member_commands)):
                     raise RuntimeError(f"Absent vPC delete preview includes an unproven command: {line!r}.")
 
@@ -962,7 +962,7 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 if owned_members != detached_members or not all(
                     is_staged_retirement(ai_memberships, current.get(name), ai_reset, row_switch_id, name, int(po_id)) for name in owned_members
                 ):
-                    raise RuntimeError(f"AI eBGP vPC deletion replay could not verify member defaults for {row_switch_id}/{interface_name}.")
+                    raise RuntimeError(f"AI VXLAN EVPN vPC deletion replay could not verify member defaults for {row_switch_id}/{interface_name}.")
 
             def canonical_member(name):
                 return "Ethernet" + "/".join(str(int(value)) for value in name.removeprefix("ethernet").split("/"))

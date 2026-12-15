@@ -1725,7 +1725,8 @@ def test_deleted_absent_or_default_ethernet_is_idempotent_without_summary(invent
         ("borderGateway", "routed", dict(policyType="routedHost", adminState=True, mtu=9216, netflow=False, speed="auto")),
     ],
 )
-def test_deleted_ai_ebgp_default_uses_verified_role_and_plans_preview_replay(role, mode, policy) -> None:
+@pytest.mark.parametrize("fabric_type", ["aimlVxlanEbgp", "aimlVxlanIbgp"])
+def test_deleted_ai_vxlan_default_uses_verified_role_and_plans_preview_replay(fabric_type, role, mode, policy) -> None:
     """An exact AI default requires replay proof without planning a repeat write."""
     interface = {
         "interfaceName": "Ethernet1/1",
@@ -1741,12 +1742,12 @@ def test_deleted_ai_ebgp_default_uses_verified_role_and_plans_preview_replay(rol
             "switchId": "SERIAL1",
             "fabricManagementIp": "192.0.2.1",
             "fabricName": "fabric_1",
-            "fabricType": "aimlVxlanEbgp",
+            "fabricType": fabric_type,
             "switchRole": role,
             "additionalData": {"platformType": "nx-os"},
         }
     }
-    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216, "fabricMtu": 9216}}
+    context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "l2HostInterfaceMtu": 9216, "fabricMtu": 9216}}
     plan = planner.plan([{"type": "ethernet_trunk_host", "state": "deleted", "config": [_ethernet("192.0.2.1", trunk=True)]}])
 
     assert not plan.changed
@@ -2126,7 +2127,8 @@ def test_vpc_deleted_replays_one_sided_policyless_echo_only_with_exact_pair_prev
 
 
 @pytest.mark.parametrize("failure", [None, "other-channel", "trunk-preview"])
-def test_ai_ebgp_vpc_delete_replay_requires_defaults_on_both_peers(monkeypatch, failure):
+@pytest.mark.parametrize("fabric_type", ["aimlVxlanEbgp", "aimlVxlanIbgp"])
+def test_ai_vxlan_vpc_delete_replay_requires_defaults_on_both_peers(monkeypatch, fabric_type, failure):
     """A saved deletion can publish its existing receipt only after detached defaults are observed."""
     preview_rows = []
     inventories = []
@@ -2137,7 +2139,7 @@ def test_ai_ebgp_vpc_delete_replay_requires_defaults_on_both_peers(monkeypatch, 
             "switchId": serial,
             "fabricManagementIp": f"192.0.2.{index}",
             "fabricName": "fabric_1",
-            "fabricType": "aimlVxlanEbgp",
+            "fabricType": fabric_type,
             "switchRole": "leaf",
             "additionalData": {"platformType": "nx-os"},
         }
@@ -2189,7 +2191,7 @@ def test_ai_ebgp_vpc_delete_replay_requires_defaults_on_both_peers(monkeypatch, 
     planner, _recorder = _planner(responses=inventories, vpc_pairs={"192.0.2.1": ("192.0.2.1", "192.0.2.2")})
     context = planner.fabric_context
     context._switch_records_by_id = switch_records
-    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216}}
+    context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "l2HostInterfaceMtu": 9216}}
     monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: {"configurationDiffs": preview_rows})
     request = [{"type": "vpc_access", "state": "deleted", "config": [{"switch_ip": "192.0.2.1", "interface_name": "vpc61"}]}]
 
@@ -3348,7 +3350,8 @@ def test_aggregate_update_uses_authoritative_member_registry_for_configured_oper
 
 
 @pytest.mark.parametrize("attached", [False, True])
-def test_ai_ebgp_port_channel_shrink_plans_only_the_retired_member(monkeypatch, attached):
+@pytest.mark.parametrize("fabric_type", ["aimlVxlanEbgp", "aimlVxlanIbgp"])
+def test_ai_vxlan_port_channel_shrink_plans_only_the_retired_member(monkeypatch, fabric_type, attached):
     """Keep the remaining member. Block retirement when a Network owns the parent."""
     parent = _wire_interface("port-channel10", "portChannel", "accessPoHost", ports=["Ethernet1/1", "Ethernet1/2"], portChannelMode="active", accessVlan=10)
     members = [
@@ -3363,12 +3366,12 @@ def test_ai_ebgp_port_channel_shrink_plans_only_the_retired_member(monkeypatch, 
             "switchId": "SERIAL1",
             "fabricManagementIp": "192.0.2.1",
             "fabricName": "fabric_1",
-            "fabricType": "aimlVxlanEbgp",
+            "fabricType": fabric_type,
             "switchRole": "leaf",
             "additionalData": {"platformType": "nx-os"},
         }
     }
-    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216}}
+    context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "l2HostInterfaceMtu": 9216}}
     queries = []
     monkeypatch.setattr(EthernetBaseOrchestrator, "_fabric_link_endpoints", lambda *_args, **_kwargs: {})
 
@@ -3395,7 +3398,8 @@ def test_ai_ebgp_port_channel_shrink_plans_only_the_retired_member(monkeypatch, 
     assert queries == [{"switchIds": ["SERIAL1"]}]
 
 
-def test_ai_ebgp_port_channel_delete_replay_requires_the_exact_member_default(monkeypatch):
+@pytest.mark.parametrize("fabric_type", ["aimlVxlanEbgp", "aimlVxlanIbgp"])
+def test_ai_vxlan_port_channel_delete_replay_requires_the_exact_member_default(monkeypatch, fabric_type):
     """An already staged removal can be resumed without sending a second DELETE or PUT."""
     name = "port-channel10"
     tombstone = {
@@ -3428,12 +3432,12 @@ def test_ai_ebgp_port_channel_delete_replay_requires_the_exact_member_default(mo
             "switchId": "SERIAL1",
             "fabricManagementIp": "192.0.2.1",
             "fabricName": "fabric_1",
-            "fabricType": "aimlVxlanEbgp",
+            "fabricType": fabric_type,
             "switchRole": "leaf",
             "additionalData": {"platformType": "nx-os"},
         }
     }
-    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216}}
+    context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "l2HostInterfaceMtu": 9216}}
     preview = {
         "configurationDiffs": [
             {
