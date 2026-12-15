@@ -107,6 +107,8 @@ def vrf_controller(monkeypatch):
                     if trm.get(key) in (None, []):
                         trm.pop(key, None)
             for key in ("ipv4Trm", "ipv6Trm", "v4RpAbsent", "v4RpExternal", "v6RpAbsent", "v6RpExternal", "trmOnBgw", "mvpnInterAs"):
+                if key == "v6RpExternal" and controller.get("omit_unsent_v6_rp_external"):
+                    continue
                 trm.setdefault(key, False)
         controller["row"] = current
         return {}
@@ -688,6 +690,64 @@ def test_sparse_trm_disable_clears_last_family_and_common_fields(vrf_type, famil
         assert not trm.get(f"v{family}RpExternal")
     assert _run(strategy, entry).output.format()["changed"] is False
     assert len(vrf_controller["writes"]) == 1
+
+
+@pytest.mark.parametrize("vrf_type", ["vxlanIbgp", "vxlanEbgp", "aimlVxlanIbgp", "aimlVxlanEbgp"])
+@pytest.mark.parametrize("state", ["staged", "replaced", "overridden"])
+def test_trmv6_sparse_disable_does_not_cause_authoritative_update(vrf_type, state, vrf_controller):
+    strategy = StandaloneVrfStrategy(fabric_name="FAB", fabric_data={"managementType": vrf_type})
+    vrf_controller.update(row=None, omit_unsent_v6_rp_external=True)
+    entry = {"vrf_name": "BLUE", "vrf_id": 50000, "vlan_id": 2001, "l3vni_wo_vlan": False}
+    seed = {**entry, "ipv6_trm": True, "v6_rp_external": True, "v6_rp_address": "2001:db8::1", "underlay_mcast_ip": "239.1.1.1"}
+    assert _run(strategy, seed, "staged").output.format()["changed"] is True
+    assert vrf_controller["row"]["fabricData"]["trmData"]["v6RpExternal"] is True
+
+    assert _run(strategy, {"vrf_name": "BLUE", "ipv6_trm": False}).output.format()["changed"] is True
+    _, merged_write = vrf_controller["writes"]
+    disabled = deepcopy(vrf_controller["row"])
+    for row in (merged_write["data"], disabled):
+        trm = row["fabricData"]["trmData"]
+        assert trm["ipv6Trm"] is False
+        assert "v6RpExternal" not in trm
+
+    for check_mode in (True, False):
+        assert _run(strategy, {**entry, "ipv6_trm": False}, state, check_mode=check_mode).output.format()["changed"] is False
+        assert len(vrf_controller["writes"]) == 2
+        assert vrf_controller["row"] == disabled
+
+    real_change = {**entry, "ipv6_trm": False, "bgp_log_neighbor_change": True}
+    assert _run(strategy, real_change, state).output.format()["changed"] is True
+    assert len(vrf_controller["writes"]) == 3
+    fabric_data = vrf_controller["writes"][-1]["data"]["fabricData"]
+    assert fabric_data["bgpLogNeighborChange"] is True
+    assert fabric_data["trmData"]["v6RpExternal"] is False
+
+
+@pytest.mark.parametrize("vrf_type", ["vxlanEbgp", "aimlVxlanEbgp"])
+@pytest.mark.parametrize(
+    "saved_trm,proposed_trm,sparse,same",
+    [
+        ({"ipv6Trm": False}, {"ipv6Trm": False, "v6RpExternal": False}, False, True),
+        ({"ipv6Trm": False, "v6RpExternal": False}, {"ipv6Trm": False}, False, True),
+        ({"ipv6Trm": False}, {"ipv6Trm": False, "v6RpExternal": False}, True, False),
+        ({"ipv6Trm": False, "v6RpExternal": True}, {"ipv6Trm": False, "v6RpExternal": False}, False, False),
+        ({"ipv6Trm": False, "v6RpExternal": True}, {"ipv6Trm": False}, False, False),
+        ({"ipv6Trm": False}, {"ipv6Trm": False, "v6RpExternal": True}, False, False),
+        ({"ipv6Trm": True}, {"ipv6Trm": True, "v6RpExternal": False}, False, False),
+        ({"ipv6Trm": True}, {"ipv6Trm": False, "v6RpExternal": False}, False, False),
+        ({}, {"v6RpExternal": False}, False, False),
+        ({}, {"ipv6Trm": False, "v6RpExternal": False}, False, False),
+        ({"ipv6Trm": False}, {"v6RpExternal": False}, False, False),
+        ({"ipv6Trm": False, "v6RpExternal": None}, {"ipv6Trm": False, "v6RpExternal": False}, False, False),
+    ],
+)
+def test_trmv6_external_rp_equivalence_is_limited_to_full_disabled_comparison(vrf_type, saved_trm, proposed_trm, sparse, same):
+    identity = {"fabricName": "FAB", "vrfName": "BLUE", "vrfType": vrf_type}
+    saved = VrfDataModel.from_response({**identity, "fabricData": {"trmData": saved_trm}})
+    proposed = VrfDataModel.from_config({**identity, "fabricData": {"trmData": proposed_trm}})
+    before = saved.to_payload(), proposed.to_payload()
+    assert saved.get_diff(proposed, exclude_unset=sparse) is same
+    assert (saved.to_payload(), proposed.to_payload()) == before
 
 
 @pytest.mark.parametrize("strategy_cls", [StandaloneVrfStrategy, ChildVrfStrategy])

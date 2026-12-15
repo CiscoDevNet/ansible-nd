@@ -45,6 +45,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.valida
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.capabilities import VrfWriteCapabilities
 
 _SPARSE_DEPENDENCY_CLEANUP_TYPES = VXLAN_VRF_TYPES | AI_VXLAN_VRF_TYPES
+_DISABLED_TRMV6_RP_DIFF_TYPES = AI_VXLAN_VRF_TYPES | {VrfType.VXLAN_IBGP.value, VrfType.VXLAN_EBGP.value}
 
 # =============================================================================
 # Nested / shared nested models
@@ -667,6 +668,22 @@ class VrfDataModel(NDBaseModel):
         self._flatten_core_data(data, core_data)
         self._flatten_fabric_data(data, fabric_data)
         return data
+
+    def get_diff(self, other: NDBaseModel, exclude_unset: bool = False) -> bool:
+        """Compare omitted and false external RP only when both VRFs disable TRMv6."""
+        if exclude_unset or not isinstance(other, type(self)) or self.vrf_type != other.vrf_type or self.vrf_type not in _DISABLED_TRMV6_RP_DIFF_TYPES:
+            return super().get_diff(other, exclude_unset=exclude_unset)
+
+        current_trm = (self.fabric_data or {}).get("trmData")
+        proposed_trm = (other.fabric_data or {}).get("trmData")
+        if isinstance(current_trm, dict) and isinstance(proposed_trm, dict) and current_trm.get("ipv6Trm") is False and proposed_trm.get("ipv6Trm") is False:
+            # Fill the missing flag on a comparison copy, never on the model sent to ND.
+            if "v6RpExternal" not in current_trm and proposed_trm.get("v6RpExternal") is False:
+                current = self.model_copy(update={"fabric_data": {**self.fabric_data, "trmData": {**current_trm, "v6RpExternal": False}}})
+                return NDBaseModel.get_diff(current, other)
+            if "v6RpExternal" not in proposed_trm and current_trm.get("v6RpExternal") is False:
+                other = other.model_copy(update={"fabric_data": {**other.fabric_data, "trmData": {**proposed_trm, "v6RpExternal": False}}})
+        return super().get_diff(other)
 
     def to_diff_dict(self, **kwargs) -> dict[str, Any]:
         """Compare cleared route targets without expanding sparse intent."""
