@@ -33,7 +33,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.config_actions.types impo
 from ansible_collections.cisco.nd.plugins.module_utils.enums import OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.config_models import VrfChildConfigModel, VrfConfigModel
-from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.enums import VrfType, VXLAN_VRF_TYPES
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.enums import AI_VXLAN_VRF_TYPES, VrfType, VXLAN_VRF_TYPES
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_data_models import VrfDataModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrfs import NDVrfOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.config_actions.backends.resource import ResourceConfigActionsBackend
@@ -72,6 +72,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
 )
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
 from ansible_collections.cisco.nd.plugins.module_utils.utils import prune_to_spec
+
+_VXLAN_COMMON_INTENT_TYPES = VXLAN_VRF_TYPES | AI_VXLAN_VRF_TYPES
 
 
 class VrfWorkflowCoordinator:
@@ -436,7 +438,7 @@ class VrfWorkflowCoordinator:
                     updating=current is not None and sm.existing.get_diff_config(proposed, exclude_unset=state == "merged") == "changed",
                 )
                 continue
-            if proposed.vrf_type not in VXLAN_VRF_TYPES:
+            if proposed.vrf_type not in _VXLAN_COMMON_INTENT_TYPES:
                 continue
 
             self._resolve_l3vni_mode(proposed, current, entry, fabric_default)
@@ -449,10 +451,16 @@ class VrfWorkflowCoordinator:
             ):
                 proposed.vlan_id = current.vlan_id
 
+            if entry.get("l3vni_wo_vlan") is True and set(entry).intersection(
+                {"vlan_id", "vrf_vlan_name", "vrf_intf_desc", "vrf_int_mtu", "ipv6_linklocal_enable"}
+            ):
+                VrfConfigModel.from_config(entry, context={"state": state})
             core = proposed.core_data if isinstance(proposed.core_data, dict) else {}
             current_core = current.core_data if current is not None and isinstance(current.core_data, dict) else {}
             if "redist_direct_rmap" in entry and "v6_redist_direct_rmap" not in entry and (state != "merged" or "v6VrfRouteMap" not in current_core):
                 proposed.core_data = {**core, "v6VrfRouteMap": entry["redist_direct_rmap"]}
+            if proposed.vrf_type not in VXLAN_VRF_TYPES:
+                continue
 
             if (
                 state != "merged"
@@ -469,10 +477,6 @@ class VrfWorkflowCoordinator:
             else:
                 effective = proposed
             effective_payload = effective.to_payload()
-            if effective_payload.get("fabricData", {}).get("l3VniWithoutVlan") is True and set(entry).intersection(
-                {"vlan_id", "vrf_vlan_name", "vrf_intf_desc", "vrf_int_mtu", "ipv6_linklocal_enable"}
-            ):
-                VrfConfigModel.from_config({**entry, "l3vni_wo_vlan": True}, context={"state": state})
             VrfDataModel.normalize_no_vlan(effective_payload)
             public = VrfDataModel.from_config(effective_payload).to_gathered_config()
             public_fields = set(getattr(VrfConfigModel, "model_fields", {}))
@@ -499,7 +503,7 @@ class VrfWorkflowCoordinator:
             sm.model_orchestrator.configure_write_models(proposed, current)
             if proposed.vrf_id is None and current is not None and current.vrf_id is not None:
                 proposed.vrf_id = current.vrf_id
-            if proposed.vrf_type in VXLAN_VRF_TYPES:
+            if proposed.vrf_type in _VXLAN_COMMON_INTENT_TYPES:
                 cls._resolve_l3vni_mode(proposed, current, entry, fabric_default)
             if state != "merged" and current is not None:
                 # Replace child-owned fabric data, not the inherited parent definition.

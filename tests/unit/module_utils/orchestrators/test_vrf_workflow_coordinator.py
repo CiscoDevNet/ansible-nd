@@ -463,16 +463,21 @@ class _ConcreteVxlanVrfModel(VrfDataModel):
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
 @pytest.mark.parametrize("existing_mode", [False, True])
 @pytest.mark.parametrize("explicit_mode", [None, False, True])
-def test_parent_child_l3vni_mode_preserves_state_and_reuses_inventory(*, strategy_cls, state, existing_mode, explicit_mode, child_vrf_trm_controller):
+@pytest.mark.parametrize("vrf_type", ["vxlanIbgp", "aimlVxlanIbgp", "aimlVxlanEbgp"])
+def test_parent_child_l3vni_mode_preserves_state_and_reuses_inventory(
+    *, strategy_cls, state, existing_mode, explicit_mode, vrf_type, child_vrf_trm_controller
+):
     """Sparse child mode preservation converges using one inventory snapshot per run."""
     controller = child_vrf_trm_controller
+    if vrf_type != "vxlanIbgp":
+        controller["inventory"][0]["vrfType"] = vrf_type
     controller["inventory"][0]["fabricData"] = {"l3VniWithoutVlan": existing_mode, "bgpLogNeighborChange": False}
     multicluster = strategy_cls is MulticlusterParentVrfStrategy
     member = {
         "fabricName": "c1",
         "fabricState": "member",
-        "managementType": "vxlanIbgp",
-        "manageFabricDetails": {"management": {"type": "vxlanIbgp", "l3VniNoVlanDefaultOption": not existing_mode}},
+        "managementType": vrf_type,
+        "manageFabricDetails": {"management": {"type": vrf_type, "l3VniNoVlanDefaultOption": not existing_mode}},
     }
     if multicluster:
         member["clusterName"] = "cluster1"
@@ -840,31 +845,35 @@ def test_vrf_parent_does_not_inject_fabric_l3vni_default(state):
 
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
 @pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("vrf_type", ["vxlanIbgp", "aimlVxlanIbgp", "aimlVxlanEbgp"])
 @pytest.mark.parametrize(
     "existing_mode,fabric_default,fields,expected",
     [
         (None, True, {}, True),
         (None, False, {}, False),
+        (None, None, {}, None),
         (None, True, {"vlan_id": 2001}, False),
         (None, True, {"vrf_vlan_name": "BLUE_VLAN"}, False),
         (None, True, {"vrf_intf_desc": "BLUE SVI"}, False),
         (False, True, {}, False),
         (True, False, {}, True),
+        ("unreported", True, {}, None),
         (True, True, {"vlan_id": 2001}, False),
         (False, False, {"l3vni_wo_vlan": True}, True),
         (True, True, {"l3vni_wo_vlan": False}, False),
     ],
 )
-def test_vrf_l3vni_workflow_create_update_and_repeat(*, state, check_mode, existing_mode, fabric_default, fields, expected, monkeypatch):
+def test_vrf_l3vni_workflow_create_update_and_repeat(*, state, check_mode, vrf_type, existing_mode, fabric_default, fields, expected, monkeypatch):
     """Actual parsing, CRUD, check-mode planning and normalized repeats obey mode precedence."""
     entry = {"vrf_name": "BLUE", "vrf_id": 50001, "deploy": False, **fields}
     accepted = ArgumentSpecValidator({"config": {"type": "list", "elements": "dict", "options": vrf_standalone_argument_spec()}}).validate({"config": [entry]})
     assert not accepted.error_messages
-    stored = (
-        []
-        if existing_mode is None
-        else [{"fabricName": "AK-VXLAN", "vrfName": "BLUE", "vrfId": 50001, "vrfType": "vxlanIbgp", "fabricData": {"l3VniWithoutVlan": existing_mode}}]
-    )
+    current = {"fabricName": "AK-VXLAN", "vrfName": "BLUE", "vrfId": 50001, "vrfType": vrf_type}
+    if existing_mode == "unreported":
+        current["vlanId"] = 2001
+    else:
+        current["fabricData"] = {"l3VniWithoutVlan": existing_mode}
+    stored = [current] if existing_mode is not None else []
     requests = []
 
     def request(_self, **kwargs):
@@ -874,8 +883,13 @@ def test_vrf_l3vni_workflow_create_update_and_repeat(*, state, check_mode, exist
         assert not check_mode
         assert kwargs["verb"] in (HttpVerbEnum.POST, HttpVerbEnum.PUT)
         payload = deepcopy(kwargs["data"]["vrfs"][0] if kwargs["verb"] == HttpVerbEnum.POST else kwargs["data"])
-        assert payload["fabricData"]["l3VniWithoutVlan"] is expected
-        if expected:
+        if expected is None:
+            assert "l3VniWithoutVlan" not in payload.get("fabricData", {})
+            if existing_mode == "unreported":
+                assert payload["vlanId"] == 2001
+        else:
+            assert payload["fabricData"]["l3VniWithoutVlan"] is expected
+        if expected is True:
             assert "vlanId" not in payload
             assert not {"vrfVlanName", "vrfInterfaceDescription", "mtu", "ipv6LinkLocal"}.intersection(payload.get("coreData") or {})
             payload.setdefault("coreData", {}).update({"mtu": 9216, "ipv6LinkLocal": True})
@@ -883,7 +897,7 @@ def test_vrf_l3vni_workflow_create_update_and_repeat(*, state, check_mode, exist
         return {}
 
     monkeypatch.setattr(coordinator_mod.NDVrfOrchestrator, "_request", request)
-    strategy = StandaloneVrfStrategy(fabric_name="AK-VXLAN", fabric_data={"management": {"type": "vxlanIbgp", "l3VniNoVlanDefaultOption": fabric_default}})
+    strategy = StandaloneVrfStrategy(fabric_name="AK-VXLAN", fabric_data={"management": {"type": vrf_type, "l3VniNoVlanDefaultOption": fabric_default}})
 
     def run():
         module_args = {"fabric_name": "AK-VXLAN", "state": state, "config": deepcopy(accepted.validated_parameters["config"]), "output_level": "debug"}
@@ -893,13 +907,13 @@ def test_vrf_l3vni_workflow_create_update_and_repeat(*, state, check_mode, exist
         plan_attachments = coordinator._desired_attachment_map
 
         def desired_attachments(args, active_strategy):
-            assert args["config"][0]["l3vni_wo_vlan"] is expected
+            assert args["config"][0].get("l3vni_wo_vlan") is expected
             return plan_attachments(args, active_strategy)
 
         monkeypatch.setattr(coordinator, "_desired_attachment_map", desired_attachments)
         result = coordinator._handle_standalone_workflow(module_args, "standalone")
         assert not result.get("failed")
-        assert result["proposed"][0]["fabric_data"]["l3VniWithoutVlan"] is expected
+        assert (result["proposed"][0].get("fabric_data") or {}).get("l3VniWithoutVlan") is expected
         return result
 
     first = run()
@@ -907,7 +921,7 @@ def test_vrf_l3vni_workflow_create_update_and_repeat(*, state, check_mode, exist
     changed = (
         state != "merged"
         or existing_mode is None
-        or existing_mode is not expected
+        or (existing_mode != "unreported" and existing_mode is not expected)
         or any(key in fields for key in ("vlan_id", "vrf_vlan_name", "vrf_intf_desc"))
     )
     assert first["changed"] is changed
@@ -944,6 +958,26 @@ def test_vrf_explicit_no_vlan_rejects_svi_before_any_write(state, check_mode, fi
         coordinator._handle_standalone_workflow(module_args, "standalone")
     assert len(requests) == int(state == "merged")
     assert coordinator.module.params == module_args
+
+
+@pytest.mark.parametrize("vrf_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_ai_vrf_saved_no_vlan_mode_rejects_svi_mtu_before_write(vrf_type, check_mode, monkeypatch):
+    args = {"fabric_name": "AK-VXLAN", "state": "merged", "config": [{"vrf_name": "BLUE", "vrf_int_mtu": 9000}]}
+    strategy = StandaloneVrfStrategy(fabric_name="AK-VXLAN", fabric_data={"management": {"type": vrf_type, "l3VniNoVlanDefaultOption": False}})
+    coordinator = VrfWorkflowCoordinator(_Module(deepcopy(args), check_mode=check_mode), strategy)
+    requests = []
+
+    def request(_self, **kwargs):
+        requests.append(kwargs["verb"])
+        assert kwargs["verb"] == HttpVerbEnum.GET
+        return {"vrfs": [{"fabricName": "AK-VXLAN", "vrfName": "BLUE", "vrfId": 50001, "vrfType": vrf_type, "fabricData": {"l3VniWithoutVlan": True}}]}
+
+    monkeypatch.setattr(coordinator_mod.NDVrfOrchestrator, "_request", request)
+    monkeypatch.setattr(coordinator, "_new_rest_send", RestSend)
+    with pytest.raises((AssertionError, ValidationError), match="vrf_int_mtu"):
+        coordinator._handle_standalone_workflow(args, "standalone")
+    assert requests == [HttpVerbEnum.GET]
 
 
 def test_standalone_merged_parsing_defers_cross_field_dependencies():
