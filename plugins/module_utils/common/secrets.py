@@ -17,8 +17,15 @@ MASK = "********"
 
 _SECRET_FIELD_NAMES = (
     "password",
+    "secret",
+    "bgp_passwd_encrypt_secret",
     "discovery_password",
     "switch_password",
+    "site_password",
+    "proxy_password",
+    "login_password",
+    "encryption_key",
+    "ntp_key",
     "bgp_password",
     "md5_authentication_key",
     "ospf_authentication_key",
@@ -182,10 +189,44 @@ def _walk_freeform(data: Any, *, active: bool = False, values: set[str] | None =
     return data
 
 
+def _walk_ntp_keys(data: Any, *, in_ntp_config: bool = False, key_entries: bool = False, values: set[str] | None = None) -> Any:
+    if isinstance(data, BaseModel):
+        return _walk_ntp_keys(data.model_dump(), in_ntp_config=in_ntp_config, key_entries=key_entries, values=values)
+    if isinstance(data, dict):
+        result = {}
+        for key, value in data.items():
+            if key_entries and key == "key" and value is not None:
+                if values is not None and isinstance(value, (str, int)) and not isinstance(value, bool):
+                    values.add(str(value))
+                result[key] = MASK
+            else:
+                result[key] = _walk_ntp_keys(
+                    value,
+                    in_ntp_config=key in ("ntp_config", "ntpConfig"),
+                    key_entries=in_ntp_config and key == "keys",
+                    values=values,
+                )
+        return result
+    if isinstance(data, list):
+        return [_walk_ntp_keys(item, in_ntp_config=in_ntp_config, key_entries=key_entries, values=values) for item in data]
+    if isinstance(data, str) and data.lstrip().startswith(("{", "[")):
+        try:
+            parsed = json.loads(data)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if isinstance(parsed, (dict, list)):
+                masked = _walk_ntp_keys(parsed, in_ntp_config=in_ntp_config, key_entries=key_entries, values=values)
+                if masked != parsed:
+                    return json.dumps(masked)
+    return data
+
+
 def collect_log_secret_values(data: Any) -> set[str]:
     """Collect registered fields and recognizable secrets in free-form CLI."""
     values = collect_sensitive_values(data, LOG_SECRET_FIELDS)
     _walk_freeform(data, values=values)
+    _walk_ntp_keys(data, values=values)
     values.discard("")
     return values
 
@@ -206,7 +247,7 @@ def mask_log_fields(data: Any, *sources: Any) -> Any:
     values = collect_log_secret_values(data)
     for source in sources:
         values.update(collect_log_secret_values(source))
-    return _mask_values(_walk_freeform(mask_sensitive_fields(data, LOG_SECRET_FIELDS)), values)
+    return _mask_values(_walk_ntp_keys(_walk_freeform(mask_sensitive_fields(data, LOG_SECRET_FIELDS))), values)
 
 
 def mask_log_error(message: str, data: Any) -> str:

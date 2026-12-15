@@ -130,7 +130,7 @@ RETURN = r"""
 """
 
 from ansible.module_utils._text import to_bytes
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.nd import NDModule, nd_argument_spec, write_file
 from ansible_collections.cisco.nd.plugins.module_utils.constants import BACKUP_TYPE
 
