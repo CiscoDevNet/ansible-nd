@@ -486,14 +486,14 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                     or (expected_total is not None and total != expected_total)
                     or (remaining and not links)
                 ):
-                    raise ValueError("AI eBGP interface removal requires complete fabric link pagination")
+                    raise ValueError("AI VXLAN EVPN interface removal requires complete fabric link pagination")
                 expected_total = total
             links = links if isinstance(links, list) else []
             for link in links:
                 if include_discovered:
                     link_id = link.get("linkId") if isinstance(link, dict) else None
                     if not isinstance(link_id, str) or not link_id.strip() or link_id in seen_links:
-                        raise ValueError("AI eBGP interface removal requires unique fabric link identities")
+                        raise ValueError("AI VXLAN EVPN interface removal requires unique fabric link identities")
                     seen_links.add(link_id)
                 elif not isinstance(link, dict) or not (link.get("configData") or {}).get("policyType"):
                     continue
@@ -505,7 +505,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                             interface_name = normalize_ethernet_interface_name(interface_name)
                         endpoints[(switch_id, interface_name.lower())] = link
                     elif include_discovered:
-                        raise ValueError("AI eBGP interface removal requires exact fabric link endpoints")
+                        raise ValueError("AI VXLAN EVPN interface removal requires exact fabric link endpoints")
             if not links or not isinstance(remaining, int) or remaining <= 0:
                 break
             offset += len(links)
@@ -2398,7 +2398,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 return False
             name = existing_data.get("interfaceName")
             if not isinstance(name, str) or not name:
-                raise RuntimeError("AI eBGP reset replay needs an exact interface identity")
+                raise RuntimeError("AI VXLAN EVPN reset replay needs an exact interface identity")
             if not self.rest_send.check_mode:
                 self.verify_ai_ebgp_resets([(name, switch_id)])
             return True
@@ -3005,10 +3005,10 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             or any(policy.get(field) not in (None, "") for field in ("extraConfig", "qosPolicy", "queuingPolicy"))
             or any(policy.get(field) is not None and policy[field] is not False and policy[field] != "false" for field in ("qos", "pfc", "ptp"))
         ):
-            raise RuntimeError(f"AI eBGP Ethernet reset has no safe standalone policy for {switch_id}/{interface_name}")
+            raise RuntimeError(f"AI VXLAN EVPN Ethernet reset has no safe standalone policy for {switch_id}/{interface_name}")
 
         if (switch_id, interface_name.casefold()) in self._fabric_link_endpoints(include_discovered=True):
-            raise RuntimeError(f"AI eBGP Ethernet reset cannot change the observed fabric link endpoint {switch_id}/{interface_name}")
+            raise RuntimeError(f"AI VXLAN EVPN Ethernet reset cannot change the observed fabric link endpoint {switch_id}/{interface_name}")
 
     def _ai_ebgp_reset_preview_rows(self, switch_ids: set[str]) -> dict[str, dict]:
         """Recompute only the reset switches; accept a reciprocal peer with no commands."""
@@ -3016,22 +3016,22 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         preview = self._request(path=path, verb=HttpVerbEnum.POST, data={"switchIds": sorted(switch_ids)})
         rows = preview.get("items") if isinstance(preview, dict) else None
         if not isinstance(rows, list):
-            raise RuntimeError("AI eBGP Ethernet reset preview lacks switch results")
+            raise RuntimeError("AI VXLAN EVPN Ethernet reset preview lacks switch results")
         verified = {}
         for row in rows:
             if not isinstance(row, dict):
-                raise RuntimeError("AI eBGP Ethernet reset preview contains a malformed switch result")
+                raise RuntimeError("AI VXLAN EVPN Ethernet reset preview contains a malformed switch result")
             switch_id = row.get("switchId")
             if not isinstance(switch_id, str) or switch_id in verified or row.get("fabricName") != self.fabric_name:
-                raise RuntimeError("AI eBGP Ethernet reset preview contains an ambiguous switch identity")
+                raise RuntimeError("AI VXLAN EVPN Ethernet reset preview contains an ambiguous switch identity")
             record = self.fabric_context.get_switch_record(switch_id) or {}
             if row.get("switchIp") != record.get("fabricManagementIp") or not record.get("fabricManagementIp"):
-                raise RuntimeError(f"AI eBGP Ethernet reset preview changed the identity of {switch_id}")
+                raise RuntimeError(f"AI VXLAN EVPN Ethernet reset preview changed the identity of {switch_id}")
             if row.get("status") not in {"inSync", "outOfSync"} or any(
                 not isinstance(row.get(field), list) or not all(isinstance(line, str) for line in row[field])
                 for field in ("runningConfigs", "expectedConfigs", "pendingConfigs")
             ):
-                raise RuntimeError(f"AI eBGP Ethernet reset preview is incomplete for {switch_id}")
+                raise RuntimeError(f"AI VXLAN EVPN Ethernet reset preview is incomplete for {switch_id}")
             if switch_id not in switch_ids:
                 peer = (record.get("vpcData") or {}).get("peerSwitchId")
                 peer_record = self.fabric_context.get_switch_record(peer) if isinstance(peer, str) else None
@@ -3043,10 +3043,10 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                     or row["status"] != "inSync"
                     or row["pendingConfigs"]
                 ):
-                    raise RuntimeError(f"AI eBGP Ethernet reset preview contains unexpected switch {switch_id}")
+                    raise RuntimeError(f"AI VXLAN EVPN Ethernet reset preview contains unexpected switch {switch_id}")
             verified[switch_id] = row
         if not switch_ids <= set(verified):
-            raise RuntimeError("AI eBGP Ethernet reset preview omitted a target switch")
+            raise RuntimeError("AI VXLAN EVPN Ethernet reset preview omitted a target switch")
         return verified
 
     def verify_ai_ebgp_resets(
@@ -3073,7 +3073,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 or target is None
                 or not matches_ai_ebgp_reset(current, target, retired_channel_id=retired_channel_id)
             ):
-                raise RuntimeError(f"AI eBGP Ethernet reset did not reach the exact configured default for {switch_id}/{name}")
+                raise RuntimeError(f"AI VXLAN EVPN Ethernet reset did not reach the exact configured default for {switch_id}/{name}")
             self._require_ai_ebgp_reset_source(name, switch_id, current)
             staged[name, switch_id] = (target[0], retired_channel_id)
 
@@ -3088,20 +3088,20 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 line for line in running if line.startswith(("switchport trunk ", "switchport access vlan ", "switchport mode trunk")) and line not in expected
             ]
             if not expected or "switchport mode trunk" in expected or any(f"no {line}" not in pending for line in removed_switching):
-                raise RuntimeError(f"AI eBGP Ethernet reset preview still carries old switchport intent for {switch_id}/{name}")
+                raise RuntimeError(f"AI VXLAN EVPN Ethernet reset preview still carries old switchport intent for {switch_id}/{name}")
             if mode == "access" and "switchport mode access" not in expected:
-                raise RuntimeError(f"AI eBGP access reset preview lacks access mode for {switch_id}/{name}")
+                raise RuntimeError(f"AI VXLAN EVPN access reset preview lacks access mode for {switch_id}/{name}")
             if mode == "routed" and any(line.startswith("switchport") for line in expected):
-                raise RuntimeError(f"AI eBGP routed reset preview contains Layer 2 configuration for {switch_id}/{name}")
+                raise RuntimeError(f"AI VXLAN EVPN routed reset preview contains Layer 2 configuration for {switch_id}/{name}")
             if retired_channel_id is not None:
                 if any(line.startswith("channel-group ") for line in expected):
-                    raise RuntimeError(f"AI eBGP retirement preview still assigns a channel group to {switch_id}/{name}")
+                    raise RuntimeError(f"AI VXLAN EVPN retirement preview still assigns a channel group to {switch_id}/{name}")
                 for line in running:
                     if not line.startswith("channel-group "):
                         continue
                     old_membership = re.fullmatch(rf"channel-group {retired_channel_id} mode (active|passive|on)", line)
                     if old_membership is None or f"no channel-group {retired_channel_id} force mode {old_membership[1]}" not in pending:
-                        raise RuntimeError(f"AI eBGP retirement preview does not remove the old channel group from {switch_id}/{name}")
+                        raise RuntimeError(f"AI VXLAN EVPN retirement preview does not remove the old channel group from {switch_id}/{name}")
 
     def _reset_interfaces(self) -> list[ResponseType]:
         """

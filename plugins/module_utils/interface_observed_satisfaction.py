@@ -144,7 +144,7 @@ def observed_satisfaction(*, params, plan, snapshot, rest_send_factory, check_mo
             raise ValueError("Nonempty exact resources required")
         raw_inventory = snapshot.clean_interfaces_by_switch
         if getattr(plan, "ai_ebgp_reset_replays", ()):
-            raise ValueError("AI eBGP reset replay requires fresh switch preview")
+            raise ValueError("AI VXLAN EVPN reset replay requires fresh switch preview")
         context = snapshot.fabric_context
         membership = None
         parents_checked = set()

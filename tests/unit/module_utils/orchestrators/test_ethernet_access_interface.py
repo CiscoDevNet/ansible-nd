@@ -141,7 +141,8 @@ def test_absent_access_delete_cannot_replay_configured_foreign_trunk(monkeypatch
 
 
 @pytest.mark.parametrize("outcome", ["reset", "stale_trunk", "fabric_link", "retired", "stale_membership", "different_channel"])
-def test_ai_ebgp_reset_waits_for_scoped_preview_after_typed_put(monkeypatch, outcome) -> None:
+@pytest.mark.parametrize("fabric_type", ["aimlVxlanEbgp", "aimlVxlanIbgp"])
+def test_ai_vxlan_reset_waits_for_scoped_preview_after_typed_put(monkeypatch, fabric_type, outcome) -> None:
     """An accepted typed reset cannot deploy until the preview removes stale trunk configuration."""
     interface_name, switch_id, switch_ip = "Ethernet1/40", "FDO12345ABC", "192.0.2.10"
     orchestrator = _build_orchestrator(ResponseGenerator(iter(())))
@@ -153,12 +154,12 @@ def test_ai_ebgp_reset_waits_for_scoped_preview_after_typed_put(monkeypatch, out
             "switchId": switch_id,
             "fabricManagementIp": switch_ip,
             "fabricName": "fabric_1",
-            "fabricType": "aimlVxlanEbgp",
+            "fabricType": fabric_type,
             "switchRole": "leaf",
             "additionalData": {"platformType": "nx-os"},
         }
     }
-    context._fabric_details = {"name": "fabric_1", "management": {"type": "aimlVxlanEbgp", "l2HostInterfaceMtu": 9216}}
+    context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "l2HostInterfaceMtu": 9216}}
     current = {
         "interfaceName": interface_name,
         "interfaceType": "ethernet",

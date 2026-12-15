@@ -1,7 +1,7 @@
 # Copyright: (c) 2026, Mike Wiebe (@mikewiebe)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Verified NX-OS host port defaults for standalone AI eBGP resets."""
+"""Verified NX-OS host port defaults for standalone AI VXLAN EVPN resets."""
 
 from __future__ import annotations
 
@@ -12,19 +12,24 @@ from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import Fab
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_access_interface import EthernetAccessPolicyModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_routed_interface import NexusEthernetRoutedPolicyModel
 
-_AI_EBGP = "aimlVxlanEbgp"
+_AI_VXLAN_FABRIC_TYPES = ("aimlVxlanIbgp", "aimlVxlanEbgp")
 _AI_ACCESS_ROLES = frozenset({"leaf", "tor"})
 _AI_ROUTED_ROLES = frozenset({"spine", "border", "borderGateway"})
 
 ResetTarget = tuple[str, dict[str, Any]]
 
 
+def is_ai_vxlan_fabric_type(fabric_type: object) -> bool:
+    """Return whether the controller reports one of the two AI VXLAN EVPN fabric types."""
+    return fabric_type in _AI_VXLAN_FABRIC_TYPES
+
+
 def ai_ebgp_reset_target(context: FabricContext, switch_id: str) -> ResetTarget | None:
     """Resolve the reset from verified fabric and switch inventory."""
     switch = context.get_switch_record(switch_id)
-    if not isinstance(switch, Mapping) or switch.get("fabricType") != _AI_EBGP:
-        if context.get_cached_fabric_type() == _AI_EBGP:
-            raise RuntimeError(f"AI eBGP Ethernet reset needs a verified same-fabric NX-OS switch identity for {switch_id}")
+    if not isinstance(switch, Mapping) or not is_ai_vxlan_fabric_type(switch.get("fabricType")):
+        if is_ai_vxlan_fabric_type(context.get_cached_fabric_type()):
+            raise RuntimeError(f"AI VXLAN EVPN Ethernet reset needs a verified same-fabric NX-OS switch identity for {switch_id}")
         return None
 
     details = context.fabric_details
@@ -38,9 +43,9 @@ def ai_ebgp_reset_target(context: FabricContext, switch_id: str) -> ResetTarget 
         or additional.get("platformType") != "nx-os"
         or not isinstance(management, Mapping)
         or details.get("name") != context.fabric_name
-        or management.get("type") != _AI_EBGP
+        or management.get("type") != switch.get("fabricType")
     ):
-        raise RuntimeError(f"AI eBGP Ethernet reset needs a verified same-fabric NX-OS switch identity for {switch_id}")
+        raise RuntimeError(f"AI VXLAN EVPN Ethernet reset needs a verified same-fabric NX-OS switch identity for {switch_id}")
     return ai_ebgp_reset_policy(switch, management)
 
 
@@ -48,17 +53,18 @@ def ai_ebgp_reset_policy(switch: Mapping, management: Mapping) -> ResetTarget:
     """Select the policy after the caller has verified the fabric and switch identity."""
     role = switch.get("switchRole")
     switch_id = switch.get("switchId")
-    if switch.get("fabricType") != _AI_EBGP or management.get("type") != _AI_EBGP:
-        raise RuntimeError(f"AI eBGP Ethernet reset policy needs AI eBGP fabric authority for {switch_id}")
+    fabric_type = management.get("type")
+    if not is_ai_vxlan_fabric_type(fabric_type) or switch.get("fabricType") != fabric_type:
+        raise RuntimeError(f"AI VXLAN EVPN Ethernet reset policy needs AI VXLAN EVPN fabric authority for {switch_id}")
     if not isinstance(role, str) or role not in _AI_ACCESS_ROLES | _AI_ROUTED_ROLES:
-        raise RuntimeError(f"AI eBGP Ethernet reset is not qualified for switch role {role!r} on {switch_id}")
-    # The qualified AI eBGP fabric uses an enabled host default and 9216-byte
-    # MTU. Keep custom settings outside this reset contract until verified.
+        raise RuntimeError(f"AI VXLAN EVPN Ethernet reset is not qualified for switch role {role!r} on {switch_id}")
+    # Use the same enabled host and 9216-byte MTU reset policy for both AI VXLAN EVPN variants.
+    # Reject overrides until the corresponding reset has been verified.
     if management.get("hostInterfaceAdminState", True) is not True:
-        raise RuntimeError(f"AI eBGP Ethernet reset on {switch_id} needs the qualified enabled host interface default")
+        raise RuntimeError(f"AI VXLAN EVPN Ethernet reset on {switch_id} needs the qualified enabled host interface default")
     if role in _AI_ACCESS_ROLES:
         if not _matches_default_value(management.get("l2HostInterfaceMtu"), 9216):
-            raise RuntimeError(f"AI eBGP Ethernet reset on {switch_id} needs the qualified 9216-byte host MTU")
+            raise RuntimeError(f"AI VXLAN EVPN Ethernet reset on {switch_id} needs the qualified 9216-byte host MTU")
         return "access", {
             "policyType": "accessHost",
             "adminState": True,
@@ -71,7 +77,7 @@ def ai_ebgp_reset_policy(switch: Mapping, management: Mapping) -> ResetTarget:
             "speed": "auto",
         }
     if not _matches_default_value(management.get("fabricMtu"), 9216):
-        raise RuntimeError(f"AI eBGP Ethernet reset on {switch_id} needs the qualified 9216-byte fabric MTU")
+        raise RuntimeError(f"AI VXLAN EVPN Ethernet reset on {switch_id} needs the qualified 9216-byte fabric MTU")
     return "routed", {"policyType": "routedHost", "adminState": True, "mtu": 9216, "netflow": False, "speed": "auto"}
 
 
