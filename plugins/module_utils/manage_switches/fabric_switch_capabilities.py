@@ -29,7 +29,9 @@ class FabricSwitchCapability:
     platform_types: frozenset[PlatformType]
     roles: frozenset[SwitchRole]
     preserve_config_values: frozenset[bool]
+    default_preserve_config: bool
     roles_by_platform: dict[PlatformType, frozenset[SwitchRole]] | None = None
+    roles_by_preserve_config: dict[bool, frozenset[SwitchRole]] | None = None
 
 
 ROUTED_ROLES = frozenset(
@@ -89,6 +91,33 @@ AI_VXLAN_ROLES = frozenset(
     }
 )
 
+DATA_CENTER_VXLAN_IBGP_GREENFIELD_ROLES = frozenset(
+    {
+        SwitchRole.LEAF,
+        SwitchRole.SPINE,
+        SwitchRole.BORDER,
+        SwitchRole.BORDER_SPINE,
+        SwitchRole.BORDER_GATEWAY,
+        SwitchRole.BORDER_GATEWAY_SPINE,
+        SwitchRole.SUPER_SPINE,
+        SwitchRole.BORDER_SUPER_SPINE,
+        SwitchRole.BORDER_GATEWAY_SUPER_SPINE,
+        SwitchRole.TOR,
+    }
+)
+
+SUPER_SPINE_ROLES = frozenset(
+    {
+        SwitchRole.SUPER_SPINE,
+        SwitchRole.BORDER_SUPER_SPINE,
+        SwitchRole.BORDER_GATEWAY_SUPER_SPINE,
+    }
+)
+
+DATA_CENTER_VXLAN_IBGP_BROWNFIELD_ROLES = DATA_CENTER_VXLAN_IBGP_GREENFIELD_ROLES - SUPER_SPINE_ROLES
+
+AI_VXLAN_IBGP_BROWNFIELD_ROLES = (AI_VXLAN_ROLES - SUPER_SPINE_ROLES - {SwitchRole.TOR}) | {SwitchRole.BORDER_SPINE}
+
 IPFM_ROLES = frozenset({SwitchRole.LEAF, SwitchRole.SPINE, SwitchRole.TIER2_LEAF})
 
 FABRIC_SWITCH_CAPABILITY_MATRIX = (
@@ -98,6 +127,7 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS}),
         roles=ROUTED_ROLES,
         preserve_config_values=frozenset({False}),
+        default_preserve_config=False,
     ),
     FabricSwitchCapability(
         family="External",
@@ -105,13 +135,19 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS, PlatformType.IOS_XE, PlatformType.IOS_XR, PlatformType.OTHER}),
         roles=BROAD_FABRIC_ROLES,
         preserve_config_values=frozenset({True}),
+        default_preserve_config=True,
     ),
     FabricSwitchCapability(
         family="Data Center VXLAN iBGP",
         fabric_types=frozenset({"vxlanibgp"}),
         platform_types=frozenset({PlatformType.NX_OS}),
-        roles=BROAD_FABRIC_ROLES,
+        roles=DATA_CENTER_VXLAN_IBGP_GREENFIELD_ROLES,
         preserve_config_values=frozenset({False, True}),
+        default_preserve_config=False,
+        roles_by_preserve_config={
+            False: DATA_CENTER_VXLAN_IBGP_GREENFIELD_ROLES,
+            True: DATA_CENTER_VXLAN_IBGP_BROWNFIELD_ROLES,
+        },
     ),
     FabricSwitchCapability(
         family="Data Center VXLAN eBGP",
@@ -119,6 +155,7 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS}),
         roles=BROAD_FABRIC_ROLES,
         preserve_config_values=frozenset({False}),
+        default_preserve_config=False,
     ),
     FabricSwitchCapability(
         family="Campus VXLAN",
@@ -126,6 +163,7 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS, PlatformType.IOS_XE}),
         roles=CAMPUS_VXLAN_ROLES,
         preserve_config_values=frozenset({False}),
+        default_preserve_config=False,
         roles_by_platform={
             PlatformType.IOS_XE: CAMPUS_VXLAN_IOS_XE_ROLES,
             PlatformType.NX_OS: CAMPUS_VXLAN_NX_OS_ROLES,
@@ -137,13 +175,19 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS}),
         roles=ENHANCED_CLASSIC_LAN_ROLES,
         preserve_config_values=frozenset({False, True}),
+        default_preserve_config=False,
     ),
     FabricSwitchCapability(
         family="AI VXLAN iBGP",
         fabric_types=frozenset({"aimlvxlanibgp"}),
         platform_types=frozenset({PlatformType.NX_OS}),
-        roles=AI_VXLAN_ROLES,
+        roles=AI_VXLAN_ROLES | AI_VXLAN_IBGP_BROWNFIELD_ROLES,
         preserve_config_values=frozenset({False, True}),
+        default_preserve_config=True,
+        roles_by_preserve_config={
+            False: AI_VXLAN_ROLES,
+            True: AI_VXLAN_IBGP_BROWNFIELD_ROLES,
+        },
     ),
     FabricSwitchCapability(
         family="AI VXLAN eBGP",
@@ -151,6 +195,7 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS}),
         roles=AI_VXLAN_ROLES,
         preserve_config_values=frozenset({False}),
+        default_preserve_config=False,
     ),
     FabricSwitchCapability(
         family="AI Routed",
@@ -158,6 +203,7 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS}),
         roles=ROUTED_ROLES,
         preserve_config_values=frozenset({False}),
+        default_preserve_config=False,
     ),
     FabricSwitchCapability(
         family="IPFM",
@@ -165,6 +211,7 @@ FABRIC_SWITCH_CAPABILITY_MATRIX = (
         platform_types=frozenset({PlatformType.NX_OS}),
         roles=IPFM_ROLES,
         preserve_config_values=frozenset({False}),
+        default_preserve_config=False,
     ),
 )
 
@@ -182,6 +229,9 @@ SUPPORTED_SWITCH_ONBOARDING_FABRIC_TYPES = frozenset(
         "vxlancampus",
         "external",
         "externalconnectivity",
+        "aimlvxlanibgp",
+        "aimlvxlanebgp",
+        "aimlrouted",
     }
 )
 
@@ -201,11 +251,18 @@ def _enum_value(value: Any) -> str:
     return value.value if hasattr(value, "value") else str(value)
 
 
-def _supported_roles_for_platform(capability: FabricSwitchCapability, platform_type: PlatformType, controller_version: str | None) -> frozenset[SwitchRole]:
-    """Return supported roles for the supplied platform within a fabric family."""
-    if capability.roles_by_platform is None:
-        return capability.roles
-    roles = capability.roles_by_platform.get(platform_type, capability.roles)
+def _supported_roles_for_config(
+    capability: FabricSwitchCapability,
+    platform_type: PlatformType,
+    preserve_config: bool,
+    controller_version: str | None,
+) -> frozenset[SwitchRole]:
+    """Return supported roles for the supplied platform and preservation mode."""
+    roles = capability.roles
+    if capability.roles_by_platform is not None:
+        roles &= capability.roles_by_platform.get(platform_type, capability.roles)
+    if capability.roles_by_preserve_config is not None:
+        roles &= capability.roles_by_preserve_config.get(preserve_config, capability.roles)
     if capability.family == "Campus VXLAN" and platform_type == PlatformType.IOS_XE:
         try:
             release = tuple(int(part) for part in (controller_version or "").split(".")[:3])
@@ -217,8 +274,8 @@ def _supported_roles_for_platform(capability: FabricSwitchCapability, platform_t
 
 
 def _resolve_preserve_config(capability: FabricSwitchCapability, preserve_config: bool | None) -> bool:
-    """Default to false unless the fabric requires preservation; retain explicit input."""
-    return False not in capability.preserve_config_values if preserve_config is None else preserve_config
+    """Return explicit preserve_config or the fabric-derived default."""
+    return capability.default_preserve_config if preserve_config is None else preserve_config
 
 
 def _resolve_platform_type(platform_type: PlatformType | None) -> PlatformType:
@@ -285,26 +342,30 @@ def validate_switch_configs_for_fabric_type(
         cfg.platform_type = _resolve_platform_type(cfg.platform_type)
         platform_type = cfg.platform_type
         role = SwitchRole.normalize(cfg.role) if cfg.role else None
+        cfg.preserve_config = _resolve_preserve_config(capability, cfg.preserve_config)
         if platform_type not in capability.platform_types:
             errors.append(
                 f"{prefix}: platform_type '{_enum_value(cfg.platform_type)}' is not supported for {capability.family} fabric "
                 f"'{fabric_name}' (type '{fabric_type}'). Supported platform_type values: {_enum_values(capability.platform_types)}."
             )
-        supported_roles = _supported_roles_for_platform(capability, platform_type, controller_version)
+        if cfg.preserve_config not in capability.preserve_config_values:
+            errors.append(
+                f"{prefix}: preserve_config '{str(cfg.preserve_config).lower()}' is not supported for {capability.family} fabric "
+                f"'{fabric_name}' (type '{fabric_type}'). Supported preserve_config values: {_bool_values(capability.preserve_config_values)}."
+            )
+        supported_roles = _supported_roles_for_config(capability, platform_type, cfg.preserve_config, controller_version)
         if role is not None and role not in supported_roles:
             role_display = _enum_value(cfg.role) if cfg.role else "<unspecified>"
             release_detail = ""
             if capability.family == "Campus VXLAN" and platform_type == PlatformType.IOS_XE and role == SwitchRole.BORDER_SPINE:
                 release_detail = f" IOS-XE borderSpine requires ND 4.3.1 or later (detected: {controller_version or 'unknown'})."
+            preserve_detail = ""
+            if capability.roles_by_preserve_config is not None:
+                preserve_detail = f" with preserve_config '{str(cfg.preserve_config).lower()}'"
             errors.append(
                 f"{prefix}: role '{role_display}' is not supported for platform_type '{_enum_value(cfg.platform_type)}' in "
-                f"{capability.family} fabric '{fabric_name}' (type '{fabric_type}'). Supported role values: {_enum_values(supported_roles)}.{release_detail}"
-            )
-        cfg.preserve_config = _resolve_preserve_config(capability, cfg.preserve_config)
-        if cfg.preserve_config not in capability.preserve_config_values:
-            errors.append(
-                f"{prefix}: preserve_config '{str(cfg.preserve_config).lower()}' is not supported for {capability.family} fabric "
-                f"'{fabric_name}' (type '{fabric_type}'). Supported preserve_config values: {_bool_values(capability.preserve_config_values)}."
+                f"{capability.family} fabric '{fabric_name}' (type '{fabric_type}'){preserve_detail}. "
+                f"Supported role values: {_enum_values(supported_roles)}.{release_detail}"
             )
 
     if errors:
