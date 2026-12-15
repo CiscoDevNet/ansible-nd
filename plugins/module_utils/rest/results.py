@@ -26,6 +26,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
     ValidationError,
     field_validator,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.rest.read_history import compact_consumed_get_response
 
@@ -517,7 +518,7 @@ class Results:
 
         msg = f"{self.class_name}.{method_name}: "
         msg += f"ENTERED: action={self._current.action}, "
-        msg += f"result_current={self._current.result}"
+        msg += f"result_current={mask_log_fields(self._current.result, self._current.payload, self._current.response)}"
         self.log.debug(msg)
 
         # Increment sequence number
@@ -543,7 +544,7 @@ class Results:
         else:
             msg = f"{self.class_name}.{method_name}: "
             msg += "result['success'] is not a boolean. "
-            msg += f"result={self._current.result}. "
+            msg += f"result={mask_log_fields(self._current.result, self._current.payload, self._current.response)}. "
             msg += "Setting failed=False."
             self.log.debug(msg)
             failed = False

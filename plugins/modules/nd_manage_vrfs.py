@@ -419,6 +419,7 @@ options:
           - VRF-Lite BGP neighbour password as a 4-32 character hexadecimal string.
           - Requires C(bgp_passwd_encrypt), or inherits the existing key type on a sparse standalone C(merged) update.
           - Not applicable on parent fabrics.
+          - Passwords are masked in module results and are not replayable from gathered output.
         type: str
       bgp_passwd_encrypt:
         description:
@@ -1020,7 +1021,7 @@ api_metadata:
 
 import logging
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.argument_spec import config_actions_spec
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.policies import RESOURCE_CONFIG_ACTIONS

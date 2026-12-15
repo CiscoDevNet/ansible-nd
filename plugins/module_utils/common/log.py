@@ -6,13 +6,21 @@ from __future__ import absolute_import, division, print_function
 
 import json
 import logging
+import traceback
 from enum import Enum
 from logging.config import dictConfig
 from os import environ
 from typing import TYPE_CHECKING, Optional
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_error
+
 if TYPE_CHECKING:
     from ansible.module_utils.basic import AnsibleModule
+
+
+def log_masked_exception(logger: logging.Logger, message: str, data) -> None:
+    """Log the active traceback without registered secret values from data."""
+    logger.error("%s", mask_log_error(f"{message}\n{traceback.format_exc()}", data))
 
 
 class ValidLogHandlers(str, Enum):

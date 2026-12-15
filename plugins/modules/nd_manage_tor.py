@@ -310,7 +310,7 @@ msg:
   sample: "Switch resolution failed: Could not resolve management IP 192.0.2.10 in fabric nac-tme-fabric"
 """
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.nd_output import NDOutput

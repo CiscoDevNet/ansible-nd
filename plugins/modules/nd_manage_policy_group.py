@@ -401,11 +401,12 @@ RETURN = r"""
 
 import logging
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import (
     NDStateMachineError,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.common.log import Log
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     require_pydantic,
 )
@@ -1396,16 +1397,16 @@ def main():
         module.exit_json(**result)
 
     except NDStateMachineError as e:
-        log.error("State machine error: %s", str(e))
+        log.error("State machine error: %s", mask_log_fields(str(e), module.params))
         module.fail_json(msg=str(e))
 
     except Exception as e:
         import traceback
 
         tb_str = traceback.format_exc()
-        log.error("Unexpected error during module execution: %s", str(e))
+        log.error("Unexpected error during module execution: %s", mask_log_fields(str(e), module.params))
         log.error("Error type: %s", e.__class__.__name__)
-        log.error("Traceback:\n%s", tb_str)
+        log.error("Traceback:\n%s", mask_log_fields(tb_str, module.params))
 
         fail_kwargs = {}
         if module.params.get("output_level") == "debug":

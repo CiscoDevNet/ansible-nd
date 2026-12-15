@@ -72,6 +72,7 @@ import copy
 import logging
 from typing import Any, Optional
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.response_validation import ResponseValidationStrategy
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_strategies.nd_v1_strategy import NdV1Strategy
@@ -314,7 +315,7 @@ class ResponseHandler:
         """
         method_name = "commit"
         msg = f"{self.class_name}.{method_name}: "
-        msg += f"response {self.response}, verb {self.verb}"
+        msg += f"response status {self.response.get('RETURN_CODE')}, verb {self.verb}"
         self.log.debug(msg)
         self._handle_response()
 
@@ -349,12 +350,12 @@ class ResponseHandler:
         if value.get("MESSAGE", None) is None:
             msg = f"{self.class_name}.{method_name}: "
             msg += "response must have a MESSAGE key. "
-            msg += f"Got: {value}."
+            msg += f"Got: {mask_log_fields(value)}."
             raise ValueError(msg)
         if value.get("RETURN_CODE", None) is None:
             msg = f"{self.class_name}.{method_name}: "
             msg += "response must have a RETURN_CODE key. "
-            msg += f"Got: {value}."
+            msg += f"Got: {mask_log_fields(value)}."
             raise ValueError(msg)
         self._response = value
 

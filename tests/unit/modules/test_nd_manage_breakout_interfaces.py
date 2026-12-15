@@ -10,6 +10,7 @@ from copy import deepcopy
 
 import pytest
 import yaml
+from ansible.module_utils import basic as ansible_basic
 from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
@@ -102,6 +103,22 @@ class _Module:
 
     def fail_json(self, **result):
         raise _Fail(result)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_finish_masks_credentials_in_success_and_failure_results(monkeypatch, capsys, failed):
+    args = {"password": "input-secret", "output_level": "normal"}
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
+    module = module_under_test.AnsibleModule(argument_spec={"password": {"type": "str", "no_log": True}, "output_level": {"type": "str"}})
+    report = {"changed": False, "failed": failed, "msg": "response for input-secret", "api_outcomes": [{"password": "controller-secret"}]}
+
+    with pytest.raises(SystemExit):
+        module_under_test._finish(module, report)
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["msg"] == "response for ********"
+    assert result["api_outcomes"][0]["password"] == "********"
+    assert report["api_outcomes"][0]["password"] == "controller-secret"
 
 
 def _harness(monkeypatch, params=None, output=None, check_mode=False, error=None, verbosity=0):

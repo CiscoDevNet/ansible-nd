@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from time import sleep
 from typing import Any, ClassVar
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import log_masked_exception
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     Field,
 )
@@ -2770,7 +2771,7 @@ def finalize_accepted_intent(
     try:
         deployed = orchestrator.deploy_accepted_mutations()
     except Exception as deploy_error:  # pylint: disable=broad-except
-        module_log.exception("Failure-path deploy of accepted mutations failed")
+        log_masked_exception(module_log, "Failure-path deploy of accepted mutations failed", orchestrator.rest_send.params)
         return f" NOTE: the controller accepted some interface changes before the failure and deploying them also failed; they remain staged: {deploy_error}"
     if not deployed:
         return ""
