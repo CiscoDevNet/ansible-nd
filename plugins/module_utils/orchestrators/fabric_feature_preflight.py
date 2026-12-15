@@ -15,6 +15,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.en
 )
 
 _DC_VXLAN_TYPES = frozenset({"vxlanIbgp", "vxlanEbgp"})
+_AI_VXLAN_TYPES = frozenset({"aimlVxlanIbgp", "aimlVxlanEbgp"})
 _CAMPUS_TYPE = "vxlanCampus"
 _PVLAN_TYPES = frozenset(
     {
@@ -63,7 +64,8 @@ def validate_fabric_features(
         if management.get("privateVlan") is not True:
             raise ValueError(f"{prefix}: vlan_network_type '{vlan_type}' requires private VLAN to be enabled in fabric settings.")
 
-    if fabric_type in _DC_VXLAN_TYPES | {_CAMPUS_TYPE}:
+    ai_vxlan_network = resource == "Network" and fabric_type in _AI_VXLAN_TYPES
+    if fabric_type in _DC_VXLAN_TYPES | {_CAMPUS_TYPE} or ai_vxlan_network:
         if (
             standalone_vrf
             and resource == "VRF"

@@ -459,11 +459,10 @@ class VrfWorkflowCoordinator:
             current_core = current.core_data if current is not None and isinstance(current.core_data, dict) else {}
             if "redist_direct_rmap" in entry and "v6_redist_direct_rmap" not in entry and (state != "merged" or "v6VrfRouteMap" not in current_core):
                 proposed.core_data = {**core, "v6VrfRouteMap": entry["redist_direct_rmap"]}
-            if proposed.vrf_type not in VXLAN_VRF_TYPES:
-                continue
 
             if (
-                state != "merged"
+                proposed.vrf_type in VXLAN_VRF_TYPES
+                and state != "merged"
                 and current is not None
                 and "default_security_group_tag" not in entry
                 and proposed.default_security_action in ("enforcedPermit", "enforcedDeny")
@@ -483,7 +482,11 @@ class VrfWorkflowCoordinator:
             public = {key: value for key, value in public.items() if key in public_fields}
             if "bgp_password" not in public and "bgp_passwd_encrypt" not in entry:
                 public.pop("bgp_passwd_encrypt", None)
-            VrfConfigModel.from_config(public, context={"state": state})
+            validation_context: dict[str, Any] = {"state": state}
+            if state == "merged" and current is not None and proposed.vrf_type in AI_VXLAN_VRF_TYPES:
+                # Earlier AI writes could leave invalid dependencies in ND; unrelated edits must not trip them.
+                validation_context["dependency_fields"] = set(entry)
+            VrfConfigModel.from_config(public, context=validation_context)
 
     @classmethod
     def _validate_child_vrf_intent(cls, sm: NDStateMachine, entries: list[dict], state: str, strategy: BaseVrfStrategy) -> None:

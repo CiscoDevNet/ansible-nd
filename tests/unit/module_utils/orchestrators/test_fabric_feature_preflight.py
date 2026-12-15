@@ -53,14 +53,17 @@ def test_pvlan_requires_enabled_dc_fabric(vlan_type, fabric_type):
         validate_fabric_features(details, config, "Network", 0, "FAB")
 
 
-@pytest.mark.parametrize("fabric_type", ["vxlanCampus", "externalConnectivity", "unknown"])
+@pytest.mark.parametrize("fabric_type", ["vxlanCampus", "aimlVxlanIbgp", "aimlVxlanEbgp", "externalConnectivity", "unknown"])
 def test_pvlan_rejects_non_dc_fabrics(fabric_type):
     with pytest.raises(ValueError, match="supported only on Data Center VXLAN"):
         validate_fabric_features(_details(fabric_type), {"vlan_network_type": "primary"}, "Network", 2, "FAB")
 
 
-@pytest.mark.parametrize("resource", ["Network", "VRF"])
-@pytest.mark.parametrize("fabric_type", ["vxlanIbgp", "vxlanEbgp", "vxlanCampus"])
+@pytest.mark.parametrize(
+    "resource,fabric_type",
+    [(resource, fabric_type) for resource in ("Network", "VRF") for fabric_type in ("vxlanIbgp", "vxlanEbgp", "vxlanCampus")]
+    + [("Network", "aimlVxlanIbgp"), ("Network", "aimlVxlanEbgp")],
+)
 @pytest.mark.parametrize(
     "feature,flag,description",
     [
@@ -79,6 +82,17 @@ def test_affirmative_features_require_fabric_settings(resource, fabric_type, fea
     del target[flag]
     with pytest.raises(ValueError, match="cannot verify"):
         validate_fabric_features(details, config, resource, 1, "FAB")
+
+
+@pytest.mark.parametrize("fabric_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
+def test_ai_vxlan_fabric_preflight_does_not_extend_to_vrfs(fabric_type):
+    validate_fabric_features(
+        _details(fabric_type, trm=False, netflow=False),
+        {"trm_enable": True, "netflow_enable": True},
+        "VRF",
+        0,
+        "FAB",
+    )
 
 
 def test_disabled_and_unproven_features_are_not_blocked():
