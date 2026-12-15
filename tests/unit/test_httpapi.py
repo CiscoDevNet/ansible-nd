@@ -100,3 +100,27 @@ def test_custom_file_key_uses_optional_extension_and_content_type(tmp_path):
     assert parts[0].get_filename() == "metadata.tar.gz"
     assert parts[0].get_content_type() == "application/x-gzip"
     assert parts[0].get_payload(decode=True) == b"bundle"
+
+
+@pytest.mark.parametrize("filename,expected_type", [("metadata.json", "application/json"), ("metadata.unknown-extension", "application/octet-stream")])
+@pytest.mark.parametrize("file_key,remote_path,part_name", [("file", None, "file"), ("inputFile", None, "inputFile"), ("file", "/temp", "name")])
+def test_upload_guesses_file_content_type(tmp_path, filename, expected_type, file_key, remote_path, part_name):
+    from email.parser import BytesParser
+    from email.policy import default
+
+    upload = tmp_path / filename
+    upload.write_bytes(b"bundle")
+    connection = MagicMock()
+    connection.send.return_value = (None, None)
+    httpapi = HttpApi(connection)
+    httpapi._verify_response = MagicMock(return_value={})
+
+    httpapi.send_file_request("POST", "/upload", file=str(upload), file_key=file_key, remote_path=remote_path)
+
+    content_type = connection.send.call_args.kwargs["headers"]["Content-Type"]
+    body = connection.send.call_args.args[1]
+    parsed = BytesParser(policy=default).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+    parts = {part.get_param("name", header="content-disposition"): part for part in parsed.iter_parts()}
+    assert parts[part_name].get_content_type() == expected_type
+    assert parts[part_name].get_filename() == filename
+    assert parts[part_name].get_payload(decode=True) == b"bundle"

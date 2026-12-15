@@ -394,7 +394,7 @@ class HttpApi(HttpApiBase):
             filename = os.path.splitext(os.path.basename(file))[0] + file_ext
         else:
             filename = os.path.basename(file)
-        content_type = file_content_type or mimetypes.guess_type(filename)
+        content_type = file_content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
         try:
             # create data field
