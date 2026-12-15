@@ -312,10 +312,11 @@ class ResponseHandler:
                 -   ``response`` is not set.
                 -   ``verb`` is not set.
         """
-        method_name = "commit"
-        msg = f"{self.class_name}.{method_name}: "
-        msg += f"response {self.response}, verb {self.verb}"
-        self.log.debug(msg)
+        # The controller controls both the body and the reason phrase. The
+        # enclosing RestSend has the redaction context for response details.
+        return_code = self.response.get("RETURN_CODE")
+        status = return_code if isinstance(return_code, int) else "unknown"
+        self.log.debug("%s.commit: RETURN_CODE %s, verb %s", self.class_name, status, self.verb)
         self._handle_response()
 
     @property
@@ -340,22 +341,12 @@ class ResponseHandler:
 
     @response.setter
     def response(self, value: dict[str, Any]) -> None:
-        method_name = "response"
         if not isinstance(value, dict):
-            msg = f"{self.class_name}.{method_name}: "
-            msg += f"{self.class_name}.{method_name} must be a dict. "
-            msg += f"Got {value}."
-            raise TypeError(msg)
+            raise TypeError(f"{self.class_name}.response: response must be a dict. Got {type(value).__name__}.")
         if value.get("MESSAGE", None) is None:
-            msg = f"{self.class_name}.{method_name}: "
-            msg += "response must have a MESSAGE key. "
-            msg += f"Got: {value}."
-            raise ValueError(msg)
+            raise ValueError(f"{self.class_name}.response: response must have a MESSAGE key.")
         if value.get("RETURN_CODE", None) is None:
-            msg = f"{self.class_name}.{method_name}: "
-            msg += "response must have a RETURN_CODE key. "
-            msg += f"Got: {value}."
-            raise ValueError(msg)
+            raise ValueError(f"{self.class_name}.response: response must have a RETURN_CODE key.")
         self._response = value
 
     @property

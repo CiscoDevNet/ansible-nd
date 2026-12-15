@@ -28,6 +28,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
 )
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.rest.read_history import compact_consumed_get_response
+from ansible_collections.cisco.nd.plugins.module_utils.rest.redaction import SecretRedactor
 
 
 class ApiCallResult(BaseModel):
@@ -396,6 +397,10 @@ class Results:
         # Final result (built on demand)
         self._final_result: Optional[FinalResultData] = None
 
+        # Masks secret-keyed values in the stored public copies of each call's
+        # payload and response (the -vvv api_payload/api_response output).
+        self.redactor: SecretRedactor | None = None
+
         msg = f"ENTERED {self.class_name}():"
         self.log.debug(msg)
 
@@ -515,10 +520,7 @@ class Results:
         """
         method_name: str = "register_api_call"
 
-        msg = f"{self.class_name}.{method_name}: "
-        msg += f"ENTERED: action={self._current.action}, "
-        msg += f"result_current={self._current.result}"
-        self.log.debug(msg)
+        self.log.debug("%s.%s: action=%s", self.class_name, method_name, self._current.action)
 
         # Increment sequence number
         self._increment_task_sequence_number()
@@ -543,20 +545,24 @@ class Results:
         else:
             msg = f"{self.class_name}.{method_name}: "
             msg += "result['success'] is not a boolean. "
-            msg += f"result={self._current.result}. "
             msg += "Setting failed=False."
             self.log.debug(msg)
             failed = False
 
-        # Add sequence_number to response, result, diff
+        # Keep API receipts suitable for public diagnostics, independently of
+        # the private response/payload used to reconcile configuration.
         response = copy.deepcopy(self._current.response)
-        response["sequence_number"] = self.task_sequence_number
-
+        payload = copy.deepcopy(self._current.payload)
         result = copy.deepcopy(self._current.result)
-        result["sequence_number"] = self.task_sequence_number
-
         diff = copy.deepcopy(self._current.diff)
-        diff["sequence_number"] = self.task_sequence_number
+        if self.redactor is not None:
+            redact = self.redactor.redact if failed else self.redactor.redact_diagnostics
+            response = redact(response)
+            result = redact(result)
+            diff = redact(diff)
+            payload = self.redactor.redact_keys(payload)
+        for receipt in (response, result, diff):
+            receipt["sequence_number"] = self.task_sequence_number
 
         # Create immutable ApiCallResult with validation
         try:
@@ -564,7 +570,7 @@ class Results:
                 sequence_number=self.task_sequence_number,
                 path=self._current.path,
                 verb=self._current.verb,
-                payload=copy.deepcopy(self._current.payload) if self._current.payload is not None else None,
+                payload=payload,
                 verbosity_level=self._current.verbosity_level,
                 response=response,
                 result=result,
