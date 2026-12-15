@@ -15,7 +15,11 @@ import json
 import re
 from typing import Any
 
-from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import ai_ebgp_reset_target, matches_ai_ebgp_reset
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import (
+    ai_ebgp_reset_target,
+    is_ai_vxlan_fabric_type,
+    matches_ai_ebgp_reset,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_member_retirement import (
     InterfaceMemberRetirement,
     is_ai_retirement_command,
@@ -1470,7 +1474,9 @@ class InterfaceWorkflowPlanner:
                 verify_ai_ebgp_members=True,
             )
         except RuntimeError as error:
-            if (self.fabric_context.get_switch_record(primary_id) or {}).get("fabricType") == "aimlVxlanEbgp":
+            if is_ai_vxlan_fabric_type(self.fabric_context.get_cached_fabric_type()) or is_ai_vxlan_fabric_type(
+                (self.fabric_context.get_switch_record(primary_id) or {}).get("fabricType")
+            ):
                 raise InterfaceWorkflowValidationError(str(error)) from error
             return False
         self._staged_delete_targets.append((name, primary_id))
@@ -1682,7 +1688,7 @@ class InterfaceWorkflowPlanner:
                 if current_member is None:
                     return False
                 if ai_reset is not None and line in {"switchport mode trunk", "switchport trunk allowed vlan none"}:
-                    raise InterfaceWorkflowValidationError(f"AI eBGP deletion replay still stages trunk mode on {switch_id}/{current_member}.")
+                    raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN deletion replay still stages trunk mode on {switch_id}/{current_member}.")
                 if line.startswith("no channel-group "):
                     group = re.fullmatch(r"no channel-group ([0-9]+) force mode active", line)
                     if group is None:
@@ -1756,7 +1762,7 @@ class InterfaceWorkflowPlanner:
                     is_staged_retirement(self._memberships(), inventory.get((switch_id, member)), ai_reset, switch_id, member, int(owner))
                     for member, owner in pending_member_owners.items()
                 ):
-                    raise InterfaceWorkflowValidationError(f"AI eBGP deletion replay could not verify member defaults for {switch_id}/{name}.")
+                    raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN deletion replay could not verify member defaults for {switch_id}/{name}.")
             # Publish only members independently named by BOTH this current
             # parent's running channel-group and its pending removal. A saved
             # historical member list is never authority for later correction.
@@ -1790,7 +1796,7 @@ class InterfaceWorkflowPlanner:
             member_running_commands=preview_member_running_commands,
         )
         if ai_reset is not None and preview_member_interfaces and len(self._logical_staged_deletions) == proof_count:
-            raise InterfaceWorkflowValidationError(f"AI eBGP deletion replay could not verify the exact removal scope for {switch_id}/{name}.")
+            raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN deletion replay could not verify the exact removal scope for {switch_id}/{name}.")
         self._staged_delete_targets.append((name, switch_id))
         return True
 
@@ -2987,11 +2993,12 @@ class InterfaceWorkflowPlanner:
     def _plan_ai_ebgp_member_retirements(
         self, resources: list[InterfaceResourcePlan]
     ) -> tuple[tuple[InterfaceMemberRetirement, ...], EthernetBaseOrchestrator | None]:
-        """Capture only members that an exact AI eBGP aggregate operation will retire."""
+        """Capture only members that an exact AI VXLAN EVPN aggregate operation will retire."""
+        ai_fabric = is_ai_vxlan_fabric_type(self.fabric_context.get_cached_fabric_type())
         ai_switch_ids = {
             switch_id
             for switch_id in self.snapshot.cached_switch_ids
-            if (self.fabric_context.get_switch_record(switch_id) or {}).get("fabricType") == "aimlVxlanEbgp"
+            if ai_fabric or is_ai_vxlan_fabric_type((self.fabric_context.get_switch_record(switch_id) or {}).get("fabricType"))
         }
         if not ai_switch_ids:
             return (), None
@@ -3010,11 +3017,11 @@ class InterfaceWorkflowPlanner:
             if not removed:
                 continue
             if any(claim.final for claim in claims) or identity in explicit_members or len(removed) != 1:
-                raise InterfaceWorkflowValidationError(f"AI eBGP aggregate retirement conflicts with intent for {identity.label}")
+                raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN aggregate retirement conflicts with intent for {identity.label}")
             claim = removed[0]
             switch_id = identity.scope[0]
             if claim.action not in {"delete", "update"} or self._validated_member_owner_identity(identity) != claim.owner_identity:
-                raise InterfaceWorkflowValidationError(f"AI eBGP aggregate retirement needs exact current ownership for {identity.label}")
+                raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN aggregate retirement needs exact current ownership for {identity.label}")
             ownership = self._memberships().validate(switch_id, identity.interface_name)
             require_current_retirement_owner(ownership.member, ownership.owner)
             parent = claim.parent

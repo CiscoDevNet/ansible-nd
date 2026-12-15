@@ -1,7 +1,7 @@
 # Copyright: (c) 2026, Mike Wiebe (@mikewiebe)
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Stage physical port defaults after exact AI eBGP aggregate membership removal."""
+"""Stage physical port defaults after exact AI VXLAN EVPN aggregate membership removal."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def _require_unprotected_policy(raw: Mapping, label: str) -> None:
         or any(policy.get(field) not in (None, "") for field in ("extraConfig", "qosPolicy", "queuingPolicy"))
         or any(policy.get(field) is not None and policy[field] is not False and policy[field] != "false" for field in ("qos", "pfc", "ptp"))
     ):
-        raise RuntimeError(f"AI eBGP aggregate retirement cannot change protected configuration on {label}")
+        raise RuntimeError(f"AI VXLAN EVPN aggregate retirement cannot change protected configuration on {label}")
 
 
 def require_current_retirement_owner(member: IndexedEthernetMember, owner: MemberOwner) -> None:
@@ -87,7 +87,7 @@ def preflight_member_retirements(ethernet: "EthernetBaseOrchestrator", retiremen
         for name in (item.interface_name, item.parent_name, f"port-channel{item.old_channel_id}"):
             key = name.casefold()
             if (item.switch_id, key) in links:
-                raise RuntimeError(f"AI eBGP aggregate retirement targets the fabric link {item.switch_id}/{name}")
+                raise RuntimeError(f"AI VXLAN EVPN aggregate retirement targets the fabric link {item.switch_id}/{name}")
             names_by_switch.setdefault(item.switch_id, set()).add(key)
 
     endpoint = EpManageFabricsNetworkAttachmentsQueryPost(fabric_name=ethernet.fabric_name)
@@ -112,7 +112,7 @@ def preflight_member_retirements(ethernet: "EthernetBaseOrchestrator", retiremen
             fetch_page=fetch_page,
             identity=attachment_identity,
             collection_key="attachments",
-            context="AI eBGP retirement Network attachments",
+            context="AI VXLAN EVPN retirement Network attachments",
             require_collection_wrapper=True,
         )
     finally:
@@ -123,27 +123,27 @@ def preflight_member_retirements(ethernet: "EthernetBaseOrchestrator", retiremen
 
 def _require_unattached_ports(row: dict, names_by_switch: dict[str, set[str]], fabric_name: str) -> None:
     if not isinstance(row, dict) or row.get("switchId") not in names_by_switch or row.get("switchFabricName") not in (None, fabric_name):
-        raise RuntimeError("AI eBGP retirement received an unexpected Network attachment target")
+        raise RuntimeError("AI VXLAN EVPN retirement received an unexpected Network attachment target")
     if not isinstance(row.get("attach"), bool):
-        raise RuntimeError("AI eBGP retirement could not verify a Network attachment status")
+        raise RuntimeError("AI VXLAN EVPN retirement could not verify a Network attachment status")
     # An accepted staged detachment may retain the old interface list in ND.
     if row["attach"] is False:
         return
     interfaces = row.get("interfaces")
     if interfaces is not None and not isinstance(interfaces, list):
-        raise RuntimeError("AI eBGP retirement received malformed Network attachment interfaces")
+        raise RuntimeError("AI VXLAN EVPN retirement received malformed Network attachment interfaces")
     for interface in interfaces or []:
         if not isinstance(interface, dict) or interface.get("interfaceGroupName"):
-            raise RuntimeError("AI eBGP retirement cannot verify the members of a Network attachment group")
+            raise RuntimeError("AI VXLAN EVPN retirement cannot verify the members of a Network attachment group")
         range_text = interface.get("interfaceRange")
         if not isinstance(range_text, str):
-            raise RuntimeError("AI eBGP retirement could not verify the Network attachment interface names")
+            raise RuntimeError("AI VXLAN EVPN retirement could not verify the Network attachment interface names")
         names = [str(normalize_ethernet_interface_name(name.strip())).casefold() for name in range_text.split(",")]
         if any(not _ATTACHMENT_PORT.fullmatch(name) for name in names):
-            raise RuntimeError("AI eBGP retirement could not verify the Network attachment interface range")
+            raise RuntimeError("AI VXLAN EVPN retirement could not verify the Network attachment interface range")
         names = {f"port-channel{name[2:]}" if name.startswith("po") and name[2:].isdigit() else name for name in names}
         if names & names_by_switch[row["switchId"]]:
-            raise RuntimeError(f"AI eBGP retirement would change an attached interface on {row['switchId']}")
+            raise RuntimeError(f"AI VXLAN EVPN retirement would change an attached interface on {row['switchId']}")
 
 
 def stage_member_retirements(ethernet: "EthernetBaseOrchestrator", retirements: Iterable[InterfaceMemberRetirement], peer_ids: Mapping[str, str]) -> None:
@@ -194,9 +194,9 @@ def stage_member_retirements(ethernet: "EthernetBaseOrchestrator", retirements: 
                 and operational_id in {str(value) for value in allowed_operational}
             )
         ):
-            raise RuntimeError(f"AI eBGP ND still claims {switch_id}/{name} as an aggregate member")
+            raise RuntimeError(f"AI VXLAN EVPN ND still claims {switch_id}/{name} as an aggregate member")
         if ethernet._has_blocking_child_subinterfaces(name, switch_id):
-            raise RuntimeError(f"AI eBGP retirement found child subinterfaces on {switch_id}/{name}")
+            raise RuntimeError(f"AI VXLAN EVPN retirement found child subinterfaces on {switch_id}/{name}")
         targets.append((name, switch_id))
         retired_channels[name.casefold(), switch_id] = item.old_channel_id
         if not matches_ai_ebgp_reset(current, item.target, retired_channel_id=item.old_channel_id):
@@ -212,6 +212,6 @@ def stage_member_retirements(ethernet: "EthernetBaseOrchestrator", retirements: 
             operation_type=OperationType.UPDATE,
         )
         if ethernet.rest_send.return_code not in (200, 204):
-            raise RuntimeError(f"AI eBGP member reset did not receive exact success for {item.switch_id}/{item.interface_name}")
+            raise RuntimeError(f"AI VXLAN EVPN member reset did not receive exact success for {item.switch_id}/{item.interface_name}")
     ethernet.verify_ai_ebgp_resets(targets, retired_channels=retired_channels)
     ethernet.queue_deploy_targets(targets)
