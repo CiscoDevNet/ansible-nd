@@ -13,6 +13,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.nd_state_reconciliation i
     MutationResourceOutcome,
     MutationResult,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import MutationAttempt
 from ansible_collections.cisco.nd.tests.unit.module_utils.state_reconciliation_helpers import CountedIdentifier, PlanModel
 
 
@@ -29,6 +30,7 @@ def checkpoint():
         (("failed", "failed"), False, "failed"),
         (("succeeded", "failed"), True, "failed"),
         (("succeeded", "unknown"), True, "unknown"),
+        (("failed", "not_attempted"), False, "failed"),
     ],
 )
 def test_per_resource_resolution(states, changed, aggregate):
@@ -38,6 +40,18 @@ def test_per_resource_resolution(states, changed, aggregate):
     assert journal.changed is changed
     assert journal.may_have_changed is (aggregate == "unknown")
     assert tuple(e.identifier for e in cp.confirmed_effects) == tuple(k for k, s in zip(("a", "b"), states) if s == "succeeded")
+
+
+def test_exact_cleanup_settles_earlier_retry_for_only_its_resource():
+    journal, cp = checkpoint()
+    cp.attempts = (MutationAttempt(1, 1, True, 503, None), MutationAttempt(1, 2, True, 207, None))
+    cp.resolve_resources(
+        MutationResult((MutationResourceOutcome("a", MutationOutcome.FAILED, retry_reconciled=True), MutationResourceOutcome("b", MutationOutcome.FAILED)))
+    )
+
+    assert not journal.changed
+    assert cp.unknown_identifiers == ("b",)
+    assert [item.outcome for item in cp.resource_outcomes] == [MutationOutcome.FAILED, MutationOutcome.UNKNOWN]
 
 
 def test_missing_and_unrecognized_preserve_success():

@@ -40,6 +40,7 @@ __metaclass__ = type  # pylint: disable=invalid-name
 import pytest
 import ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine as state_machine_module
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
+from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.models.acl.acl import AclModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.fabric_update_group.fabric_update_group import FabricUpdateGroupModel
@@ -54,8 +55,14 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_extended_co
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_prefix_list.manage_prefix_list import PrefixListModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_route_map.manage_route_map import RouteMapModel
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
+from ansible_collections.cisco.nd.plugins.module_utils.nd_state_reconciliation import (
+    MutationOutcome,
+    MutationResourceOutcome,
+    MutationResult,
+    MutationResultError,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.loopback_interface import LoopbackInterfaceOrchestrator
-from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types import ResponseType
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types import MutationResponseType, ResponseType
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.tests.unit.module_utils.common_utils import does_not_raise
@@ -700,6 +707,35 @@ class _FailingBulkCreateSpy(_SpyLoopbackOrchestrator):
         return [item for item in model_instances if item.get_identifier_value() in self._accepted_identifiers]
 
 
+class _TrackedBulkCreateSpy(_FailingBulkCreateSpy):
+    """Exercise typed bulk receipts through the ordinary tracked executor."""
+
+    track_mutation_outcomes: ClassVar[bool] = True
+
+    def model_post_init(self, __context) -> None:
+        super().model_post_init(__context)
+        self._initial_inventory: list[dict] = []
+        self._bulk_result = MutationResult()
+        self._bulk_error: MutationResultError | None = None
+        self._delete_result: MutationResult | None = None
+
+    def query_all(self, model_instance=None, **kwargs) -> ResponseType:
+        return self._initial_inventory
+
+    def create_bulk(self, model_instances, **kwargs) -> MutationResponseType:
+        self._calls.append(("create_bulk", list(model_instances)))
+        bulk_error = self._bulk_error
+        if bulk_error is not None:
+            raise bulk_error
+        return self._bulk_result
+
+    def delete_bulk(self, model_instances, **kwargs) -> MutationResponseType:
+        self._calls.append(("delete_bulk", list(model_instances)))
+        if self._delete_result is not None:
+            return self._delete_result
+        return MutationResult(tuple(MutationResourceOutcome(item.get_identifier_value(), MutationOutcome.SUCCEEDED) for item in model_instances))
+
+
 class _NoBulkFailingCreateSpy(_SpyLoopbackOrchestrator):
     """Spy without bulk-create support whose individual `create` raises."""
 
@@ -1295,6 +1331,136 @@ def test_nd_state_machine_00310() -> None:
     assert _description(instance, "loopback11") is None
     assert [item.interface_name for item in instance.sent] == ["loopback10"]
     assert instance.output.format()["changed"] is True
+
+
+_TRACKED_CREATE_A = ("192.168.12.151", "loopback10")
+_TRACKED_CREATE_B = ("192.168.12.151", "loopback11")
+
+
+@pytest.fixture
+def tracked_create_case():
+    spy = _TrackedBulkCreateSpy(rest_send=_build_rest_send())
+    config = [_loopback_config("loopback10", "new 10"), _loopback_config("loopback11", "new 11")]
+    module = _build_module(state="merged", check_mode=False, config=config)
+    return spy, module
+
+
+def _mixed_bulk_create_receipt() -> MutationResult:
+    return MutationResult(
+        (
+            MutationResourceOutcome(_TRACKED_CREATE_A, MutationOutcome.SUCCEEDED),
+            MutationResourceOutcome(_TRACKED_CREATE_B, MutationOutcome.FAILED, messages=("second create rejected",)),
+        )
+    )
+
+
+@pytest.mark.parametrize("ignore_errors", [False, True])
+def test_tracked_bulk_create_returned_partial_receipt_applies_only_success(tracked_create_case, ignore_errors):
+    """A typed rejection stops subsequent override removals unless errors are ignored."""
+    spy, module = tracked_create_case
+    spy._initial_inventory = [_loopback_wire("loopback99", "remove during override")]
+    spy._bulk_result = _mixed_bulk_create_receipt()
+    module.params.update(state="overridden", ignore_errors=ignore_errors)
+    instance = NDStateMachine(module=module, model_orchestrator=spy)
+
+    if ignore_errors:
+        instance.manage_state()
+    else:
+        with pytest.raises(NDStateMachineError, match="Failed to create in bulk"):
+            instance.manage_state()
+
+    writes = [name for name, _ in spy._calls if name in {"create_bulk", "delete_bulk"}]
+    assert writes == (["create_bulk", "delete_bulk"] if ignore_errors else ["create_bulk"])
+    assert list(instance.sent.keys()) == [_TRACKED_CREATE_A]
+    assert instance.existing.get(_TRACKED_CREATE_B) is None
+    output = instance.output.format()
+    assert output["changed"] is True
+    assert {item["interface_name"] for item in output["after"]} == ({"loopback10"} if ignore_errors else {"loopback10", "loopback99"})
+    assert [record["outcome"] for record in output["action_results"] if record["operation"] == "create"] == ["succeeded", "failed"]
+
+
+def test_tracked_bulk_create_typed_exception_does_not_reapply_accepted_item(tracked_create_case, monkeypatch):
+    """The standard acceptance hook may report the same item as a typed error."""
+    spy, module = tracked_create_case
+    recovered = LoopbackInterfaceModel.from_config(_loopback_config("loopback10", "accepted readback"))
+    monkeypatch.setattr(_TrackedBulkCreateSpy, "accepted_mutations", lambda _self, _items: [recovered])
+    spy._bulk_error = MutationResultError("second create rejected by controller", _mixed_bulk_create_receipt())
+    instance = NDStateMachine(module=module, model_orchestrator=spy)
+
+    with pytest.raises(NDStateMachineError, match="second create rejected by controller"):
+        instance.manage_state()
+
+    assert list(instance.sent.keys()) == [_TRACKED_CREATE_A]
+    assert list(instance.existing.keys()) == [_TRACKED_CREATE_A]
+    assert _description(instance, "loopback10") == "accepted readback"
+    output = instance.output.format()
+    assert output["changed"] is True
+    assert [item["interface_name"] for item in output["after"]] == ["loopback10"]
+
+
+def test_tracked_bulk_create_untyped_exception_retains_hook_evidence(tracked_create_case, monkeypatch):
+    """Keep accepted resources from the legacy hook when another outcome is unknown."""
+    spy, module = tracked_create_case
+    spy._accepted_identifiers = {_TRACKED_CREATE_A}
+    spy.rest_send.sender.raise_method = "commit"
+    spy.rest_send.sender.raise_exception = RuntimeError("bulk create response lost")
+
+    def create_bulk(self, _model_instances, **_kwargs):
+        return self._request(path="/api/v1/manage/fabrics/fabric_1/interfaces", verb=HttpVerbEnum.POST)
+
+    monkeypatch.setattr(_TrackedBulkCreateSpy, "create_bulk", create_bulk)
+    instance = NDStateMachine(module=module, model_orchestrator=spy)
+
+    with pytest.raises(NDStateMachineError, match="bulk create response lost"):
+        instance.manage_state()
+
+    assert list(instance.sent.keys()) == [_TRACKED_CREATE_A]
+    assert list(instance.existing.keys()) == [_TRACKED_CREATE_A]
+    output = instance.output.format()
+    assert output["changed"] is True
+    assert output["may_have_changed"] is True
+    assert output["after_status"] == "unknown"
+    assert output["unknown_identifiers"] == [_TRACKED_CREATE_B]
+    assert "after" not in output and "diff" not in output
+
+
+def test_tracked_bulk_create_keeps_success_with_unknown_snapshot_out_of_confirmed_state(tracked_create_case):
+    """Acknowledgement of a write does not prove every field of its desired model."""
+    spy, module = tracked_create_case
+    spy._bulk_result = MutationResult(
+        (
+            MutationResourceOutcome(_TRACKED_CREATE_A, MutationOutcome.SUCCEEDED, after_known=False),
+            MutationResourceOutcome(_TRACKED_CREATE_B, MutationOutcome.SUCCEEDED),
+        )
+    )
+    instance = NDStateMachine(module=module, model_orchestrator=spy)
+
+    instance.manage_state()
+
+    assert list(instance.sent.keys()) == [_TRACKED_CREATE_B]
+    assert list(instance.existing.keys()) == [_TRACKED_CREATE_B]
+    output = instance.output.format()
+    assert output["changed"] is True
+    assert output["after_status"] == "unknown"
+    assert output["unknown_identifiers"] == [_TRACKED_CREATE_A]
+    assert "after" not in output and "diff" not in output
+
+
+def test_tracked_bulk_delete_applies_only_confirmed_removal(tracked_create_case):
+    spy, module = tracked_create_case
+    spy._initial_inventory = [_loopback_wire("loopback10", "first"), _loopback_wire("loopback11", "second")]
+    spy._delete_result = _mixed_bulk_create_receipt()
+    module.params["state"] = "deleted"
+    instance = NDStateMachine(module=module, model_orchestrator=spy)
+
+    with pytest.raises(NDStateMachineError, match="Failed to delete in bulk"):
+        instance.manage_state()
+
+    assert list(instance.removed.keys()) == [_TRACKED_CREATE_A]
+    assert list(instance.existing.keys()) == [_TRACKED_CREATE_B]
+    output = instance.output.format()
+    assert output["changed"] is True
+    assert [item["interface_name"] for item in output["after"]] == ["loopback11"]
 
 
 def test_nd_state_machine_00320() -> None:

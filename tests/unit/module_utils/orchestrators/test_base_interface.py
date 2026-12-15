@@ -48,6 +48,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import (
     FabricContext,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.loopback_interface import LoopbackInterfaceModel
+from ansible_collections.cisco.nd.plugins.module_utils.nd_state_reconciliation import MutationOperation, MutationOutcome
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import (
     BulkCreateGroupKey,
     BulkCreateItem,
@@ -2291,6 +2292,124 @@ def test_base_interface_00685(caplog: pytest.LogCaptureFixture) -> None:
 # =============================================================================
 # Test: remove_pending
 # =============================================================================
+
+
+def test_tracked_remove_deploys_only_the_acknowledged_subset() -> None:
+    """A partial 207 keeps an omitted target out of failure-path deployment."""
+    accepted = {"interfaceName": "Loopback10", "switchId": "FDO12345ABC", "status": "success"}
+    response = {"RETURN_CODE": 207, "MESSAGE": "Multi-Status", "DATA": {"results": [accepted]}}
+    rest_send = _build_rest_send(ResponseGenerator(iter([response, response])))
+    record = Mock()
+    instance = _StubInterfaceOrchestrator(rest_send=rest_send, deploy=True, record_interface_mutation=record)
+    instance._fabric_context = SimpleNamespace(get_switch_id=_SWITCH_IDS.__getitem__)
+    switch_id = instance._resolve_switch_id("192.168.12.151")
+    pairs = [("loopback10", switch_id), ("loopback20", switch_id)]
+    instance.queue_remove_targets(pairs)
+    instance.queue_deploy_targets(pairs)
+
+    with pytest.raises(RuntimeError, match="did not return exact removal acknowledgements"):
+        instance.remove_pending()
+
+    assert instance.pending_removes == (pairs[1],)
+    _, identifiers, receipt, attempts, error = record.call_args.args
+    assert identifiers == (("192.168.12.151", "loopback10"), ("192.168.12.151", "loopback20"))
+    assert [row.outcome for row in receipt.outcomes] == [MutationOutcome.SUCCEEDED, MutationOutcome.UNKNOWN]
+    assert [attempt.return_code for attempt in attempts] == [207]
+    assert isinstance(error, RuntimeError)
+    assert instance.deploy_accepted_mutations() == [pairs[0]]
+    operation, identifiers, receipt, attempts, error = record.call_args.args
+    assert operation is MutationOperation.DEPLOY
+    assert identifiers == (("192.168.12.151", "loopback10"),)
+    assert [row.outcome for row in receipt.outcomes] == [MutationOutcome.SUCCEEDED]
+    assert [attempt.return_code for attempt in attempts] == [207]
+    assert error is None
+    assert instance.pending_deploys == (pairs[1],)
+    assert rest_send.committed_payload == {"interfaces": [{"interfaceName": "loopback10", "switchId": switch_id}]}
+
+
+def test_tracked_deploy_lost_response_does_not_replay_failed_request() -> None:
+    """A dispatch without a response is recorded while the retry guard remains active."""
+    rest_send = _build_rest_send(ResponseGenerator(iter(())))
+    record = Mock()
+    instance = _StubInterfaceOrchestrator(rest_send=rest_send, deploy=True, record_interface_mutation=record)
+    instance._fabric_context = SimpleNamespace(get_switch_id=_SWITCH_IDS.__getitem__)
+    pair = ("loopback10", instance._resolve_switch_id("192.168.12.151"))
+    instance.queue_deploy_targets([pair])
+
+    with pytest.raises(RuntimeError, match="Bulk deploy failed"):
+        instance.deploy_pending()
+
+    operation, identifiers, receipt, attempts, error = record.call_args.args
+    assert operation is MutationOperation.DEPLOY
+    assert identifiers == (("192.168.12.151", "loopback10"),)
+    assert receipt is None
+    assert [attempt.return_code for attempt in attempts] == [None]
+    assert error is not None
+    assert instance.pending_deploys == (pair,)
+    assert instance.deploy_accepted_mutations() == []
+    assert rest_send.deployment_attempt_count == record.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "pending_name,first_outcome",
+    [("loopback10", MutationOutcome.UNKNOWN), ("loopback20", MutationOutcome.SUCCEEDED)],
+)
+def test_tracked_deploy_reconciles_partial_acknowledgement_with_pending_preview(pending_name, first_outcome) -> None:
+    """Pending preview evidence overrides only the affected deployment outcome."""
+    switch_id = _SWITCH_IDS["192.168.12.151"]
+    names = ("loopback10", "loopback20")
+    deploy = _deploy_multistatus({"results": [{"interfaceName": names[0], "switchId": switch_id, "status": "success"}]})
+    preview = _preview_multistatus([_preview_row(name, switch_id, pending_lines=int(name == pending_name)) for name in names])
+    rest_send = _build_rest_send(ResponseGenerator(iter([deploy, preview])))
+    record = Mock()
+    instance = _StubInterfaceOrchestrator(rest_send=rest_send, deploy=True, record_interface_mutation=record)
+    instance._fabric_context = SimpleNamespace(get_switch_id=_SWITCH_IDS.__getitem__)
+    instance._resolve_switch_id("192.168.12.151")
+    pairs = [(name, switch_id) for name in names]
+    instance.queue_deploy_targets(pairs)
+
+    with pytest.raises(RuntimeError, match="preview contains pending configuration"):
+        instance.deploy_pending()
+
+    record.assert_called_once()
+    operation, identifiers, receipt, attempts, error = record.call_args.args
+    assert operation is MutationOperation.DEPLOY
+    assert identifiers == tuple(("192.168.12.151", name) for name in names)
+    assert [row.outcome for row in receipt.outcomes] == [first_outcome, MutationOutcome.UNKNOWN]
+    assert receipt.outcomes[0].statuses == ("success",)
+    assert receipt.outcomes[names.index(pending_name)].messages == ("Post-deploy preview shows pending configuration",)
+    assert receipt.outcomes[names.index(pending_name)].after_known is False
+    assert [attempt.return_code for attempt in attempts] == [207]
+    assert "preview contains pending configuration" in str(error)
+    assert instance.pending_deploys == tuple(pairs)
+    assert rest_send.response_count == 2
+    assert rest_send.deployment_attempt_count == 1
+
+
+def test_tracked_replay_records_deploy_and_not_read_only_preview() -> None:
+    """Replay's pending preview queues work without claiming a write occurred."""
+    name, switch_id = "loopback10", "FDO12345ABC"
+    pending = _preview_multistatus([_preview_row(name, switch_id, pending_lines=1)])
+    deploy = _deploy_multistatus({"results": [{"interfaceName": name, "switchId": switch_id, "status": "success"}]})
+    rest_send = _build_rest_send(ResponseGenerator(iter([pending, deploy])))
+    record = Mock()
+    instance = _StubInterfaceOrchestrator(rest_send=rest_send, deploy=True, record_interface_mutation=record)
+    instance._fabric_context = SimpleNamespace(get_switch_id=_SWITCH_IDS.__getitem__)
+    unchanged = SimpleNamespace(switch_ip="192.168.12.151", interface_name=name)
+
+    assert instance.reconcile_no_diff([unchanged])
+    assert rest_send.response_count == 1
+    record.assert_not_called()
+    instance.deploy_pending()
+
+    record.assert_called_once()
+    operation, identifiers, receipt, attempts, error = record.call_args.args
+    assert operation is MutationOperation.DEPLOY
+    assert identifiers == ((unchanged.switch_ip, name),)
+    assert [row.outcome for row in receipt.outcomes] == [MutationOutcome.SUCCEEDED]
+    assert [attempt.return_code for attempt in attempts] == [207]
+    assert error is None
+    assert rest_send.response_count == 2
 
 
 def test_base_interface_00700() -> None:

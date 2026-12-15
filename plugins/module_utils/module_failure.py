@@ -46,7 +46,8 @@ def fail_from_exception(module: AnsibleModule, module_log: logging.Logger, nd_st
     The message also carries the `finalize_accepted_intent` note when the state machine's orchestrator is an
     `NDBaseInterfaceOrchestrator` with controller-accepted mutations to deploy, and the traceback when `output_level` is `debug`.
     A failure inside `output.format()` is logged and the result is reported without the output, so it cannot mask `error`.
-    Before formatting, `reconcile_after_failure` restores unaccepted delete-side removals to `after` (issue #597); a failure there is logged the same way.
+    Before formatting, synchronous workflows restore unaccepted delete-side removals to `after` (issue #597).
+    Workflows with deferred outcome tracking finish deploying accepted intent, then publish their mutation results.
 
     ## Raises
 
@@ -62,11 +63,15 @@ def fail_from_exception(module: AnsibleModule, module_log: logging.Logger, nd_st
         prefix = UNHANDLED_ERROR_PREFIX
 
     output: dict[str, Any] = {}
+    orchestrator = nd_state_machine.model_orchestrator if nd_state_machine else None
+    deferred = nd_state_machine is not None and getattr(nd_state_machine, "mutation_outcomes_deferred", False) is True
+    deploy_note = finalize_accepted_intent(orchestrator, module.check_mode, module_log) if deferred else ""
     if nd_state_machine is not None:
-        # Restore unaccepted delete-side removals to `after` before formatting (issue #597). A reconcile failure is logged and
-        # the output is formatted as it stands, so it can never mask `error`.
         try:
-            nd_state_machine.reconcile_after_failure()
+            if deferred:
+                nd_state_machine.finalize_mutation_outcomes(error)
+            else:
+                nd_state_machine.reconcile_after_failure()
         except Exception:  # pylint: disable=broad-except
             module_log.exception(RECONCILE_FAILURE_LOG)
         try:
@@ -76,7 +81,9 @@ def fail_from_exception(module: AnsibleModule, module_log: logging.Logger, nd_st
             output = {}
 
     error_msg = f"{prefix}: {str(error)}"
-    error_msg += finalize_accepted_intent(nd_state_machine.model_orchestrator if nd_state_machine else None, module.check_mode, module_log)
+    if not deferred:
+        deploy_note = finalize_accepted_intent(orchestrator, module.check_mode, module_log)
+    error_msg += deploy_note
     if module.params.get("output_level") == "debug":
         error_msg += f"\nTraceback:\n{traceback.format_exc()}"
     module.fail_json(msg=error_msg, **output)
