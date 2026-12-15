@@ -236,6 +236,56 @@ def test_regular_fabric_models_keep_untouched_controller_streaming(model_class):
 
 
 @pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
+@pytest.mark.parametrize("echo_in_config", (False, True))
+def test_regular_fabric_merge_ignores_empty_basic_email_reports(model_class, echo_in_config):
+    """Missing and empty basic email report lists compare equally without changing the wire data."""
+    config = _input_config(model_class)
+    if echo_in_config:
+        config["external_streaming_settings"]["email"][0]["collectionSettings"]["riskAndConformanceReports"] = []
+    proposed = model_class.from_config(config)
+    response = proposed.to_payload()
+    observed = response["externalStreamingSettings"]["email"][0]["collectionSettings"]
+    if echo_in_config:
+        observed.pop("riskAndConformanceReports")
+    else:
+        observed["riskAndConformanceReports"] = []
+    existing = model_class.from_response(response)
+
+    assert existing.get_diff(proposed, exclude_unset=True)
+    assert existing.to_payload()["externalStreamingSettings"]["email"] == response["externalStreamingSettings"]["email"]
+    assert proposed.to_payload()["externalStreamingSettings"]["email"] == config["external_streaming_settings"]["email"]
+
+
+@pytest.mark.parametrize(("collection_type", "reports"), (("basic", ["software"]), ("advanced", [])))
+def test_regular_fabric_merge_detects_other_email_report_differences(collection_type, reports):
+    """Keep nonempty basic report filters and the unverified advanced readback distinct."""
+    config = _input_config(FabricIbgpModel)
+    config["external_streaming_settings"]["email"][0]["collectionSettings"] = {"collectionType": collection_type}
+    proposed = FabricIbgpModel.from_config(config)
+    response = proposed.to_payload()
+    response["externalStreamingSettings"]["email"][0]["collectionSettings"]["riskAndConformanceReports"] = reports
+    existing = FabricIbgpModel.from_response(response)
+
+    assert not existing.get_diff(proposed, exclude_unset=True)
+
+
+@pytest.mark.parametrize("clear_list", (False, True))
+def test_regular_fabric_merge_still_replaces_supplied_email_lists(clear_list):
+    """A supplied list can remove profiles or clear the entire list despite default normalization."""
+    config = _input_config(FabricIbgpModel)
+    original = FabricIbgpModel.from_config(config)
+    response = original.to_payload()
+    response["externalStreamingSettings"]["email"][0]["collectionSettings"]["riskAndConformanceReports"] = []
+    response["externalStreamingSettings"]["email"].append({"name": "second-profile"})
+    existing = FabricIbgpModel.from_response(response)
+    email = [] if clear_list else config["external_streaming_settings"]["email"]
+    proposed = FabricIbgpModel.from_config({"fabric_name": config["fabric_name"], "external_streaming_settings": {"email": email}})
+
+    assert not existing.get_diff(proposed, exclude_unset=True)
+    assert existing.merge(proposed).to_payload()["externalStreamingSettings"]["email"] == email
+
+
+@pytest.mark.parametrize("model_class", REGULAR_FABRIC_MODELS)
 def test_regular_fabric_argument_specs_expose_all_telemetry_enum_choices(model_class):
     """Every ordinary fabric exposes the shared telemetry enum constraints."""
     telemetry_options = model_class.get_argument_spec()["config"]["options"]["telemetry_settings"]["options"]

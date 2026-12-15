@@ -580,6 +580,15 @@ class ExternalStreamingSettingsModel(NDNestedModel):
     )
     webhooks: list[dict[str, Any]] = Field(description="Webhook configuration", default_factory=list)
 
+    def _scrub_list_item_defaults(self, data: dict[str, Any]) -> None:
+        """Normalize an empty basic email report list for comparison only."""
+        super()._scrub_list_item_defaults(data)
+        for profile in data.get("email", ()):
+            selection = profile.get("collectionSettings")
+            # ND 4.3.1 returns an empty report list for a basic email profile even when omitted in the request.
+            if isinstance(selection, dict) and selection.get("collectionType") == "basic" and selection.get("riskAndConformanceReports") == []:
+                del selection["riskAndConformanceReports"]
+
     @model_validator(mode="before")
     @classmethod
     def validate_authored_profiles(cls, data: Any, info: ValidationInfo) -> Any:
