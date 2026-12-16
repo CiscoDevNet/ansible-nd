@@ -21,20 +21,6 @@
   tags: always
 
 #############################################################################
-# CLEANUP - Ensure clean state before tests
-#############################################################################
-- name: Clean up any existing test fabrics before starting tests
-  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ campus_test_fabric_merged }}"
-      - fabric_name: "{{ campus_test_fabric_replaced }}"
-      - fabric_name: "{{ campus_test_fabric_deleted }}"
-      - fabric_name: "{{ campus_test_fabric_config_actions }}"
-  tags: always
-
-#############################################################################
 # TEST 1: STATE MERGED - Create fabric using merged state
 #############################################################################
 - name: "TEST 1a: Create fabric using state merged (first run)"
@@ -83,7 +69,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -119,6 +104,83 @@
     fail_msg: "Fabric update with state merged failed"
     success_msg: "Fabric successfully updated with state merged"
   tags: [test_merged, test_merged_update]
+
+#############################################################################
+# TEST GATHERED: Read-only Campus gather-all without filtering
+#############################################################################
+- name: "GATHERED: Read all Campus fabrics"
+  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
+    <<: *nd_info
+    state: gathered
+  register: campus_gathered_all
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify read-only output and expected fabric"
+  ansible.builtin.assert:
+    that:
+      - campus_gathered_all is not changed
+      - campus_gathered_all.gathered | type_debug == "list"
+      - campus_gathered_all.before == []
+      - campus_gathered_all.after == []
+      - campus_gathered_all.diff is not defined
+      - campus_gathered_all.proposed is not defined
+      - >-
+        campus_gathered_all.gathered
+        | selectattr('fabric_name', 'equalto', campus_test_fabric_merged)
+        | list | length == 1
+  tags: [test_gathered]
+
+- name: "GATHERED: Read all Campus fabrics with empty config"
+  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
+    <<: *nd_info
+    state: gathered
+    config: []
+  register: campus_gathered_empty
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify complete empty-config result"
+  ansible.builtin.assert:
+    that:
+      - campus_gathered_empty is not changed
+      - >-
+        (campus_gathered_empty.gathered | sort(attribute='fabric_name'))
+        ==
+        (campus_gathered_all.gathered | sort(attribute='fabric_name'))
+  tags: [test_gathered]
+
+- name: "GATHERED: Read all Campus fabrics in check mode"
+  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
+    <<: *nd_info
+    state: gathered
+  check_mode: true
+  register: campus_gathered_check
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify complete check-mode result"
+  ansible.builtin.assert:
+    that:
+      - campus_gathered_check is not changed
+      - >-
+        (campus_gathered_check.gathered | sort(attribute='fabric_name'))
+        ==
+        (campus_gathered_all.gathered | sort(attribute='fabric_name'))
+  tags: [test_gathered]
+
+- name: "GATHERED: Reject nonempty config"
+  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
+    state: gathered
+    config:
+      - fabric_name: "{{ campus_test_fabric_merged }}"
+  register: campus_gathered_rejected
+  ignore_errors: true
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify filtering is rejected"
+  ansible.builtin.assert:
+    that:
+      - campus_gathered_rejected is failed
+      - "'gather-all only' in campus_gathered_rejected.msg"
+  tags: [test_gathered]
 
 #############################################################################
 # VALIDATION: Query campus_test_fabric_merged and validate expected changes
@@ -310,7 +372,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -359,7 +420,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -578,26 +638,3 @@
     fail_msg: "system_mtu was mutated by an invalid config_actions run"
     success_msg: "system_mtu remained 1500 - invalid config_actions never mutated ND"
   tags: [test_config_actions]
-
-- name: "TEST 4 CLEANUP: Delete config_actions test fabric"
-  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ campus_test_fabric_config_actions }}"
-  ignore_errors: true
-  tags: [test_config_actions, cleanup, always]
-
-#############################################################################
-# CLEANUP - Ensure clean state after tests
-#############################################################################
-- name: Clean up all test fabrics after tests
-  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ campus_test_fabric_merged }}"
-      - fabric_name: "{{ campus_test_fabric_replaced }}"
-      - fabric_name: "{{ campus_test_fabric_deleted }}"
-      - fabric_name: "{{ campus_test_fabric_config_actions }}"
-  tags: always

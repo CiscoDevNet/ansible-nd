@@ -28,6 +28,7 @@ Uses the file-based `Sender` from `tests/unit/module_utils/sender_file.py` as th
 from __future__ import annotations
 
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
@@ -231,6 +232,10 @@ NX_DEFAULTS_ONLY_POLICY = {
         ({"qos": True}, False),
         ({"fec": "off"}, False),
         ({"ipRedirects": True}, False),
+        ({"ptp": "false"}, True),
+        ({"ptp": True}, False),
+        ({"ptp": "true"}, False),
+        ({"ptp": 0}, False),
     ],
     ids=[
         "nx_defaults_only",
@@ -250,6 +255,10 @@ NX_DEFAULTS_ONLY_POLICY = {
         "qos_on",
         "fec_nondefault",
         "ip_redirects_on",
+        "ptp_string_false_nd431",
+        "ptp_on",
+        "ptp_string_true",
+        "ptp_zero_not_boolean",
     ],
 )
 def test_ethernet_routed_orchestrator_00200(policy_overrides, expected) -> None:
@@ -260,8 +269,9 @@ def test_ethernet_routed_orchestrator_00200(policy_overrides, expected) -> None:
     routed (lab-verified 2026-07-27: EVERY unused port on a borderGateway defaults to a defaults-only `routedHost`;
     core-router IOS-XE ports default to `iosXeRoutedHost`), this predicate is the only thing keeping those ports out
     of `before[]` - without it, `state: overridden` would normalize every unused port on the switch. Treat any
-    loosening as review-blocking. The ND-injected `ptp` key counts as default; the XE variant's `mtu` default is
-    1500 (per-policy-type defaults).
+    loosening as review-blocking. The ND-injected `ptp` key counts as default as the boolean `False` (ND 4.2.1) or the
+    string `"false"` (ND 4.3.1, issue #722) and as nothing else; the XE variant's `mtu` default is 1500 (per-policy-type
+    defaults).
 
     ## Test
 
@@ -278,6 +288,48 @@ def test_ethernet_routed_orchestrator_00200(policy_overrides, expected) -> None:
     policy.update(policy_overrides)
     iface = {"configData": {"mode": "routed", "networkOS": {"policy": policy}}}
     assert EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(iface) is expected
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {
+            "policyType": "routedHost",
+            "adminState": True,
+            "fec": "auto",
+            "ipRedirects": False,
+            "mtu": 9216,
+            "netflow": False,
+            "pfc": False,
+            "pimSparse": False,
+            "ptp": "false",
+            "qos": False,
+            "speed": "auto",
+        },
+        {"policyType": "routedHost", "adminState": True, "mtu": 9216, "netflow": False, "ptp": False, "speed": "auto"},
+    ],
+    ids=["nd431_border_gateway_and_spine_free_port", "nd421_border_gateway_port_never_modified"],
+)
+def test_ethernet_routed_orchestrator_00201(policy) -> None:
+    """
+    # Summary
+
+    Verify `_is_unconfigured_default` recognizes the role-default routed policies ND echoes for free ports, in the exact wire
+    shapes read from the lab on 2026-12-01 (issue #722). ND 4.3.1.175 echoes `ptp` as the string `"false"` and omits
+    `pimDrPriority`; before the fix every free port on a border gateway and a spine failed the predicate there, so
+    `state: overridden` would have reset all of them to `trunkHost`.
+
+    ## Test
+
+    - The ND 4.3.1.175 free-port policy (border gateway and spine) -> True
+    - The sparse ND 4.2.1.10 policy of a border-gateway port never modified since the switch was added -> True
+
+    ## Classes and Methods
+
+    - EthernetRoutedInterfaceOrchestrator._is_unconfigured_default()
+    """
+    iface = {"configData": {"mode": "routed", "networkOS": {"networkOSType": "nx-os", "policy": policy}}}
+    assert EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(iface) is True
 
 
 # =============================================================================
@@ -492,6 +544,257 @@ def test_ethernet_routed_orchestrator_00400() -> None:
     assert switch_ips == {"Ethernet1/7": "192.168.1.1", "GigabitEthernet3": "192.168.1.2"}
 
 
+def test_ethernet_routed_orchestrator_00405() -> None:
+    """
+    # Summary
+
+    Verify `state: gathered` queries every switch without user configuration while preserving the routed module's
+    managed-policy and unconfigured-default scope filters.
+
+    ## Test
+
+    - Gathered filtering remains disabled at both model and orchestrator levels
+    - The gathered Lucene specification contains only the fixed ethernet base term
+    - Gathered state has no `config` from which to derive a switch scope
+    - Both fabric switches are queried
+    - Configured `routedHost` and `iosXeRoutedHost` interfaces are retained with `switchIp` injected
+    - System routed policy types, other interface types, and defaults-only routed interfaces remain excluded
+
+    ## Classes and Methods
+
+    - EthernetRoutedInterfaceOrchestrator.query_all()
+    - EthernetBaseOrchestrator.query_all()
+    - EthernetBaseOrchestrator._query_all_for_gathered()
+    - NDBaseInterfaceOrchestrator._build_gathered_query_plan()
+    - NDBaseInterfaceOrchestrator._query_interfaces_with_lucene()
+    """
+    assert EthernetRoutedInterfaceModel.supports_gathered_filtering is False
+    assert EthernetRoutedInterfaceOrchestrator.supports_gathered_server_filtering is False
+    assert EthernetRoutedInterfaceOrchestrator.gathered_lucene_spec.base_terms == (("interfaceType", "ethernet"),)
+    assert dict(EthernetRoutedInterfaceOrchestrator.gathered_lucene_spec.field_map) == {}
+
+    def responses():
+        yield responses_ethernet_routed("test_query_all_routed_00400a")
+        yield responses_ethernet_routed("test_query_all_routed_00400b")
+        yield responses_ethernet_routed("test_query_all_routed_00400c")
+        yield responses_ethernet_routed("test_query_all_routed_00400d")
+
+    gen_responses = ResponseGenerator(responses())
+
+    with does_not_raise():
+        orchestrator = _build_orchestrator(
+            gen_responses,
+            params={"state": "gathered"},
+        )
+        result = orchestrator.query_all()
+
+    assert isinstance(result, list)
+
+    kept = {
+        (
+            iface["interfaceName"],
+            iface["configData"]["networkOS"]["policy"]["policyType"],
+        )
+        for iface in result
+    }
+    assert kept == {
+        ("Ethernet1/7", "routedHost"),
+        ("GigabitEthernet3", "iosXeRoutedHost"),
+    }
+
+    switch_ips = {iface["interfaceName"]: iface["switchIp"] for iface in result}
+    assert switch_ips == {
+        "Ethernet1/7": "192.168.1.1",
+        "GigabitEthernet3": "192.168.1.2",
+    }
+
+
+def test_ethernet_routed_orchestrator_00406(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    # Summary
+
+    Verify routed gathered enters the shared paginated interface query, advances
+    its offset, and returns managed routed interfaces from every page.
+
+    ## Test
+
+    - Configure one fabric switch for gathered state
+    - The first page reports one remaining interface
+    - The second page reports no remaining interfaces
+    - Both pages use the fixed `interfaceType:ethernet` expression
+    - `max` remains 500 and `offset` advances by the first page length
+    - Both configured routed interfaces are returned
+
+    ## Classes and Methods
+
+    - EthernetRoutedInterfaceOrchestrator.query_all()
+    - EthernetBaseOrchestrator.query_all()
+    - EthernetBaseOrchestrator._query_all_for_gathered()
+    - NDBaseInterfaceOrchestrator._query_interfaces_with_lucene()
+    """
+
+    def responses():
+        yield {}
+
+    orchestrator = _build_orchestrator(
+        ResponseGenerator(responses()),
+        params={"state": "gathered"},
+    )
+    orchestrator._fabric_context = SimpleNamespace(
+        fabric_name="fabric_1",
+        switch_map={
+            "192.168.1.1": "FDO11111AAA",
+        },
+    )
+
+    pages = iter(
+        [
+            {
+                "interfaces": [
+                    {
+                        "interfaceName": "Ethernet1/7",
+                        "interfaceType": "ethernet",
+                        "configData": {
+                            "mode": "routed",
+                            "networkOS": {
+                                "networkOSType": "nx-os",
+                                "policy": {
+                                    "policyType": "routedHost",
+                                    "ip": "10.99.99.1",
+                                    "prefix": 30,
+                                },
+                            },
+                        },
+                    },
+                ],
+                "meta": {
+                    "counts": {
+                        "remaining": 1,
+                    },
+                },
+            },
+            {
+                "interfaces": [
+                    {
+                        "interfaceName": "Ethernet1/8",
+                        "interfaceType": "ethernet",
+                        "configData": {
+                            "mode": "routed",
+                            "networkOS": {
+                                "networkOSType": "nx-os",
+                                "policy": {
+                                    "policyType": "routedHost",
+                                    "ip": "10.99.99.5",
+                                    "prefix": 30,
+                                },
+                            },
+                        },
+                    },
+                ],
+                "meta": {
+                    "counts": {
+                        "remaining": 0,
+                    },
+                },
+            },
+        ]
+    )
+    requested_paths: list[str] = []
+
+    monkeypatch.setattr(
+        EthernetRoutedInterfaceOrchestrator,
+        "validate_prerequisites",
+        lambda self: None,
+    )
+
+    def fake_request(self, path, verb, **kwargs):
+        requested_paths.append(path)
+        return next(pages)
+
+    monkeypatch.setattr(
+        EthernetRoutedInterfaceOrchestrator,
+        "_request",
+        fake_request,
+    )
+
+    result = orchestrator.query_all()
+
+    assert [iface["interfaceName"] for iface in result] == [
+        "Ethernet1/7",
+        "Ethernet1/8",
+    ]
+    assert {iface["switchIp"] for iface in result} == {
+        "192.168.1.1",
+    }
+    assert requested_paths == [
+        "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/interfaces?filter=interfaceType:ethernet&max=500&offset=0",
+        "/api/v1/manage/fabrics/fabric_1/switches/FDO11111AAA/interfaces?filter=interfaceType:ethernet&max=500&offset=1",
+    ]
+
+
+def test_ethernet_routed_orchestrator_00407(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    # Summary
+
+    Verify routed gathered applies the shared fabric-wide request limit before
+    issuing interface inventory requests.
+
+    ## Test
+
+    - Model a fabric containing 301 switches
+    - Gather-all requires at least one query per switch
+    - The shared maximum is 300 logical switch queries
+    - `query_all` fails before making an interface API request
+
+    ## Classes and Methods
+
+    - EthernetRoutedInterfaceOrchestrator.query_all()
+    - EthernetBaseOrchestrator.query_all()
+    - NDBaseInterfaceOrchestrator._build_gathered_query_plan()
+    - NDBaseInterfaceOrchestrator._enforce_gathered_query_limits()
+    """
+
+    def responses():
+        yield {}
+
+    orchestrator = _build_orchestrator(
+        ResponseGenerator(responses()),
+        params={"state": "gathered"},
+    )
+
+    switch_map = {f"10.0.{index // 250}.{index % 250 + 1}": f"SERIAL-{index}" for index in range(301)}
+    orchestrator._fabric_context = SimpleNamespace(
+        fabric_name="large_fabric",
+        switch_map=switch_map,
+    )
+
+    requested_paths: list[str] = []
+
+    monkeypatch.setattr(
+        EthernetRoutedInterfaceOrchestrator,
+        "validate_prerequisites",
+        lambda self: None,
+    )
+
+    def unexpected_request(self, path, verb, **kwargs):
+        requested_paths.append(path)
+        return {}
+
+    monkeypatch.setattr(
+        EthernetRoutedInterfaceOrchestrator,
+        "_request",
+        unexpected_request,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="301 switch requests, exceeding the supported limit of 300",
+    ):
+        orchestrator.query_all()
+
+    assert requested_paths == []
+
+
 def test_ethernet_routed_orchestrator_00410() -> None:
     """
     # Summary
@@ -631,6 +934,57 @@ def test_ethernet_routed_orchestrator_00420(state) -> None:
         result = orchestrator.query_all()
     kept = {iface["interfaceName"] for iface in result}
     assert kept == {"Ethernet1/7", "Ethernet1/20"}
+
+
+# =============================================================================
+# Test: query_all — the exact ports an override selects for reset, for both ptp echoes (PR #724 review)
+# =============================================================================
+
+
+@pytest.mark.parametrize("ptp_echo", [False, "false"], ids=["ptp_boolean_nd421", "ptp_string_nd431"])
+def test_ethernet_routed_orchestrator_00440(ptp_echo) -> None:
+    """
+    # Summary
+
+    Verify which ports `state: overridden` selects for reset, not only how the `ptp` value is classified (issue #722). `query_all`
+    is the selection boundary: the state machine resets every interface it returns that the task does not name. An unused port
+    must stay out of that set whether ND echoes its injected `ptp` key as the boolean `False` (ND 4.2.1) or the string `"false"`
+    (ND 4.3.1), while a configured port the task omits must stay in it. Asserting only `changed` would miss a run that resets
+    both.
+
+    ## Test
+
+    - state is `overridden`; config names Ethernet1/1 only
+    - Switch FDO11111AAA returns Ethernet1/1 (configured, named), Ethernet1/2 (defaults-only, `ptp` rewritten to `ptp_echo`)
+      and Ethernet1/3 (configured with an IP address, not named)
+    - `query_all` returns Ethernet1/1 and Ethernet1/3, so the reset targets are exactly Ethernet1/3
+
+    ## Classes and Methods
+
+    - EthernetRoutedInterfaceOrchestrator.query_all()
+    - EthernetRoutedInterfaceOrchestrator._named_interfaces()
+    - EthernetRoutedInterfaceOrchestrator._is_unconfigured_default()
+    """
+    interfaces = deepcopy(responses_ethernet_routed("test_query_all_override_reset_targets_00440c"))
+    unused = next(iface for iface in interfaces["DATA"]["interfaces"] if iface["interfaceName"] == "Ethernet1/2")
+    unused["configData"]["networkOS"]["policy"]["ptp"] = ptp_echo
+
+    def responses():
+        yield responses_ethernet_routed("test_query_all_override_reset_targets_00440a")
+        yield responses_ethernet_routed("test_query_all_override_reset_targets_00440b")
+        yield interfaces
+
+    gen_responses = ResponseGenerator(responses())
+    with does_not_raise():
+        orchestrator = _build_orchestrator(
+            gen_responses,
+            params={"state": "overridden", "config": [{"switch_ip": "192.168.1.1", "interface_name": "Ethernet1/1"}]},
+        )
+        result = orchestrator.query_all()
+        named = orchestrator._named_interfaces()
+    reset_targets = {iface["interfaceName"] for iface in result if (iface["switchIp"], iface["interfaceName"]) not in named}
+    assert {iface["interfaceName"] for iface in result} == {"Ethernet1/1", "Ethernet1/3"}
+    assert reset_targets == {"Ethernet1/3"}
 
 
 # =============================================================================

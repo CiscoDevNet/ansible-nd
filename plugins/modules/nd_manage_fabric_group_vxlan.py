@@ -15,7 +15,7 @@ version_added: "2.0.0"
 short_description: Manage VXLAN Fabric Groups (MSD) on Cisco Nexus Dashboard
 description:
 - Manage VXLAN Fabric Groups (Multi-Site Domain) on Cisco Nexus Dashboard (ND).
-- It supports creating, updating, replacing and deleting VXLAN fabric groups.
+- It supports creating, updating, replacing, deleting and gathering VXLAN fabric groups.
 - Fabric groups aggregate multiple member fabrics for multi-site operations.
 author:
 - Matt Tarkington (@mtarking)
@@ -23,6 +23,7 @@ options:
   config:
     description:
     - The list of VXLAN fabric groups to configure.
+    - Must be omitted or empty when O(state=gathered) to gather all VXLAN fabric groups.
     type: list
     elements: dict
     suboptions:
@@ -43,11 +44,13 @@ options:
           l2_vni_range:
             description:
             - The Layer 2 VNI range (minimum 1, maximum 16777214).
+            - Accepts comma-separated integers or ascending integer ranges.
             type: str
             default: "30000-49000"
           l3_vni_range:
             description:
             - The Layer 3 VNI range (minimum 1, maximum 16777214).
+            - Accepts comma-separated integers or ascending integer ranges.
             type: str
             default: "50000-59000"
           downstream_vni:
@@ -58,6 +61,7 @@ options:
           downstream_l2_vni_range:
             description:
             - Unique Range for L2VNI when downstream VNI is enabled (min 1, max 16777214).
+            - Accepts comma-separated integers or ascending integer ranges.
             - Applies when O(config.management.downstream_vni=true).
             - Should not conflict with any VNI already used in member fabric.
             type: str
@@ -65,6 +69,7 @@ options:
           downstream_l3_vni_range:
             description:
             - Unique Range for L3VNI when downstream VNI is enabled (min 1, max 16777214).
+            - Accepts comma-separated integers or ascending integer ranges.
             - Applies when O(config.management.downstream_vni=true).
             - Should not conflict with any VNI already used in member fabric.
             type: str
@@ -74,8 +79,6 @@ options:
             - Enable IPv6 underlay. If not enabled, IPv4 underlay is used.
             type: bool
             default: false
-
-          # Templates
           vrf_template:
             description:
             - Default overlay VRF template for leafs.
@@ -98,8 +101,6 @@ options:
             - Default overlay network template for borders.
             type: str
             default: Default_Network_Extension_Universal
-
-          # PVLAN
           private_vlan:
             description:
             - Enable PVLAN on switches except spines and super spines.
@@ -111,16 +112,25 @@ options:
             - Used when O(config.management.private_vlan=true).
             type: str
             default: Pvlan_Secondary_Network
-
-          # Anycast Gateway
           anycast_gateway_mac:
             description:
-            - Shared anycast gateway MAC address for all VTEPs in xxxx.xxxx.xxxx format.
+            - Shared anycast gateway MAC address for all VTEPs. Accepts dotted, colon-separated, hyphen-separated, or unseparated
+              48-bit hexadecimal notation and normalizes to lowercase dotted notation.
             - Must match the corresponding value in a fabric before that fabric can join the group.
             type: str
             default: 2020.0000.00aa
+          multisite_loopback_id:
+            description:
+            - Loopback ID for multi-site, typically Loopback100 (0-1023).
+            type: int
+            default: 100
+          border_gateway_routing_tag:
+            description:
+            - Routing tag associated with IP address of loopback and DCI interfaces (0-4294967295).
+            type: int
+            default: 54321
 
-          # Multi-Site Overlay
+          # DCI
           multisite_overlay_inter_connect_type:
             description:
             - Type of Multi-Site Overlay Interconnect.
@@ -146,6 +156,7 @@ options:
               route_server_asn:
                 description:
                 - Autonomous system number (1-4294967295 or dotted notation).
+                - An optional leading C(+) on decimal ASNs is normalized to unsigned API notation.
                 - Required for each O(config.management.route_server_collection) entry.
                 type: str
                 required: true
@@ -170,8 +181,6 @@ options:
               is C(routeServer) or C(directPeering); changes do not affect existing links.
             type: bool
             default: true
-
-          # Multi-Site Underlay
           auto_multisite_underlay_inter_connect:
             description:
             - Auto-configures Multi-Site underlay Inter-Fabric links.
@@ -214,32 +223,30 @@ options:
             choices: [ 3des, type6, type7 ]
           multisite_inter_connect_bgp_key:
             description:
-            - Encrypted BGP authentication key based on type.
+            - Encrypted BGP authentication key based on type (1-164 characters).
+            - On ND 4.3.1 and later, the key must not contain whitespace.
             - Used when O(config.management.multisite_inter_connect_bgp_authentication=true);
               its format depends on O(config.management.multisite_inter_connect_bgp_auth_key_type).
             type: str
-          multisite_loopback_id:
+          tenant_routed_multicast_v4_v6:
             description:
-            - Loopback ID for multi-site, typically Loopback100 (0-1023).
-            type: int
-            default: 100
-          border_gateway_routing_tag:
-            description:
-            - Routing tag associated with IP address of loopback and DCI interfaces (0-4294967295).
-            type: int
-            default: 54321
+            - If enabled, MVPN VRI IDs are tracked in MSD fabric to ensure uniqueness within MSD.
+            type: bool
+            default: false
 
-          # Multi-Site IP Ranges
+          # Resources
           multisite_loopback_ip_range:
             description:
             - Typically Loopback100 IP Address Range.
             - IPv4 range used when O(config.management.underlay_ipv6=false).
+            - An explicit prefix length is required when a value is supplied, for example C(10.10.0.0/24).
             type: str
             default: "10.10.0.0/24"
           multisite_underlay_subnet_range:
             description:
             - Address range to assign P2P DCI Links.
             - IPv4 range used when O(config.management.underlay_ipv6=false).
+            - An explicit prefix length is required when a value is supplied, for example C(10.10.1.0/24).
             type: str
             default: "10.10.1.0/24"
           multisite_underlay_subnet_target_mask:
@@ -253,12 +260,14 @@ options:
             description:
             - Typically Loopback100 IPv6 Address Range.
             - Applies when O(config.management.underlay_ipv6=true).
+            - An explicit prefix length is required when a value is supplied, for example C(fd00::a10:0/120).
             type: str
             default: "fd00::a10:0/120"
           multisite_underlay_ipv6_subnet_range:
             description:
             - Address range to assign P2P DCI IPv6 Links.
             - Applies when O(config.management.underlay_ipv6=true).
+            - An explicit prefix length is required when a value is supplied, for example C(fd00::a11:0/120).
             type: str
             default: "fd00::a11:0/120"
           multisite_underlay_ipv6_subnet_target_mask:
@@ -269,14 +278,7 @@ options:
             type: int
             default: 126
 
-          # Tenant Routed Multicast
-          tenant_routed_multicast_v4_v6:
-            description:
-            - If enabled, MVPN VRI IDs are tracked in MSD fabric to ensure uniqueness within MSD.
-            type: bool
-            default: false
-
-          # Security Groups
+          # Security
           security_group_tag:
             description:
             - Security Group Tag enforcement. If set to C(strict), only security groups enabled child fabrics will be allowed.
@@ -300,6 +302,7 @@ options:
           security_group_tag_id_range:
             description:
             - Security group tag (SGT) identifier range (min 16, max 65535).
+            - Accepts comma-separated integers or ascending integer ranges.
             - Used when O(config.management.security_group_tag) is not C(off).
             type: str
             default: "10000-14000"
@@ -309,8 +312,6 @@ options:
             - Used when O(config.management.security_group_tag) is not C(off).
             type: bool
             default: false
-
-          # CloudSec
           auto_configure_cloud_sec:
             description:
             - Auto Config CloudSec on Border Gateways.
@@ -355,6 +356,7 @@ options:
             - Time (UTC) in 24 hour format to take a daily backup if enabled (00:00 to 23:59).
             - Applies when O(config.management.scheduled_backup=true).
             type: str
+
   state:
     description:
     - The desired state of the fabric group resources on the Cisco Nexus Dashboard.
@@ -365,15 +367,21 @@ options:
     - Use O(state=overridden) to enforce the configuration as the single source of truth.
       Any fabric group existing on ND but not present in the configuration will be deleted. Use with extra caution.
     - Use O(state=deleted) to remove the fabric groups specified in the configuration from the Cisco Nexus Dashboard.
+    - Use O(state=gathered) to retrieve all VXLAN fabric group configurations from
+      Cisco Nexus Dashboard without making changes.
+    - O(config) must be omitted or empty with O(state=gathered), because gathered
+      filtering is not supported.
+    - Gathered configurations are returned under the C(gathered) result key.
     type: str
     default: merged
-    choices: [ merged, replaced, deleted, overridden ]
+    choices: [ merged, replaced, deleted, overridden, gathered ]
   config_actions:
     description:
     - Controls save and deploy behavior after fabric group configuration is updated.
     - Save writes pending configuration to the controller.
     - Deploy pushes the saved configuration to switches.
     - Omitting O(config_actions), or leaving both actions disabled, stages changes only; it does not save or deploy them.
+    - Must not enable O(config_actions.save) or O(config_actions.deploy) when O(state=gathered).
     - Skipped automatically when O(state=deleted) or when no changes are made.
     type: dict
     suboptions:
@@ -546,6 +554,11 @@ EXAMPLES = r"""
       deploy: true
       type: switch
   register: result
+
+- name: Gather all VXLAN fabric groups
+  cisco.nd.nd_manage_fabric_group_vxlan:
+    state: gathered
+  register: gathered_fabric_groups
 """
 
 RETURN = r"""
@@ -573,15 +586,23 @@ after:
     type: list
     returned: always
     sample: [{"fabric_name": "my_fabric_group", "management": {"l2_vni_range": "40000-59000"}}]
+gathered:
+    description:
+    - All VXLAN fabric group configurations gathered from Cisco Nexus Dashboard.
+    - Returned in the module's supported Ansible configuration format.
+    type: list
+    elements: dict
+    returned: when O(state=gathered)
+    sample: [{"fabric_name": "my_fabric_group", "management": {"l2_vni_range": "30000-49000"}}]
 diff:
     description: Configuration differences between before and after states.
     type: list
-    returned: always
+    returned: when O(state) is not V(gathered)
     sample: [{"fabric_name": "my_fabric_group", "management": {"l2_vni_range": "40000-59000"}}]
 proposed:
     description: Proposed configuration sent to the module.
     type: list
-    returned: info or debug output_level
+    returned: when O(state) is not V(gathered) and O(output_level) is V(info) or V(debug)
     sample: [{"fabric_name": "my_fabric_group", "management": {"l2_vni_range": "40000-59000"}}]
 output_level:
     description: The output level set for the module.
@@ -627,7 +648,7 @@ api_payload:
     returned: verbosity >= 3 (-vvv)
 """
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.module_args import FabricAnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric_group.manage_fabric_group_vxlan import FabricGroupVxlanModel
@@ -641,11 +662,18 @@ from ansible_collections.cisco.nd.plugins.module_utils.config_actions.raw_args i
 
 def main():
     argument_spec = nd_argument_spec()
-    argument_spec.update(FabricGroupVxlanModel.get_argument_spec())
+    argument_spec.update(FabricGroupVxlanModel.get_argument_spec(include_defaults=True))
 
-    module = AnsibleModule(
+    module = FabricAnsibleModule(
         argument_spec=argument_spec,
+        sparse_config_spec=FabricGroupVxlanModel.get_argument_spec()["config"],
         supports_check_mode=True,
+        required_if=[
+            ("state", "merged", ["config"]),
+            ("state", "replaced", ["config"]),
+            ("state", "overridden", ["config"]),
+            ("state", "deleted", ["config"]),
+        ],
     )
 
     require_pydantic(module)
@@ -654,6 +682,12 @@ def main():
     # input fails deterministically on every run, including idempotent no-drift
     # runs, and never mutates ND before failing.
     state = module.params.get("state", "merged")
+    config_items = module.params.get("config") or []
+
+    if state == "gathered" and config_items:
+        module.fail_json(
+            msg=("config is not supported when state is gathered because this " "module currently supports gather-all only; omit config or use an empty list.")
+        )
     try:
         config_actions = parse_config_actions(
             params=module.params,

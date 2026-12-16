@@ -30,6 +30,10 @@ from ansible.module_utils.connection import ConnectionError as AnsibleConnection
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 
 
+class SensitiveRequestLoggingError(ValueError):
+    """Ansible persistent connection logging could expose a sensitive request."""
+
+
 class Sender:
     """
     # Summary
@@ -85,6 +89,7 @@ class Sender:
         self._payload: Optional[Union[dict, list]] = payload
         self._response: Optional[dict[str, Any]] = None
         self._verb: Optional[HttpVerbEnum] = verb
+        self.sensitive_payload = False
 
         msg = "ENTERED Sender(): "
         self.log.debug(msg)
@@ -128,23 +133,25 @@ class Sender:
         method_name = "commit"
         caller = self._get_caller_name()
 
-        if self._connection is None:
-            self._connection = Connection(self.ansible_module._socket_path)  # pylint: disable=protected-access
-            self._connection.set_params(self.ansible_module.params)
+        connection = self._get_connection()
 
         msg = f"{self.class_name}.{method_name}: "
         msg += f"caller: {caller}.  "
         msg += "Calling Connection().send_request: "
         msg += f"verb {self.verb.value}, path {self.path}"
         try:
-            if self.payload is None:
+            if self.sensitive_payload:
                 self.log.debug(msg)
-                response = self._connection.send_request(self.verb.value, self.path)
+                data = json.dumps(self.payload) if self.payload is not None else None
+                response = connection.send_request(self.verb.value, self.path, data, sensitive_payload=True)
+            elif self.payload is None:
+                self.log.debug(msg)
+                response = connection.send_request(self.verb.value, self.path)
             else:
                 msg += ", payload: "
                 msg += f"{json.dumps(self.payload, indent=4, sort_keys=True)}"
                 self.log.debug(msg)
-                response = self._connection.send_request(
+                response = connection.send_request(
                     self.verb.value,
                     self.path,
                     json.dumps(self.payload),
@@ -153,23 +160,57 @@ class Sender:
             # and raw content will be in the "raw" key. Convert to consistent format.
             response = self._normalize_response(response)
             self.response = response
-        except AnsibleConnectionError as error:
-            msg = f"{self.class_name}.{method_name}: "
-            msg += f"ConnectionError occurred: {error}"
-            self.log.error(msg)
-            raise ValueError(msg) from error
         except Exception as error:
-            msg = f"{self.class_name}.{method_name}: "
-            msg += f"Unexpected error occurred: {error}"
+            error_kind = "ConnectionError" if isinstance(error, AnsibleConnectionError) else "Unexpected error"
+            msg = f"{self.class_name}.{method_name}: {error_kind} occurred"
+            if self.sensitive_payload:
+                msg += f" during {self.verb.value} {self.path}"
+                self.log.error(msg)
+                raise ValueError(msg) from None
+            msg += f": {error}"
             self.log.error(msg)
             raise ValueError(msg) from error
 
+    def _get_connection(self) -> Connection:
+        if self._connection is not None:
+            return self._connection
+        connection = Connection(self.ansible_module._socket_path)  # pylint: disable=protected-access
+        if self.sensitive_payload:
+            # The Ansible persistent process can log complete RPC traffic before it reaches the HTTPAPI plugin.
+            try:
+                log_messages = connection.get_option("persistent_log_messages")
+            except Exception:
+                raise SensitiveRequestLoggingError("Unable to verify that Ansible persistent connection logging is disabled") from None
+            if log_messages is not False:
+                raise SensitiveRequestLoggingError("Disable ansible_persistent_log_messages before managing sensitive fabric settings")
+        try:
+            connection.set_params(self.ansible_module.params)
+        except Exception:
+            if self.sensitive_payload:
+                raise ValueError("Unable to set parameters on the Ansible HTTPAPI connection") from None
+            raise
+        self._connection = connection
+        return connection
+
+    def get_build_version(self) -> Optional[str]:
+        """Return the ND controller build version using the sender's version hook."""
+        return self.get_version()
+
     def get_version(self) -> Optional[str]:
         """Return the ND controller build version (e.g. ``"4.2.1.10"``) via the HttpApi plugin."""
-        if self._connection is None:
-            self._connection = Connection(self.ansible_module._socket_path)  # pylint: disable=protected-access
-            self._connection.set_params(self.ansible_module.params)
-        return self._connection.get_version("nd")
+        connection = self._get_connection()
+        getter = getattr(connection, "get_build_version", None)
+        if not callable(getter):
+            return connection.get_version("nd")
+        return getter("nd")
+
+    def get_product_version(self) -> Optional[str]:
+        """Return the ND product release (e.g. ``"4.3.1a"``) via the HttpApi plugin."""
+        connection = self._get_connection()
+        getter = getattr(connection, "get_product_version", None)
+        if not callable(getter):
+            return None
+        return getter("nd")
 
     def _normalize_response(self, response: dict) -> dict:
         """

@@ -103,7 +103,7 @@
   cisco.nd.nd_manage_networks:
     fabric_name: "{{ target_fabric }}"
     state: gathered
-    config: "{{ nd_network_msd_replace_conf }}"
+    config: "{{ nd_network_msd_replace_gathered_conf }}"
   register: msd_replace_parent_gathered
   when: nd_network_run_msd | bool
   tags:

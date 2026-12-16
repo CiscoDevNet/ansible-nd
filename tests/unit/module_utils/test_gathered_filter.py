@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
+from ansible.module_utils import basic as ansible_basic
 
 from ansible_collections.cisco.nd.plugins.module_utils.gathered_filter import (
     GatheredLuceneSpec,
@@ -17,6 +20,11 @@ from ansible_collections.cisco.nd.plugins.module_utils.gathered_filter import (
     validate_gathered_filters,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.loopback_interface import LoopbackInterfaceModel
+from ansible_collections.cisco.nd.plugins.modules import (
+    nd_manage_community_list,
+    nd_manage_extended_community_list,
+    nd_manage_prefix_list,
+)
 
 
 def _response(
@@ -237,6 +245,20 @@ def test_validate_rejects_unsupported_properties():
         )
 
 
+def test_validate_rejects_conflicting_alias_values():
+    with pytest.raises(ValueError, match="conflicting values"):
+        validate_gathered_filters(
+            filters=[
+                {
+                    "tenant_name": "TENANT1",
+                    "tenantName": "TENANT2",
+                }
+            ],
+            supported_properties=("tenant_name",),
+            supported_aliases={"tenantName": "tenant_name"},
+        )
+
+
 def test_validate_rejects_nested_unsupported_property():
     with pytest.raises(ValueError, match="unsupported properties.*'config_data.network_os.policy.extra_config'"):
         validate_gathered_filters(
@@ -254,3 +276,86 @@ def test_validate_skips_property_check_when_supported_properties_empty():
         normalize_filter=None,
         supported_properties=(),
     )
+
+
+def _set_gathered_module_args(monkeypatch, config, *, check_mode=False):
+    args = {
+        "fabric_name": "fabric-1",
+        "state": "gathered",
+        "config": [config],
+        "_ansible_check_mode": check_mode,
+        "_ansible_no_log": True,
+    }
+    payload = json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode("utf-8")
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_ARGS", payload)
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_PROFILE", "legacy", raising=False)
+
+
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize(
+    "module, canonical, alias, first, second",
+    [
+        (nd_manage_community_list, "tenant_name", "tenantName", "TENANT1", "TENANT2"),
+        (nd_manage_extended_community_list, "tenant_name", "tenantName", "TENANT1", "TENANT2"),
+        (nd_manage_prefix_list, "tenant_name", "tenantName", "TENANT1", "TENANT2"),
+        (nd_manage_prefix_list, "ip_version", "ipVersion", "ipv4", "ipv6"),
+        (nd_manage_prefix_list, "tenant_name", "tenantName", 123, "0123"),
+        (nd_manage_prefix_list, "tenant_name", "tenantName", None, "123"),
+    ],
+)
+def test_gathered_module_rejects_conflicting_aliases(monkeypatch, capsys, module, canonical, alias, first, second, check_mode):
+    _set_gathered_module_args(monkeypatch, {canonical: first, alias: second}, check_mode=check_mode)
+
+    def unexpected_state_machine(**kwargs):
+        pytest.fail("Conflicting aliases reached NDStateMachine")
+
+    monkeypatch.setattr(module, "NDStateMachine", unexpected_state_machine)
+
+    with pytest.raises(SystemExit) as error:
+        module.main()
+
+    result = json.loads(capsys.readouterr().out)
+    assert error.value.code == 1
+    assert result["failed"] is True
+    assert result["changed"] is False
+    assert "conflicting values" in result["msg"]
+    assert f"'{canonical}'" in result["msg"]
+    assert f"'{alias}'" in result["msg"]
+
+
+@pytest.mark.parametrize(
+    "module, orchestrator",
+    [
+        (nd_manage_prefix_list, nd_manage_prefix_list.ManagePrefixListOrchestrator),
+        (nd_manage_community_list, nd_manage_community_list.ManageCommunityListOrchestrator),
+        (nd_manage_extended_community_list, nd_manage_extended_community_list.ManageExtendedCommunityListOrchestrator),
+    ],
+)
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"tenant_name": 123},
+        {"tenantName": 123},
+        {"tenant_name": 123, "tenantName": "123"},
+        {"tenant_name": "123", "tenantName": 123},
+    ],
+)
+def test_gathered_accepts_numeric_tenant_names(monkeypatch, capsys, module, orchestrator, config):
+    _set_gathered_module_args(monkeypatch, config)
+    monkeypatch.setattr(module, "setup_logging", lambda _module: None)
+
+    requested_filters = []
+
+    def fake_query_all(self, *, gathered_filters):
+        requested_filters.append(gathered_filters)
+        return []
+
+    monkeypatch.setattr(orchestrator, "query_all", fake_query_all)
+
+    with pytest.raises(SystemExit) as error:
+        module.main()
+
+    result = json.loads(capsys.readouterr().out)
+    assert error.value.code == 0
+    assert result["changed"] is False
+    assert requested_filters == [[{"tenant_name": "123"}]]

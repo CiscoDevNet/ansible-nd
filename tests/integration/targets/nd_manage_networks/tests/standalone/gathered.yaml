@@ -60,7 +60,7 @@
   cisco.nd.nd_manage_networks:
     fabric_name: "{{ target_fabric }}"
     state: gathered
-    config: "{{ nd_network_standalone_gathered_conf }}"
+    config: "{{ nd_network_standalone_gathered_gathered_conf }}"
   register: gathered_result
   when: nd_network_run_standalone | bool
   tags: gathered

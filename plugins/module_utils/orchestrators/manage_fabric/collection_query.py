@@ -32,6 +32,19 @@ class ManageFabricCollectionQueryMixin:
     gathered_lucene_spec: ClassVar[Any] = None
     fabric_gathered_max_queries: ClassVar[int] = 3
 
+    def model_post_init(self, __context: Any) -> None:
+        super().model_post_init(__context)
+        params = self.rest_send.params
+        if self.fabric_inventory_category != "fabric" or params.get("state") != "merged":
+            return
+
+        # A settings merge can replay credentials from the fabric GET in its full PUT.
+        if any(
+            isinstance(item, Mapping) and (item.get("telemetry_settings") is not None or item.get("external_streaming_settings") is not None)
+            for item in params.get("config") or []
+        ):
+            self.rest_send.sender.sensitive_payload = True
+
     @staticmethod
     def _inventory_int(value: Any) -> int | None:
         """Return a non-negative pagination integer, excluding booleans."""

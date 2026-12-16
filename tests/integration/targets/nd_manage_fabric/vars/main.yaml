@@ -2,7 +2,6 @@
 
 test_fabric_merged: "ndit_{{ nd_fabric_test_run_id }}_ibgp_merged"
 test_fabric_replaced: "ndit_{{ nd_fabric_test_run_id }}_ibgp_replaced"
-test_fabric_deleted: "ndit_{{ nd_fabric_test_run_id }}_ibgp_deleted"
 test_fabric_config_actions: "ndit_{{ nd_fabric_test_run_id }}_ibgp_actions"
 ibgp_multi_fabric_1: "ndit_{{ nd_fabric_test_run_id }}_ibgp_multi_1"
 ibgp_multi_fabric_2: "ndit_{{ nd_fabric_test_run_id }}_ibgp_multi_2"
@@ -23,18 +22,51 @@ ext_multi_fabric_2: "ndit_{{ nd_fabric_test_run_id }}_ext_multi_2"
 
 ai_ibgp_test_fabric_merged: "ndit_{{ nd_fabric_test_run_id }}_ai_ibgp_merged"
 ai_ibgp_test_fabric_replaced: "ndit_{{ nd_fabric_test_run_id }}_ai_ibgp_replaced"
-ai_ibgp_test_fabric_deleted: "ndit_{{ nd_fabric_test_run_id }}_ai_ibgp_deleted"
 ai_ibgp_test_fabric_config_actions: "ndit_{{ nd_fabric_test_run_id }}_ai_ibgp_actions"
 
 ai_ebgp_test_fabric_merged: "ndit_{{ nd_fabric_test_run_id }}_ai_ebgp_merged"
 ai_ebgp_test_fabric_replaced: "ndit_{{ nd_fabric_test_run_id }}_ai_ebgp_replaced"
-ai_ebgp_test_fabric_deleted: "ndit_{{ nd_fabric_test_run_id }}_ai_ebgp_deleted"
 ai_ebgp_test_fabric_config_actions: "ndit_{{ nd_fabric_test_run_id }}_ai_ebgp_actions"
 
 campus_test_fabric_merged: "ndit_{{ nd_fabric_test_run_id }}_campus_merged"
 campus_test_fabric_replaced: "ndit_{{ nd_fabric_test_run_id }}_campus_replaced"
 campus_test_fabric_deleted: "ndit_{{ nd_fabric_test_run_id }}_campus_deleted"
 campus_test_fabric_config_actions: "ndit_{{ nd_fabric_test_run_id }}_campus_actions"
+
+# Only these exact run-scoped fixtures may be created by the guarded transport.
+nd_fabric_guard_fixtures: >-
+  {{
+    {
+      test_fabric_merged: 'vxlanIbgp',
+      test_fabric_replaced: 'vxlanIbgp',
+      test_fabric_config_actions: 'vxlanIbgp',
+      ibgp_multi_fabric_1: 'vxlanIbgp',
+      ibgp_multi_fabric_2: 'vxlanIbgp',
+      ebgp_test_fabric_merged: 'vxlanEbgp',
+      ebgp_test_fabric_replaced: 'vxlanEbgp',
+      ebgp_test_fabric_deleted: 'vxlanEbgp',
+      ebgp_test_fabric_config_actions: 'vxlanEbgp',
+      ebgp_multi_fabric_1: 'vxlanEbgp',
+      ebgp_multi_fabric_2: 'vxlanEbgp',
+      ext_test_fabric_merged: 'externalConnectivity',
+      ext_test_fabric_replaced: 'externalConnectivity',
+      ext_test_fabric_deleted: 'externalConnectivity',
+      ext_test_fabric_config_actions: 'externalConnectivity',
+      ext_multi_fabric_1: 'externalConnectivity',
+      ext_multi_fabric_2: 'externalConnectivity',
+      ai_ibgp_test_fabric_merged: 'aimlVxlanIbgp',
+      ai_ibgp_test_fabric_replaced: 'aimlVxlanIbgp',
+      ai_ibgp_test_fabric_config_actions: 'aimlVxlanIbgp',
+      ai_ebgp_test_fabric_merged: 'aimlVxlanEbgp',
+      ai_ebgp_test_fabric_replaced: 'aimlVxlanEbgp',
+      ai_ebgp_test_fabric_config_actions: 'aimlVxlanEbgp',
+      campus_test_fabric_merged: 'vxlanCampus',
+      campus_test_fabric_replaced: 'vxlanCampus',
+      campus_test_fabric_deleted: 'vxlanCampus',
+      campus_test_fabric_config_actions: 'vxlanCampus',
+      campus_cleanup_failure_probe: 'vxlanCampus'
+    }
+  }}
 
 # Common fabric configuration for all tests
 # common_fabric_config:
@@ -43,7 +75,6 @@ fabric_config_ibgp:
     latitude: 37.7749
     longitude: -122.4194
   license_tier: premier
-  alert_suspend: disabled
   security_domain: all
   telemetry_collection: false
   management:
@@ -233,7 +264,6 @@ fabric_config_campus:
     latitude: 37.7749
     longitude: -122.4194
   license_tier: premier
-  alert_suspend: disabled
   security_domain: all
   telemetry_collection: false
   management:
@@ -269,7 +299,6 @@ fabric_config_external:
     latitude: 37.7749
     longitude: -122.4194
   license_tier: premier
-  alert_suspend: disabled
   security_domain: all
   telemetry_collection: false
   management:
@@ -307,7 +336,6 @@ fabric_config_ebgp:
     latitude: 37.7749
     longitude: -122.4194
   license_tier: premier
-  alert_suspend: disabled
   security_domain: all
   telemetry_collection: false
   management:
@@ -387,7 +415,6 @@ fabric_config_ai_ibgp:
     latitude: 37.7749
     longitude: -122.4194
   license_tier: premier
-  alert_suspend: disabled
   security_domain: all
   telemetry_collection: false
   management:
@@ -577,7 +604,6 @@ fabric_config_ai_ebgp:
     latitude: 37.7749
     longitude: -122.4194
   license_tier: premier
-  alert_suspend: disabled
   security_domain: all
   telemetry_collection: false
   management:
