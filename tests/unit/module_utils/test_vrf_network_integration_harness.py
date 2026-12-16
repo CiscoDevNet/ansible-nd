@@ -4,16 +4,22 @@
 """Validate runnable VRF/Network fixtures against Ansible and the public models."""
 
 from copy import deepcopy
+from functools import partialmethod
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 import yaml
+from ansible import template as ansible_template
 from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 from ansible.parsing.dataloader import DataLoader
+from ansible.parsing.mod_args import ModuleArgsParser
 from ansible.playbook.block import Block
 from ansible.playbook.conditional import Conditional
+from ansible.plugins.loader import module_loader
 from ansible.template import Templar
+from ansible.utils.unsafe_proxy import wrap_var
 from ansible.vars.manager import VariableManager
 from ansible_collections.cisco.nd.plugins.action.nd4x_module_test import ActionModule
 from ansible_collections.cisco.nd.plugins.filter.tests.integration.nd_network_interface_name import FilterModule
@@ -34,11 +40,28 @@ TOPOLOGIES = ("standalone", "msd", "mcfg")
 RELEASES = ("4.2.1", "4.3.1")
 
 
+def load_fixture_yaml(path):
+    """Load repository-owned YAML with template trust intact on modern Ansible."""
+    data = path.read_text(encoding="utf-8")
+    trust_as_template = getattr(ansible_template, "trust_as_template", None)
+    if trust_as_template is not None:
+        data = trust_as_template(data)
+    return DataLoader().load(data, file_name=str(path))
+
+
+def load_task_block(tasks):
+    """Parse task structure and tags without requiring modules in the unit sandbox."""
+    loader = DataLoader()
+    parse_without_plugin_lookup = partialmethod(ModuleArgsParser.parse, skip_action_validation=True)
+    with patch.object(ModuleArgsParser, "parse", parse_without_plugin_lookup):
+        return Block.load(data={"block": tasks}, loader=loader, variable_manager=VariableManager(loader=loader))
+
+
 def fixture_context(resource, topology, release):
     """Use target defaults and vars rather than a second copy of the fixtures."""
     target = TARGETS / ("nd_manage_networks" if resource == "network" else "nd_manage_vrfs")
-    variables = yaml.safe_load((target / "defaults/main.yaml").read_text())
-    variables.update(yaml.safe_load((target / "vars/main.yaml").read_text()))
+    variables = load_fixture_yaml(target / "defaults/main.yaml")
+    variables.update(load_fixture_yaml(target / "vars/main.yaml"))
     variables.update(
         {
             "ansible_it_fabric": "UNIT_FABRIC",
@@ -57,6 +80,21 @@ def fixture_context(resource, topology, release):
     )
     templar = Templar(loader=DataLoader(), variables=variables)
     return target, variables, templar
+
+
+def test_load_task_block_does_not_require_builtin_modules():
+    tasks = [{"ansible.builtin.find": {"paths": "/unused"}, "tags": ["nd4x"]}]
+    with patch.object(module_loader, "find_plugin_with_context", side_effect=AssertionError("The unit sandbox need not load builtin modules")):
+        task = load_task_block(tasks).block[0]
+    assert task.action == "ansible.builtin.find"
+    assert task.evaluate_tags(["nd4x"], [], {})
+
+
+def test_fixture_loader_does_not_trust_runtime_strings():
+    _target, variables, _templar = fixture_context("network", "standalone", "4.3.1")
+    variables["ansible_it_fabric"] = wrap_var("{{ 6 * 7 }}")
+    templar = Templar(loader=DataLoader(), variables=variables)
+    assert templar.template(variables["nd4x_network_common_args"])["fabric_name"] == "{{ 6 * 7 }}"
 
 
 def validate_actions(config, actions, state="merged"):
@@ -114,7 +152,7 @@ def test_authoritative_network_fixtures_exercise_omitted_layer_with_native_readb
     target, variables, templar = fixture_context("network", topology, release)
     variables["ansible_search_path"] = [str(target)]
     templar = Templar(loader=DataLoader(), variables=variables)
-    tasks = yaml.safe_load((target / f"tasks/nd4x_{state}.yaml").read_text())
+    tasks = load_fixture_yaml(target / f"tasks/nd4x_{state}.yaml")
     task = next(task for task in tasks if task.get("name", "").startswith(state.upper() + ":"))
     harness = task["cisco.nd.nd4x_module_test"]
     config = templar.template(harness["config"])
@@ -137,7 +175,7 @@ def test_l3_network_reset_fixture_omits_layer_and_required_vrf_association(topol
     target, variables, templar = fixture_context("network", topology, release)
     variables.update(ansible_search_path=[str(target)], nd4x_definition_state=state)
     templar = Templar(loader=DataLoader(), variables=variables)
-    tasks = yaml.safe_load((target / "tasks/nd4x_definition_state.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_definition_state.yaml")
     task = next(task for task in tasks if "L3: Retain omitted network mode" in task.get("name", ""))
     harness = task["cisco.nd.nd4x_module_test"]
     config = templar.template(harness["config"])
@@ -156,7 +194,7 @@ def test_l3_network_reset_fixture_omits_layer_and_required_vrf_association(topol
 @pytest.mark.parametrize("release", RELEASES)
 def test_primary_pvlan_layer_regression_stays_in_opt_in_suite(topology, release):
     target, variables, templar = fixture_context("network", topology, release)
-    tasks = yaml.safe_load((target / "tasks/nd4x_pvlan.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_pvlan.yaml")
     task = next(task for task in tasks if "omitted network mode preserves the primary PVLAN" in task.get("name", ""))
     assert task["loop"] == ["merged", "replaced", "staged"]
     assert any("privateVlan" in str(prerequisite.get("ansible.builtin.assert", {})) for prerequisite in tasks)
@@ -181,10 +219,10 @@ def test_child_only_reset_preserves_the_preceding_parent_routing_tag(topology, r
     target, variables, _templar = fixture_context("network", topology, release)
     variables.update(ansible_search_path=[str(target)], nd4x_definition_state=state)
     templar = Templar(loader=DataLoader(), variables=variables)
-    parent_tasks = yaml.safe_load((target / "tasks/nd4x_definition_state.yaml").read_text())
+    parent_tasks = load_fixture_yaml(target / "tasks/nd4x_definition_state.yaml")
     parent_task = next(task for task in parent_tasks if "L3: Retain omitted network mode" in task.get("name", ""))
     parent_config = templar.template(parent_task["cisco.nd.nd4x_module_test"]["config"])[0]
-    child_tasks = yaml.safe_load((target / "tasks/nd4x_child_state.yaml").read_text())
+    child_tasks = load_fixture_yaml(target / "tasks/nd4x_child_state.yaml")
     child_task = next(task for task in child_tasks if "CHILD RESET: Omitted member fields" in task.get("name", ""))
     harness = child_task["cisco.nd.nd4x_module_test"]
     child_config = templar.template(harness["config"])[0]
@@ -334,7 +372,7 @@ def test_native_setup_and_legacy_calls_use_explicit_resource_actions(resource):
     del variables, templar
     count = 0
     for path in target.rglob("*.yaml"):
-        for args in native_resource_calls(yaml.safe_load(path.read_text())):
+        for args in native_resource_calls(load_fixture_yaml(path)):
             count += 1
             assert args["config_actions"] == {"type": "resource", "deploy": False}, path
             validate_actions([], args["config_actions"], args.get("state", "merged"))
@@ -347,7 +385,7 @@ def test_all_target_yaml_and_static_harness_contracts_parse(resource):
     del variables, templar
     plugin = ActionModule.__new__(ActionModule)
     for path in sorted((target / "tasks").glob("nd4x_*.yaml")):
-        tasks = yaml.safe_load(path.read_text())
+        tasks = load_fixture_yaml(path)
         assert isinstance(tasks, list), path
         for task in tasks:
             if "cisco.nd.nd4x_module_test" in task:
@@ -378,9 +416,8 @@ def walk_tasks(block):
 def test_tag_selection_keeps_state_includes_isolated_and_cleanup_selected(resource, selected):
     target, variables, templar = fixture_context(resource, "standalone", "4.3.1")
     del variables, templar
-    tasks = yaml.safe_load((target / "tasks/main.yaml").read_text())
-    loader = DataLoader()
-    block = Block.load(data={"block": tasks}, loader=loader, variable_manager=VariableManager(loader=loader))
+    tasks = load_fixture_yaml(target / "tasks/main.yaml")
+    block = load_task_block(tasks)
     selected_tasks = [task for task in walk_tasks(block) if task.evaluate_tags([f"nd4x_{selected}"], [], {})]
     includes = [task.args for task in selected_tasks if task.action == "ansible.builtin.include_tasks"]
     filenames = [args.get("file", args.get("_raw_params")) for args in includes]
@@ -410,7 +447,7 @@ def test_tag_selection_keeps_state_includes_isolated_and_cleanup_selected(resour
 def test_isolated_tag_selects_only_the_fixture_case_without_harness_cleanup(resource, tag):
     target, variables, templar = fixture_context(resource, "standalone", "4.3.1")
     del templar
-    tasks = yaml.safe_load((target / "tasks/main.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/main.yaml")
     tags = [tag]
     variables["ansible_run_tags"] = tags
     facts = tasks[0]["ansible.builtin.set_fact"]
@@ -426,23 +463,22 @@ def test_isolated_tag_selects_only_the_fixture_case_without_harness_cleanup(reso
     assert not assert_conditions(preflight["when"], variables)
     outer = next(task for task in tasks if "always" in task)
     assert not assert_conditions(outer["when"], variables)
-    loader = DataLoader()
-    block = Block.load(data={"block": tasks}, loader=loader, variable_manager=VariableManager(loader=loader))
+    block = load_task_block(tasks)
     case = next(task for task in walk_tasks(block) if task.args.get("file", task.args.get("_raw_params")) == f"{tag}.yaml")
     assert case.evaluate_tags(tags, [], {})
     assert not case.evaluate_tags(["nd4x"], [], {})
     assert not case.evaluate_tags(["nd4x_staged"], [], {})
-    case_tasks = yaml.safe_load((target / f"tasks/{tag}.yaml").read_text())
-    Block.load(data={"block": case_tasks}, loader=loader, variable_manager=VariableManager(loader=loader))
+    case_tasks = load_fixture_yaml(target / f"tasks/{tag}.yaml")
+    load_task_block(case_tasks)
 
 
 @pytest.mark.parametrize("resource", RESOURCES)
 def test_fabric_feature_cases_use_valid_sparse_config_without_deploying(resource):
-    target, _, _ = fixture_context(resource, "standalone", "4.3.1")
-    tasks = yaml.safe_load((target / "tasks/nd4x_fabric_features.yaml").read_text())[-1]
+    target, _variables, _templar = fixture_context(resource, "standalone", "4.3.1")
+    tasks = load_fixture_yaml(target / "tasks/nd4x_fabric_features.yaml")[-1]
     cases = tasks["vars"][f"nd4x_{resource}_feature_cases"]
     harness = next(task["cisco.nd.nd4x_module_test"] for task in tasks["block"] if "cisco.nd.nd4x_module_test" in task)
-    common = yaml.safe_load((target / "vars/main.yaml").read_text())[f"nd4x_{resource}_common_args"]
+    common = load_fixture_yaml(target / "vars/main.yaml")[f"nd4x_{resource}_common_args"]
     assert {case["setting"] for case in cases} == {"trm_enable", "ipv6_trm", "netflow_enable"}
     assert common["config_actions"] == {"type": "resource", "deploy": False}
     assert harness["expected"] == {"check_mode": {"changed": False, "failed": True}, "apply": {"changed": False, "failed": True}}
@@ -468,10 +504,9 @@ def test_fabric_feature_cases_use_valid_sparse_config_without_deploying(resource
     ],
 )
 def test_parity_harness_tasks_use_nondeploying_scoped_actions(resource, case):
-    target, variables, _ = fixture_context(resource, "standalone", "4.3.1")
+    target, variables, _templar = fixture_context(resource, "standalone", "4.3.1")
     path = target / "tasks" / f"nd4x_{case}.yaml"
-    loader = DataLoader()
-    block = Block.load(data={"block": yaml.safe_load(path.read_text())}, loader=loader, variable_manager=VariableManager(loader=loader))
+    block = load_task_block(load_fixture_yaml(path))
     common = variables[f"nd4x_{resource}_common_args"]
     assert common["config_actions"] == {"type": "resource", "deploy": False}
     action_tasks = []
@@ -493,8 +528,8 @@ def test_parity_harness_tasks_use_nondeploying_scoped_actions(resource, case):
 
 @pytest.mark.parametrize(("validation_first", "validates_peer", "accepted"), [(True, True, True), (False, True, False), (True, False, False)])
 def test_partial_port_harness_requires_peer_validation_before_detach(validation_first, validates_peer, accepted):
-    target, _, _ = fixture_context("network", "standalone", "4.3.1")
-    tasks = yaml.safe_load((target / "tasks/nd4x_vpc_partial_ports.yaml").read_text())
+    target, _variables, _templar = fixture_context("network", "standalone", "4.3.1")
+    tasks = load_fixture_yaml(target / "tasks/nd4x_vpc_partial_ports.yaml")
     task = next(task for task in tasks if task["name"].startswith("Verify validation"))
     fabric_path = "/api/v1/manage/fabrics/UNIT_FABRIC"
     path = fabric_path + "/networkAttachments"
@@ -522,8 +557,8 @@ def test_partial_port_harness_requires_peer_validation_before_detach(validation_
 @pytest.mark.parametrize("resource", RESOURCES)
 @pytest.mark.parametrize("unlisted_attachment_survives", [True, False])
 def test_listed_staging_readback_requires_the_unlisted_attachment(resource, unlisted_attachment_survives):
-    target, _, _ = fixture_context(resource, "standalone", "4.3.1")
-    tasks = yaml.safe_load((target / "tasks/nd4x_staged_listed.yaml").read_text())[-1]["block"]
+    target, _variables, _templar = fixture_context(resource, "standalone", "4.3.1")
+    tasks = load_fixture_yaml(target / "tasks/nd4x_staged_listed.yaml")[-1]["block"]
     check = tasks[-1]
     assertions = check["ansible.builtin.assert"]["that"]
     env = Environment()
@@ -553,22 +588,19 @@ def test_listed_staging_readback_requires_the_unlisted_attachment(resource, unli
 def assert_conditions(conditions, variables):
     """Evaluate the target's real safety expressions with Ansible's evaluator."""
     loader = DataLoader()
+    templar = Templar(loader=loader, variables=variables)
+    evaluate = getattr(templar, "evaluate_conditional", None)
+    if callable(evaluate):
+        return all(evaluate(condition) for condition in conditions)
     conditional = Conditional(loader=loader)
     conditional.when = conditions
-    templar = Templar(loader=loader, variables=variables)
-    evaluate = getattr(conditional, "evaluate_conditional", None)
-    if callable(evaluate):
-        return evaluate(templar, variables)
-    evaluate_with_result = getattr(conditional, "evaluate_conditional_with_result", None)
-    if callable(evaluate_with_result):
-        return evaluate_with_result(templar, variables)[0]
-    return all(conditional._check_conditional(condition, templar, variables) for condition in conditional.when)
+    return conditional.evaluate_conditional(templar, variables)
 
 
 def network_port_assertions(filename, task_name):
     """Load the actual expressions and register the collection filter as Ansible does."""
     path = TARGETS / "nd_manage_networks/tasks" / filename
-    tasks = yaml.safe_load(path.read_text())
+    tasks = load_fixture_yaml(path)
     if filename == "nd4x_pvlan.yaml":
         tasks = next(task["block"] for task in tasks if task["name"] == "Exercise explicitly reserved PVLAN attachment ports")
     guard = next(task["ansible.builtin.assert"]["that"] for task in tasks if task["name"] == task_name)
@@ -643,7 +675,7 @@ def test_network_trunk_preservation_assertions_normalize_names_and_keep_mode_fil
 def test_destructive_scope_guard_rejects_unowned_members(resource):
     target, variables, templar = fixture_context(resource, "msd", "4.3.1")
     del templar
-    tasks = yaml.safe_load((target / "tasks/nd4x_scope_preflight.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_scope_preflight.yaml")
     guard = next(task["ansible.builtin.assert"]["that"] for task in tasks if "ansible.builtin.assert" in task)
     name_key = "networkName" if resource == "network" else "vrfName"
     variables.update(
@@ -666,7 +698,7 @@ def test_destructive_scope_guard_rejects_unowned_members(resource):
 def test_deploy_assertions_enforce_scope_and_identical_predictive_targets(resource, fault):
     target, variables, templar = fixture_context(resource, "standalone", "4.3.1")
     del templar
-    tasks = yaml.safe_load((target / "tasks/nd4x_attachments.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_attachments.yaml")
     guard = next(
         task["ansible.builtin.assert"]["that"] for task in tasks if task.get("name") == "Require resource-scoped predictive and applied deployment targets"
     )
@@ -700,7 +732,7 @@ def test_deploy_assertions_enforce_scope_and_identical_predictive_targets(resour
 def test_preflight_only_selection_does_not_enter_mutation_or_cleanup_block(resource):
     target, variables, templar = fixture_context(resource, "standalone", "4.3.1")
     del templar
-    tasks = yaml.safe_load((target / "tasks/main.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/main.yaml")
     variables.update({"ansible_run_tags": ["nd4x_preflight"]})
     facts = tasks[0]["ansible.builtin.set_fact"]
     variables.update(Templar(loader=DataLoader(), variables=variables).template(facts))
@@ -718,7 +750,7 @@ def test_gathered_assertions_select_owned_resource_among_unrelated_definitions(r
     gathered = {"gathered": [{name_key: "UNRELATED", "netflow_enable": True}, {name_key: owned_name}]}
     result = {"parent_fabric": gathered} if wrapped else gathered
     variables[f"nd4x_{resource}_gathered"] = {"first_run_result": result}
-    tasks = yaml.safe_load((target / "tasks/nd4x_gathered.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_gathered.yaml")
     select = next(task for task in tasks if task.get("name") == "Select the owned fixture from the gathered inventory")
     variables.update(Templar(loader=DataLoader(), variables=variables).template(select["ansible.builtin.set_fact"]))
     guards = [task["ansible.builtin.assert"]["that"] for task in tasks if "ansible.builtin.assert" in task]
@@ -733,7 +765,7 @@ def test_secondary_cleanup_requires_supported_pvlan_opt_in(topology, pvlan_enabl
     target, variables, templar = fixture_context("network", topology, "4.3.1")
     del templar
     variables["nd4x_network_pvlan_enabled"] = pvlan_enabled
-    tasks = yaml.safe_load((target / "tasks/nd4x_reset.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_reset.yaml")
     assert assert_conditions(tasks[0]["when"], variables) is (pvlan_enabled and topology != "mcfg")
     assert "when" not in tasks[1]
 
@@ -741,7 +773,7 @@ def test_secondary_cleanup_requires_supported_pvlan_opt_in(topology, pvlan_enabl
 @pytest.mark.parametrize("topology", TOPOLOGIES)
 def test_attachment_deployment_does_not_require_arp_suppression_tcam(topology):
     target, variables, templar = fixture_context("network", topology, "4.3.1")
-    tasks = yaml.safe_load((target / "tasks/nd4x_attachments.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_attachments.yaml")
     create = next(task for task in tasks if task.get("name") == "Create and attach a fresh resource in one module call")
     config = templar.template(create["cisco.nd.nd4x_module_test"]["config"])
     assert config[0]["arp_suppression"] is False
@@ -762,7 +794,7 @@ def test_bgp_wire_guard_uses_actual_ansible_conditions_without_coercion(release,
             "nd4x_vrf_property_result": {"nd_query_results": [{"result": {"current": {"fabricData": {"bgpPasswordKeyType": observed}}}}]},
         }
     )
-    tasks = yaml.safe_load((target / "tasks/nd4x_property.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_property.yaml")
     guard = next(task for task in tasks if task.get("name") == "Verify release-specific BGP key readback without coercing its type")
     assert assert_conditions(guard["ansible.builtin.assert"]["that"], variables) is correct_type
 
@@ -781,7 +813,7 @@ def inventory_replay(resource, pages, page_size=1000):
             f"{prefix}_rows": [],
         }
     )
-    tasks = yaml.safe_load((target / "tasks/nd4x_inventory_page.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_inventory_page.yaml")
     read_paths = []
     for current in pages:
         for task in tasks:
@@ -821,7 +853,7 @@ def test_inventory_without_counts_uses_the_configured_page_size(resource, page_s
 def test_inventory_page_size_is_bounded_before_controller_access(resource, page_size, valid):
     target, variables, templar = fixture_context(resource, "standalone", "4.3.1")
     del templar
-    tasks = yaml.safe_load((target / "tasks/nd4x_preflight.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_preflight.yaml")
     guards = [condition for condition in tasks[0]["ansible.builtin.assert"]["that"] if "harness_page_size" in condition]
     assert len(guards) == 2
     variables[f"nd_{resource}_harness_page_size"] = page_size
@@ -881,7 +913,7 @@ def test_predictive_query_contract_covers_every_receiving_scope(resource, topolo
                 {"name": "CHILD2", "api": "/api/v1/manage/fabrics/CHILD2", "suffix": "?clusterName=C2" if topology == "mcfg" else ""},
             ]
         )
-    tasks = yaml.safe_load((target / "tasks/nd4x_preflight.yaml").read_text())
+    tasks = load_fixture_yaml(target / "tasks/nd4x_preflight.yaml")
     supported = next(task for task in tasks if "block" in task)["block"]
     snapshot_task = next(task for task in supported if task.get("name") == "Build complete predictive definition and attachment snapshots")
     variables[f"{prefix}_snapshots"] = []
