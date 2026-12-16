@@ -23,6 +23,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
     field_validator,
     model_validator,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.enums import (
     AimlQosPolicyEnum,
     AllowVlanOnLeafTorPairingEnum,
@@ -1741,6 +1742,21 @@ class FabricEbgpModel(FabricBaseModel):
                 raise ValueError("energy_management is not managed by the eBGP fabric module")
             return value.model_dump(exclude={"energy_management"}, exclude_unset=True)
         return value
+
+    def get_diff(self, other: NDBaseModel, exclude_unset: bool = False) -> bool:
+        """Ignore ASN auto-allocation in the comparison for Same-Tier-AS merges."""
+        if not exclude_unset or not isinstance(other, type(self)) or self.management is None or other.management is None:
+            return super().get_diff(other, exclude_unset=exclude_unset)
+
+        requested = other.management
+        if "bgp_asn_auto_allocation" not in requested.model_fields_set or requested.bgp_asn_auto_allocation is None:
+            return super().get_diff(other, exclude_unset=exclude_unset)
+
+        effective_mode = requested.bgp_as_mode if "bgp_as_mode" in requested.model_fields_set else self.management.bgp_as_mode
+        if effective_mode == BgpAsModeEnum.SAME_TIER_AS:
+            comparison_management = requested.model_copy(update={"bgp_asn_auto_allocation": None})
+            other = other.model_copy(update={"management": comparison_management})
+        return super().get_diff(other, exclude_unset=exclude_unset)
 
     def _post_validate_consistency(self) -> None:
         """Propagate BGP ASN to site_id if site_id is empty."""
