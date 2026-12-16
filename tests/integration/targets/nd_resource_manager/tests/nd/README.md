@@ -74,3 +74,20 @@ Fabric names can be supplied independently with:
 Files under `base/` cover pool names common to all supported fabric types.
 Files under `ibgp/`, `ebgp/`, and `external/` cover the delta pool names for
 each fabric type from `FABRIC_SUPPORTED_POOLS`.
+
+## Legacy iBGP pair allocations
+
+The root-level merge, gathered, and delete fixtures identify both `VPC_DOMAIN_ID`
+and `vpcPeerLinkVlan` with the switch serial pair (`serial1~serial2`). A free-text
+domain name is invalid for ND, and a suffixed peer-link name conflicts with VLAN
+3600 when the pair already owns it.
+
+Before cleanup, these tests gather and preserve existing pair allocations. Their
+current values are reused idempotently, not replaced with fixture defaults.
+Only test-owned resources are deleted, and the original pair allocations are
+verified after cleanup. Incompatible or ambiguous existing allocations fail
+before any cleanup. All 26 resources remain in the merge and gather checks;
+create/delete counts include only the resources owned by the test. Resource
+uniqueness is counted by `(pool_name, entity_name)`, not entity name alone.
+
+These tests modify allocations and must run only on a dedicated test fabric.

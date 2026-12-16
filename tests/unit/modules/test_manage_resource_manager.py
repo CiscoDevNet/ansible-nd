@@ -10,10 +10,15 @@ from __future__ import absolute_import, annotations, division, print_function
 __metaclass__ = type  # pylint: disable=invalid-name
 
 import logging
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+import yaml
+from ansible.parsing.dataloader import DataLoader
+from ansible.playbook.conditional import Conditional
+from ansible.template import Templar
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import (
     NDModuleError,
 )
@@ -41,6 +46,156 @@ from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Resul
 from ansible_collections.cisco.nd.plugins.modules import nd_manage_resource_manager as manage_resource_manager_module
 
 LOG = logging.getLogger("nd.tests.resource_manager")
+
+
+@pytest.fixture
+def legacy_pair_testcases():
+    target = Path(__file__).resolve().parents[2] / "integration/targets/nd_resource_manager"
+    cases = {
+        name: yaml.safe_load((target / "tests/nd" / (name + ".yaml")).read_text(encoding="utf-8"))
+        for name in ("merge", "gathered", "delete")
+    }
+    prepare = yaml.safe_load((target / "tasks/prepare_legacy_pair_resources.yaml").read_text(encoding="utf-8"))
+    verify = yaml.safe_load((target / "tasks/verify_legacy_pair_resources.yaml").read_text(encoding="utf-8"))
+    return cases, prepare, verify
+
+
+def _evaluate_fixture_tasks(tasks, variables):
+    loader = DataLoader()
+    for task in tasks:
+        templar = Templar(loader=loader, variables=variables)
+        items = templar.template(task["loop"]) if "loop" in task else [None]
+        for item in items:
+            task_variables = dict(variables, item=item)
+            templar = Templar(loader=loader, variables=task_variables)
+            if "ansible.builtin.set_fact" in task:
+                variables.update(templar.template(task["ansible.builtin.set_fact"]))
+            elif "ansible.builtin.assert" in task:
+                conditional = Conditional(loader=loader)
+                conditional.when = task["ansible.builtin.assert"]["that"]
+                assert conditional.evaluate_conditional(templar, task_variables), task["name"]
+    return variables
+
+
+def _pair_fixture_variables(resources):
+    return {
+        "ansible_sno_1": "SER1",
+        "ansible_sno_2": "SER2",
+        "ansible_switch1": "192.0.2.1",
+        "ansible_switch2": "192.0.2.2",
+        "intf_1_2": "Ethernet1/2",
+        "intf_1_3": "Ethernet1/3",
+        "intf_1_10": "Ethernet1/10",
+        "rm_pair_allocations": {"gathered": resources},
+    }
+
+
+@pytest.mark.parametrize("testcase", ["merge", "gathered", "delete"])
+@pytest.mark.parametrize("existing_pools", [[], ["VPC_DOMAIN_ID"], ["vpcPeerLinkVlan"], ["VPC_DOMAIN_ID", "vpcPeerLinkVlan"]])
+def test_legacy_pair_lifecycle_preserves_controller_allocations(legacy_pair_testcases, testcase, existing_pools):
+    cases, prepare, verify = legacy_pair_testcases
+    resources = [
+        {
+            "pool_name": pool,
+            "entity_name": "SER2~SER1",
+            "scope_type": "fabric" if pool == "VPC_DOMAIN_ID" else "device_pair",
+            "resource": "42" if pool == "VPC_DOMAIN_ID" else ("3700" if testcase == "delete" else "3600"),
+        }
+        for pool in existing_pools
+    ]
+    tasks = cases[testcase]
+    variables = _evaluate_fixture_tasks([tasks[0]] + prepare, _pair_fixture_variables(resources))
+    configs = variables["rm_ibgp_all_pools_config"]
+    owned = variables["rm_test_owned_config"]
+    assert len(configs) == 26
+    assert len(owned) == 26 - len(resources)
+    assert not set(existing_pools).intersection(item["pool_name"] for item in owned)
+    for pool in ("VPC_DOMAIN_ID", "vpcPeerLinkVlan"):
+        assert next(item for item in configs if item["pool_name"] == pool)["entity_name"] == "SER1~SER2"
+
+    existing = [
+        _response(
+            entity_name=item["entity_name"],
+            pool_name=item["pool_name"],
+            resource_value=item["resource"],
+            scope_details={"scope_type": "fabric" if item["pool_name"] == "VPC_DOMAIN_ID" else "devicePair"},
+        )
+        for item in resources
+    ]
+    proposed = ResourceManagerDiffEngine.validate_configs(configs, "merged", log=LOG)
+    changes = ResourceManagerDiffEngine.compute_changes(proposed, existing, log=LOG)
+    assert changes["to_update"] == []
+    assert len(changes["idempotent"]) == len(resources)
+    assert len(changes["to_add"]) == len(owned)
+    scopes = {"device_pair": "devicePair", "device_interface": "deviceInterface"}
+    merged = [
+        {
+            "entityName": cfg.entity_name,
+            "poolName": cfg.pool_name,
+            "resourceValue": cfg.resource,
+            "scopeDetails": {"scopeType": scopes.get(cfg.scope_type, cfg.scope_type)},
+        }
+        for cfg, _, _ in changes["to_add"]
+    ]
+    variables["result"] = {"changed": True, "diff": [{"merged": merged, "deleted": [], "debugs": []}]}
+    create_name = {
+        "merge": "Assert merge result",
+        "gathered": "Assert create result before gathered",
+        "delete": "Assert create result before delete",
+    }[testcase]
+    create_assertion = next(child for task in tasks for child in task.get("block", []) if child.get("name") == create_name)
+    _evaluate_fixture_tasks([create_assertion], variables)
+    deletion = ResourceManagerDiffEngine.compute_changes(
+        ResourceManagerDiffEngine.validate_configs(owned, "deleted", log=LOG), existing, log=LOG
+    )
+    assert deletion["idempotent"] == deletion["to_update"] == []
+
+    flattened = tasks + [child for task in tasks for child in task.get("block", []) + task.get("always", [])]
+    for task in flattened:
+        config = task.get("cisco.nd.nd_manage_resource_manager", {})
+        if config.get("state") == "deleted":
+            assert Templar(loader=DataLoader(), variables=variables).template(config["config"]) == owned
+    variables["rm_pair_allocations_after"] = {"gathered": list(reversed(resources))}
+    _evaluate_fixture_tasks(verify, variables)
+
+
+@pytest.mark.parametrize("invalid", ["duplicate", "scope"])
+def test_legacy_pair_preparation_rejects_unsafe_allocations(legacy_pair_testcases, invalid):
+    cases, prepare, _ = legacy_pair_testcases
+    resource = {"pool_name": "vpcPeerLinkVlan", "entity_name": "SER1~SER2", "scope_type": "device_pair", "resource": "3600"}
+    resources = [resource, resource] if invalid == "duplicate" else [dict(resource, scope_type="fabric")]
+    variables = _pair_fixture_variables(resources)
+    with pytest.raises(AssertionError, match="Assert existing pair allocations"):
+        _evaluate_fixture_tasks([cases["merge"][0]] + prepare, variables)
+    assert "rm_test_owned_config" not in variables
+
+
+@pytest.mark.parametrize("testcase", ["merge", "gathered"])
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_legacy_pair_resource_count_uses_pool_and_entity(legacy_pair_testcases, testcase, duplicate):
+    cases, prepare, _ = legacy_pair_testcases
+    tasks = cases[testcase]
+    variables = _evaluate_fixture_tasks([tasks[0]] + prepare, _pair_fixture_variables([]))
+    config = list(variables["rm_ibgp_all_pools_config"])
+    if duplicate:
+        config[-1] = config[0]
+    variables.update(rm_ibgp_all_pools_config=config, result={"gathered": config})
+    flattened = tasks + [child for task in tasks for child in task.get("block", [])]
+    name = "Assert VXLAN iBGP all-pool fixture" if testcase == "merge" else "Assert gathered VXLAN iBGP all-pool resources"
+    assertion = next(task["ansible.builtin.assert"]["that"] for task in flattened if task.get("name") == name)
+    conditional = Conditional(loader=DataLoader())
+    conditional.when = [assertion[1]]
+    assert conditional.evaluate_conditional(Templar(loader=DataLoader(), variables=variables), variables) is not duplicate
+
+
+def test_legacy_pair_cleanup_detects_changed_allocations(legacy_pair_testcases):
+    _, _, verify = legacy_pair_testcases
+    variables = {
+        "rm_preserved_pair_resources": [{"pool_name": "vpcPeerLinkVlan", "resource": "3600"}],
+        "rm_pair_allocations_after": {"gathered": [{"pool_name": "vpcPeerLinkVlan", "resource": "3700"}]},
+    }
+    with pytest.raises(AssertionError, match="Assert pre-existing pair allocations were preserved"):
+        _evaluate_fixture_tasks(verify, variables)
 
 
 def _config(**overrides):

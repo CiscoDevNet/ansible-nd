@@ -13,7 +13,7 @@
         pool_name: "L2_VNI"
         scope_type: "fabric"
         resource: "30061"
-      - entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2}}"
+      - entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}"
         pool_type: "ID"
         pool_name: "VPC_DOMAIN_ID"
         scope_type: "fabric"
@@ -170,6 +170,9 @@
           - "{{ ansible_switch1 }}"
         resource: "10.4.61.0/30"
 
+- name: Prepare VXLAN iBGP pair allocations
+  ansible.builtin.include_tasks: ../../tasks/prepare_legacy_pair_resources.yaml
+
 - name: Set expected VXLAN iBGP entity and pool lists
   ansible.builtin.set_fact:
     rm_expected_entity_names: "{{ rm_ibgp_all_pools_config | map(attribute='entity_name') | list }}"
@@ -189,7 +192,7 @@
   cisco.nd.nd_manage_resource_manager: &rm_ibgp_all_pools_delete
     state: deleted
     fabric_name: "{{ ansible_it_fabric }}"
-    config: "{{ rm_ibgp_all_pools_config }}"
+    config: "{{ rm_test_owned_config }}"
   register: result
 
 - name: Assert pre-clean completed
@@ -210,7 +213,7 @@
       ansible.builtin.assert:
         that:
           - 'result.changed == true'
-          - '(result["diff"][0]["merged"] | length) == rm_expected_resource_count'
+          - '(result["diff"][0]["merged"] | length) == (rm_test_owned_config | length)'
           - '(result["diff"][0]["deleted"] | length) == 0'
           - 'result.failed | default(false) == false'
           - result.api_response | default([]) | rejectattr('RETURN_CODE', 'equalto', 200) | list | length == 0
@@ -241,7 +244,10 @@
       ansible.builtin.assert:
         that:
           - '(result["gathered"] | length) >= rm_expected_resource_count' # its greater than or equal to because some resources may be created by ND Controller.
-          - '(result["gathered"] | map(attribute="entity_name") | unique | list | length) >= rm_expected_resource_count'
+          - >-
+            (result["gathered"] | map(attribute='pool_name')
+            | zip(result["gathered"] | map(attribute='entity_name'))
+            | unique | list | length) >= rm_expected_resource_count
           - '(result["gathered"] | map(attribute="pool_name") | unique | list | length) >= (rm_expected_pool_names | unique | length)'
           - >-
             (
@@ -342,6 +348,9 @@
     - name: Delete VXLAN iBGP all-pool resources after gathered test
       cisco.nd.nd_manage_resource_manager: *rm_ibgp_all_pools_delete
       register: result
+
+    - name: Verify VXLAN iBGP pair allocations after cleanup
+      ansible.builtin.include_tasks: ../../tasks/verify_legacy_pair_resources.yaml
 
     - name: Assert cleanup completed
       ansible.builtin.assert:
