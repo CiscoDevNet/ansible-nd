@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import time
 
-from functools import cached_property
 from typing import Any, Callable, ClassVar, Sequence
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import Field
@@ -36,7 +35,6 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.ne
     VxlanL3FabricDataModel,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base import NDBaseOrchestrator
-from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.fabric_resolver import FabricResolverRequestError
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.strategies.base_network import (
     BaseNetworkStrategy,
 )
@@ -85,7 +83,6 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
 
     strategy: BaseNetworkStrategy | None = None
     trace_hook: Callable[..., None] | None = None
-    get_fabric_details: Callable[[str, str | None], dict[str, Any]] | None = Field(default=None, exclude=True)
     staging_effects: NetworkStagingEffects | None = Field(default=None, exclude=True)
     delete_retry_attempts: ClassVar[int] = 3
     delete_retry_delay: ClassVar[int] = 30
@@ -1136,23 +1133,18 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
         network_mode = source_network_mode or payload_network_mode
         if network_mode:
             payload["networkMode"] = network_mode
-        regular_vxlan_type = payload.get("networkType") in (
+        if payload.get("networkType") in (
             NetworkType.VXLAN.value,
             NetworkType.VXLAN_IBGP.value,
             NetworkType.VXLAN_EBGP.value,
             NetworkType.AIML_VXLAN_IBGP.value,
             NetworkType.AIML_VXLAN_EBGP.value,
-        )
-        if regular_vxlan_type:
+        ):
             payload.setdefault("vlanNetworkType", "normal")
         if not payload.get("vrfName") and payload.get("networkMode") == NetworkMode.LAYER2.value:
             payload["vrfName"] = "NA"
 
         l2_fabric_data = self._nested_fabric_data(source.get("l2Data"))
-        if regular_vxlan_type and self.strategy.is_multisite and payload.get("vlanNetworkType") == "normal":
-            enable_ir = self._fabric_enable_ir
-            if enable_ir is not None:
-                l2_fabric_data["enableIr"] = enable_ir
         if l2_fabric_data:
             payload.setdefault("l2Data", {})
             payload["l2Data"].setdefault("fabricData", {})
@@ -1165,23 +1157,6 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
             payload["l3Data"]["fabricData"].update(l3_fabric_data)
 
         return payload
-
-    @cached_property
-    def _fabric_enable_ir(self) -> bool | None:
-        """Resolve the owning fabric's replication mode once, when serializing a write."""
-        fabric_data = self.strategy.fabric_data
-        details = fabric_data.get("manageFabricDetails") or fabric_data
-        management = details.get("management") if isinstance(details, dict) else None
-        mode = management.get("replicationMode") if isinstance(management, dict) else None
-        if mode is None and self.get_fabric_details is not None:
-            try:
-                details = self.get_fabric_details(self.strategy.fabric_name, getattr(self.strategy, "cluster_name", None))
-            except FabricResolverRequestError:
-                self._trace("fabric_replication_mode_lookup_failed", fabric=self.strategy.fabric_name)
-                return None
-            management = details.get("management")
-            mode = management.get("replicationMode") if isinstance(management, dict) else None
-        return mode == "ingress" if mode in ("ingress", "multicast") else None
 
     @staticmethod
     def _nested_fabric_data(value: Any) -> dict[str, Any]:
@@ -1255,15 +1230,10 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
             payload.pop("vlanId", None)
             payload.pop("l2Data", None)
             payload.pop("l3Data", None)
-            if payload.get("networkTemplateName") == "Pvlan_Secondary_Network" and isinstance(payload.get("networkTemplateConfig"), dict):
-                template = dict(payload["networkTemplateConfig"])
-                if self.strategy.is_parent:
-                    template.pop("enableIR", None)
-                else:
-                    enable_ir = self._fabric_enable_ir
-                    if enable_ir is not None:
-                        template["enableIR"] = self._template_config_string(enable_ir)
-                payload["networkTemplateConfig"] = template
+            template = payload.get("networkTemplateConfig")
+            if isinstance(template, dict) and "enableIR" in template:
+                # A replacement may carry ND's saved template. Replication is fabric-owned.
+                payload["networkTemplateConfig"] = {key: value for key, value in template.items() if key != "enableIR"}
         if self.strategy.is_parent:
             payload = self._parent_definition_payload(payload)
         l3_data = payload.get("l3Data")

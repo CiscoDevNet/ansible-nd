@@ -182,6 +182,7 @@ def preflight_feature_changes(
         else:
             effective = current.model_copy(deep=True).merge(proposed) if current is not None and state == "merged" else proposed
         config = effective.to_gathered_config()
+        details = None
         if resource == "Network":
             requested = requested_config[index] if requested_config is not None else proposed.to_gathered_config(exclude_unset=True)
             try:
@@ -189,6 +190,12 @@ def preflight_feature_changes(
             except ValueError as exc:
                 prefix = f"child_fabric_config[{fabric_name}]" if child_network else f"config[{index}] on fabric '{fabric_name}'"
                 raise ValueError(f"{prefix}: {exc}") from exc
+            address = requested.get("multicast_group_address")
+            if isinstance(address, str) and address.strip():
+                details = get_details()
+                management = details.get("management") if isinstance(details, dict) else None
+                if isinstance(management, dict) and management.get("replicationMode") == "ingress":
+                    raise ValueError(f"Network '{name}' on fabric '{fabric_name}': omit multicast_group_address when ingress replication is enabled.")
         if unchanged:
             continue
         if standalone_vrf and resource == "VRF":
@@ -203,7 +210,7 @@ def preflight_feature_changes(
             or (standalone_vrf and resource == "VRF" and config.get("default_security_action") in ("enforcedPermit", "enforcedDeny"))
         ):
             validate_fabric_features(
-                get_details(),
+                get_details() if details is None else details,
                 config,
                 resource,
                 index,
