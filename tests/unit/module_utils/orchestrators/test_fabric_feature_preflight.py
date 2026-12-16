@@ -61,8 +61,11 @@ def test_pvlan_rejects_non_dc_fabrics(fabric_type):
 
 @pytest.mark.parametrize(
     "resource,fabric_type",
-    [(resource, fabric_type) for resource in ("Network", "VRF") for fabric_type in ("vxlanIbgp", "vxlanEbgp", "vxlanCampus")]
-    + [("Network", "aimlVxlanIbgp"), ("Network", "aimlVxlanEbgp")],
+    [
+        (resource, fabric_type)
+        for resource in ("Network", "VRF")
+        for fabric_type in ("vxlanIbgp", "vxlanEbgp", "aimlVxlanIbgp", "aimlVxlanEbgp", "vxlanCampus")
+    ],
 )
 @pytest.mark.parametrize(
     "feature,flag,description",
@@ -84,17 +87,6 @@ def test_affirmative_features_require_fabric_settings(resource, fabric_type, fea
         validate_fabric_features(details, config, resource, 1, "FAB")
 
 
-@pytest.mark.parametrize("fabric_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
-def test_ai_vxlan_fabric_preflight_does_not_extend_to_vrfs(fabric_type):
-    validate_fabric_features(
-        _details(fabric_type, trm=False, netflow=False),
-        {"trm_enable": True, "netflow_enable": True},
-        "VRF",
-        0,
-        "FAB",
-    )
-
-
 def test_disabled_and_unproven_features_are_not_blocked():
     validate_fabric_features(
         _details("vxlanCampus", trm=False, netflow=False),
@@ -111,7 +103,7 @@ def test_disabled_and_unproven_features_are_not_blocked():
         "FAB",
     )
     validate_fabric_features(
-        _details(trm=False),
+        _details("vxlanCampus", trm=False),
         {"dhcp_servers": ["192.0.2.1"], "ipv6_trm": True},
         "Network",
         0,
@@ -344,6 +336,49 @@ def test_operational_network_snapshot_is_not_dependency_intent(child_network):
     )
 
 
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize("status", ["new", "changed", "no_diff"])
+@pytest.mark.parametrize("child_network", [False, True])
+def test_explicit_multicast_group_is_rejected_on_ingress(state, status, child_network):
+    config = {"multicast_group_address": "239.1.1.37"}
+    proposed = _Model("BLUE", config)
+    sm = _StateMachine(proposed, {} if status == "new" else {"BLUE": proposed}, status)
+    details = _details()
+    details["management"]["replicationMode"] = "ingress"
+    with pytest.raises(ValueError, match="Network 'BLUE' on fabric 'FAB': omit multicast_group_address when ingress replication is enabled"):
+        preflight_feature_changes(sm, state, lambda: details, "Network", "FAB", child_network=child_network, requested_config=[config])
+
+
+@pytest.mark.parametrize("replication", ["multicast", None])
+def test_explicit_multicast_group_does_not_require_a_known_multicast_mode(replication):
+    config = {"multicast_group_address": "239.1.1.37", "vlan_network_type": "community"}
+    proposed = _Model("BLUE", config)
+    sm = _StateMachine(proposed, {}, "new")
+    details = _details()
+    details["management"]["replicationMode"] = replication
+    lookups = []
+
+    def get_details():
+        lookups.append("FAB")
+        return details
+
+    preflight_feature_changes(sm, "merged", get_details, "Network", "FAB", requested_config=[config])
+    assert lookups == ["FAB"]
+
+
+@pytest.mark.parametrize("requested", [{}, {"multicast_group_address": None}, {"multicast_group_address": ""}])
+@pytest.mark.parametrize("saved", [None, "239.1.1.37"])
+def test_omitted_multicast_group_leaves_validation_to_nd_without_lookup(requested, saved):
+    current = _Model("BLUE", {"multicast_group_address": saved})
+    proposed = _Model("BLUE", {"vlan_name": "UPDATED"})
+    sm = _StateMachine(proposed, {"BLUE": current}, "changed")
+
+    def unexpected_details():
+        raise AssertionError("Omission must not look up replication mode")
+
+    preflight_feature_changes(sm, "merged", unexpected_details, "Network", "FAB", requested_config=[requested])
+
+
 def test_sparse_standalone_vrf_trm_inherits_existing_required_values():
     current = _Model("BLUE", {"ipv6_trm": True, "v6_no_rp": True, "underlay_mcast_ip": "239.1.1.3"})
     proposed = _Model("BLUE", {"ipv6_trm": True, "v6_no_rp": True})
@@ -354,14 +389,19 @@ def test_sparse_standalone_vrf_trm_inherits_existing_required_values():
     assert current.config["underlay_mcast_ip"] == "239.1.1.3"
 
 
-def test_ipv6_vrf_trm_requires_fabric_setting():
+@pytest.mark.parametrize("resource", ["VRF", "Network"])
+@pytest.mark.parametrize("fabric_type", ["vxlanIbgp", "vxlanEbgp", "aimlVxlanIbgp", "aimlVxlanEbgp"])
+def test_ipv6_trm_requires_fabric_setting(resource, fabric_type):
     config = {"ipv6_trm": True}
+    details = _details(fabric_type, trm=False)
     with pytest.raises(ValueError, match="cannot verify IPv6 TRM"):
-        validate_fabric_features(_details(), config, "VRF", 0, "FAB")
-    details = _details()
+        validate_fabric_features(details, config, resource, 0, "FAB")
     details["management"]["tenantRoutedMulticastIpv6"] = False
     with pytest.raises(ValueError, match="IPv6 Tenant Routed Multicast"):
-        validate_fabric_features(details, config, "VRF", 0, "FAB")
+        validate_fabric_features(details, config, resource, 0, "FAB")
+    validate_fabric_features(details, {"ipv6_trm": False}, resource, 0, "FAB")
+    details["management"]["tenantRoutedMulticastIpv6"] = True
+    validate_fabric_features(details, config, resource, 0, "FAB")
 
 
 def test_attachment_only_change_is_preflighted_but_unchanged_attachment_is_not():

@@ -16,6 +16,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.en
 
 _DC_VXLAN_TYPES = frozenset({"vxlanIbgp", "vxlanEbgp"})
 _AI_VXLAN_TYPES = frozenset({"aimlVxlanIbgp", "aimlVxlanEbgp"})
+_VXLAN_TYPES = _DC_VXLAN_TYPES | _AI_VXLAN_TYPES
 _CAMPUS_TYPE = "vxlanCampus"
 _PVLAN_TYPES = frozenset(
     {
@@ -27,6 +28,10 @@ _PVLAN_TYPES = frozenset(
         "isolated",
     }
 )
+
+
+def _checks_ipv6_trm(resource: str, fabric_type: str | None) -> bool:
+    return resource == "VRF" or (resource == "Network" and fabric_type in _VXLAN_TYPES)
 
 
 def validate_fabric_features(
@@ -47,7 +52,7 @@ def validate_fabric_features(
 
     ### ValueError
 
-    - If a requested PVLAN, IPv4 TRM, or NetFlow feature cannot be used on the fabric.
+    - If a requested PVLAN, TRM, or NetFlow feature cannot be used on the fabric.
     """
     management = details.get("management") if isinstance(details, dict) else None
     if not isinstance(management, dict):
@@ -64,10 +69,11 @@ def validate_fabric_features(
         if management.get("privateVlan") is not True:
             raise ValueError(f"{prefix}: vlan_network_type '{vlan_type}' requires private VLAN to be enabled in fabric settings.")
 
-    ai_vxlan_network = resource == "Network" and fabric_type in _AI_VXLAN_TYPES
-    if fabric_type in _DC_VXLAN_TYPES | {_CAMPUS_TYPE} or ai_vxlan_network:
+    dc_or_campus = fabric_type in _DC_VXLAN_TYPES or fabric_type == _CAMPUS_TYPE
+    if dc_or_campus or fabric_type in _AI_VXLAN_TYPES:
         if (
-            standalone_vrf
+            dc_or_campus
+            and standalone_vrf
             and resource == "VRF"
             and config.get("default_security_action")
             in (
@@ -84,7 +90,7 @@ def validate_fabric_features(
                 raise ValueError(f"{prefix}: cannot verify IPv4 TRM support because the fabric setting is absent.")
             if management["tenantRoutedMulticast"] is not True:
                 raise ValueError(f"{prefix}: trm_enable=true requires IPv4 Tenant Routed Multicast to be enabled in fabric settings.")
-        if resource == "VRF" and config.get("ipv6_trm") is True:
+        if config.get("ipv6_trm") is True and _checks_ipv6_trm(resource, fabric_type):
             if "tenantRoutedMulticastIpv6" not in management:
                 raise ValueError(f"{prefix}: cannot verify IPv6 TRM support because the fabric setting is absent.")
             if management["tenantRoutedMulticastIpv6"] is not True:
@@ -176,6 +182,7 @@ def preflight_feature_changes(
         else:
             effective = current.model_copy(deep=True).merge(proposed) if current is not None and state == "merged" else proposed
         config = effective.to_gathered_config()
+        details = None
         if resource == "Network":
             requested = requested_config[index] if requested_config is not None else proposed.to_gathered_config(exclude_unset=True)
             try:
@@ -183,6 +190,12 @@ def preflight_feature_changes(
             except ValueError as exc:
                 prefix = f"child_fabric_config[{fabric_name}]" if child_network else f"config[{index}] on fabric '{fabric_name}'"
                 raise ValueError(f"{prefix}: {exc}") from exc
+            address = requested.get("multicast_group_address")
+            if isinstance(address, str) and address.strip():
+                details = get_details()
+                management = details.get("management") if isinstance(details, dict) else None
+                if isinstance(management, dict) and management.get("replicationMode") == "ingress":
+                    raise ValueError(f"Network '{name}' on fabric '{fabric_name}': omit multicast_group_address when ingress replication is enabled.")
         if unchanged:
             continue
         if standalone_vrf and resource == "VRF":
@@ -192,12 +205,12 @@ def preflight_feature_changes(
         if (
             (resource == "Network" and config.get("vlan_network_type") in _PVLAN_TYPES)
             or config.get("trm_enable") is True
-            or (resource == "VRF" and config.get("ipv6_trm") is True)
+            or (config.get("ipv6_trm") is True and _checks_ipv6_trm(resource, getattr(effective, "network_type", None)))
             or config.get("netflow_enable") is True
             or (standalone_vrf and resource == "VRF" and config.get("default_security_action") in ("enforcedPermit", "enforcedDeny"))
         ):
             validate_fabric_features(
-                get_details(),
+                get_details() if details is None else details,
                 config,
                 resource,
                 index,

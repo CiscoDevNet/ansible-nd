@@ -414,11 +414,6 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
             "vlanId": self._template_config_string(self._value(config, "vlan_id", "vlanId")),
             "vrfName": "NA",
         }
-        if not self.strategy.is_parent:
-            management = (self.strategy.fabric_data.get("manageFabricDetails") or {}).get("management") or {}
-            replication = management.get("replicationMode")
-            if replication in ("ingress", "multicast"):
-                template_config["enableIR"] = self._template_config_string(replication == "ingress")
         vlan_name = self._value(config, "vlan_name", "vlanName")
         if vlan_name is not None:
             template_config["vlanName"] = self._template_config_string(vlan_name)
@@ -1235,6 +1230,10 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
             payload.pop("vlanId", None)
             payload.pop("l2Data", None)
             payload.pop("l3Data", None)
+            template = payload.get("networkTemplateConfig")
+            if isinstance(template, dict) and "enableIR" in template:
+                # A replacement may carry ND's saved template. Replication is fabric-owned.
+                payload["networkTemplateConfig"] = {key: value for key, value in template.items() if key != "enableIR"}
         if self.strategy.is_parent:
             payload = self._parent_definition_payload(payload)
         l3_data = payload.get("l3Data")
