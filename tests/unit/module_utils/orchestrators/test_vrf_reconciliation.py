@@ -816,7 +816,7 @@ def test_trm_sparse_disable_does_not_cause_authoritative_update(vrf_type, state,
     assert vrf_controller["row"]["fabricData"]["trmData"][external] is True
 
     assert _run(strategy, {"vrf_name": "BLUE", enabled: False}).output.format()["changed"] is True
-    _, merged_write = vrf_controller["writes"]
+    _seed_write, merged_write = vrf_controller["writes"]
     disabled = deepcopy(vrf_controller["row"])
     for row in (merged_write["data"], disabled):
         trm = row["fabricData"]["trmData"]
