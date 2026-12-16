@@ -283,6 +283,8 @@ notes:
   and border switches (V(routedHost) on NX-OS, V(iosXeRoutedHost) on IOS-XE). A port that already is its role default is not reset
   again. With O(config_actions.deploy=true) it is deployed only when the controller's preview of that port reports pending
   configuration, and it must pass the same fabric-link, port-channel membership, and child-subinterface checks as a port that is reset.
+  That deployment ships all configuration pending on the named port, not only a reset. A change staged on it by an earlier task or
+  another operator, such as a description update, is deployed with it, as the standalone Ethernet modules do. Other ports are not added.
 - An unconfigured physical interface at its switch-role default retains the ordinary bulk-create path and is never converted into a
   per-interface transition, preserving the workflow's scale advantage.
 - Interface inventory and safety data must be complete and internally consistent before planning or mutation; incomplete or
