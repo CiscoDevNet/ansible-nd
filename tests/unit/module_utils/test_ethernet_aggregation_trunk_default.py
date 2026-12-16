@@ -339,7 +339,8 @@ def test_ethernet_aggregation_trunk_default_00130(switch_id, policy, expected) -
     - EthernetBaseOrchestrator._edge_trunk_default
     """
     orchestrator = _two_switches(EthernetTrunkHostInterfaceOrchestrator)
-    record = _record("trunk", "nx-os", policy) | {"switchId": switch_id}
+    # The replay check reads the cached switch inventory for child subinterfaces, as `reconcile_absent_deletes` has loaded it.
+    record = _seed(orchestrator, switch_id, policy, "Ethernet1/60")
 
     assert orchestrator._is_absent_delete_reset_target(record, "trunk", orchestrator._edge_trunk_default(switch_id)) is expected
     assert orchestrator._can_replay_absent_delete(record) is expected
@@ -364,6 +365,9 @@ def test_ethernet_aggregation_trunk_default_00135() -> None:
     - EthernetBaseOrchestrator._can_replay_absent_delete
     """
     orchestrator = _two_switches(EthernetTrunkHostInterfaceOrchestrator)
+    # The replay check reads the cached switch inventory for child subinterfaces, as `reconcile_absent_deletes` has loaded it.
+    for seeded_switch in (SN_AGG, SN_LEAF):
+        _seed(orchestrator, seeded_switch, AGG_DEFAULT, "Ethernet1/60")
     record = _record("trunk", "nx-os", AGG_DEFAULT)
     del record["switchId"]
 
