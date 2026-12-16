@@ -710,10 +710,12 @@ class NetworkWorkflowCoordinator:
             rest_send.sender = sender
             rest_send.response_handler = ResponseHandler()
 
+            resolver = getattr(self, "_fabric_resolver", None)
             orchestrator = NDNetworkOrchestrator(
                 rest_send=rest_send,
                 strategy=active_strategy,
                 trace_hook=self._trace,
+                get_fabric_details=resolver.get_fabric_details if resolver else None,
             )
             orchestrator.staging_effects = getattr(self, "_network_staging_effects", None)
             self.module.params["config"] = orchestrator.prepare_config_data(module_args.get("config") or [])

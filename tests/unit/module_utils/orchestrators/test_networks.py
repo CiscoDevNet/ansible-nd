@@ -9,7 +9,7 @@ from copy import deepcopy
 import pytest
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
@@ -37,6 +37,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.network_att
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.network_config_utils import (
     network_name_filter,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.fabric_resolver import FabricResolverRequestError
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.networks import (
     NDNetworkOrchestrator,
 )
@@ -3384,6 +3385,101 @@ def test_child_multicast_omission_and_explicit_change_follow_parent_sparse_contr
             if changed:
                 readback = deepcopy(readback)
                 readback["l2Data"]["fabricData"]["multicastGroup"] = requested_group
+
+
+def _replication_network(name, vni, enable_ir):
+    return {
+        "fabricName": "fab1",
+        "networkName": name,
+        "networkType": "vxlanIbgp",
+        "networkMode": "layer3",
+        "networkId": vni,
+        "vlanNetworkType": "normal",
+        "vrfName": "BLUE",
+        "l2Data": {"fabricData": {"enableIr": enable_ir}},
+        "l3Data": {"gatewayIpv4Address": "192.0.2.1/24", "fabricData": {"gatewayOnBorder": False}},
+    }
+
+
+@pytest.mark.parametrize("replication_mode,enable_ir", [("ingress", True), ("multicast", False)])
+@pytest.mark.parametrize("cached", [False, True])
+def test_child_put_derives_replication_once_and_repeat_does_not_read_or_write(replication_mode, enable_ir, cached):
+    management = {"replicationMode": replication_mode}
+    config = [{"network_name": name, "gateway_on_border": True} for name in ("N1", "N2")]
+    if not enable_ir:
+        for entry in config:
+            entry["multicast_group_address"] = "239.1.1.37"
+    inventory = [_replication_network(name, vni, not enable_ir) for name, vni in (("N1", 30001), ("N2", 30002))]
+    for repeat in (False, True):
+        fabric_data = {"managementType": "vxlanIbgp"}
+        if cached:
+            fabric_data["manageFabricDetails"] = {"management": management}
+        strategy = ChildNetworkStrategy(fabric_name="fab1", fabric_data=fabric_data)
+        module = _Module({"state": "merged", "config": config, "output_level": "normal"})
+        coordinator = NetworkWorkflowCoordinator(module, strategy)
+        get_details = Mock(return_value={"management": management})
+        orchestrator = _LayerValidationNetworkOrchestrator(
+            rest_send=RestSend(module.params), strategy=strategy, inventory=inventory, get_fabric_details=get_details
+        )
+        sm = NDStateMachine(module=module, model_orchestrator=orchestrator, config=orchestrator.prepare_config_data(config))
+        coordinator._resolve_proposed_networks(sm, config, "merged", strategy)
+        sm.manage_state()
+
+        assert sm.output.format()["changed"] is not repeat
+        if repeat or cached:
+            get_details.assert_not_called()
+        else:
+            get_details.assert_called_once_with("fab1", None)
+        if repeat:
+            assert not orchestrator.written_payloads
+            continue
+        assert len(orchestrator.written_payloads) == 2
+        for payload in orchestrator.written_payloads:
+            expected = {"enableIr": enable_ir}
+            if not enable_ir:
+                expected["multicastGroup"] = "239.1.1.37"
+            assert payload["l2Data"]["fabricData"] == expected
+        for row in inventory:
+            # Keep the stale, opposite flag in the replay to test that it never drives the diff.
+            row["l3Data"]["fabricData"]["gatewayOnBorder"] = True
+            if not enable_ir:
+                row["l2Data"]["fabricData"]["multicastGroup"] = "239.1.1.37"
+
+
+@pytest.mark.parametrize(
+    "strategy_cls,cluster,network_type,vlan_type",
+    [
+        (StandaloneNetworkStrategy, None, "vxlanIbgp", "normal"),
+        (MultisiteParentNetworkStrategy, None, "vxlan", "normal"),
+        (ChildNetworkStrategy, "REMOTE", "vxlanIbgp", "normal"),
+        (ChildNetworkStrategy, None, "vxlanIbgp", "privatePrimary"),
+        (ChildNetworkStrategy, None, "vxlanCampus", "normal"),
+    ],
+)
+def test_network_replication_flag_is_not_emitted_outside_regular_fabric_group_member(strategy_cls, cluster, network_type, vlan_type):
+    options = {"cluster_name": cluster} if cluster else {}
+    strategy = strategy_cls(fabric_name="fab1", fabric_data={"managementType": network_type}, **options)
+    get_details = Mock(return_value={"management": {"replicationMode": "ingress"}})
+    orchestrator = NDNetworkOrchestrator(rest_send=RestSend({}), strategy=strategy, get_fabric_details=get_details)
+    row = dict(_replication_network("N", 30000, True), networkType=network_type, vlanNetworkType=vlan_type)
+    payload = orchestrator._create_or_update_payload(orchestrator.model_class.from_response(row))
+
+    assert "enableIr" not in (payload.get("l2Data", {}).get("fabricData") or {})
+    get_details.assert_not_called()
+
+
+@pytest.mark.parametrize("lookup_failed", [False, True])
+def test_child_put_without_known_replication_omits_flag(lookup_failed):
+    strategy = ChildNetworkStrategy(fabric_name="fab1", fabric_data={"managementType": "vxlanIbgp"})
+    get_details = Mock(return_value={"management": {"replicationMode": "unknown"}})
+    if lookup_failed:
+        get_details.side_effect = FabricResolverRequestError("Could not read fabric details")
+    orchestrator = NDNetworkOrchestrator(rest_send=RestSend({}), strategy=strategy, get_fabric_details=get_details)
+    network = orchestrator.model_class.from_response(_replication_network("N", 30000, False))
+    for attempt in range(2):
+        payload = orchestrator._create_or_update_payload(network)
+        assert "enableIr" not in (payload.get("l2Data", {}).get("fabricData") or {}), attempt
+    get_details.assert_called_once_with("fab1", None)
 
 
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
@@ -8361,26 +8457,42 @@ def test_private_secondary_payload_omits_unrequested_optional_fields():
 @pytest.mark.parametrize("role", ["community", "isolated"])
 @pytest.mark.parametrize("strategy_cls", [StandaloneNetworkStrategy, MultisiteParentNetworkStrategy])
 @pytest.mark.parametrize("replication", ["multicast", "ingress", None, "unknown"])
-def test_private_secondary_replication_uses_only_cached_owning_fabric_settings(role, strategy_cls, replication):
+@pytest.mark.parametrize("cached", [False, True])
+def test_private_secondary_replication_derives_the_template_flag_at_write_time(role, strategy_cls, replication, cached):
     orchestrator = _orchestrator()
     management = {} if replication is None else {"replicationMode": replication}
-    fabric_data = {"managementType": "vxlanIbgp", "manageFabricDetails": {"management": management}}
+    fabric_data = {"managementType": "vxlanIbgp"}
+    if cached:
+        fabric_data["manageFabricDetails"] = {"management": management}
     orchestrator.strategy = strategy_cls(fabric_name="fab1", fabric_data=fabric_data)
+    get_details = Mock(return_value={"management": management})
+    orchestrator.get_fabric_details = get_details
     before = deepcopy(fabric_data)
     entry = {"network_name": "N", "vlan_network_type": role, "primary_network_id": 30000}
     if replication != "ingress":
         entry["multicast_group_address"] = "239.1.1.78"
     data = orchestrator.prepare_config_data([entry])[0]
+    assert "enableIR" not in data["network_template_config"]
+    get_details.assert_not_called()
     template = data["network_template_config"]
-    if strategy_cls is StandaloneNetworkStrategy and replication in ("ingress", "multicast"):
-        assert template["enableIR"] == str(replication == "ingress").lower()
-    else:
-        assert "enableIR" not in template
     if strategy_cls is MultisiteParentNetworkStrategy or replication == "ingress":
         assert "mcastGroup" not in template
         assert "fabricData" not in data.get("l2_data", {})
     else:
         assert template["mcastGroup"] == "239.1.1.78"
+    model = orchestrator.model_class.from_config(data)
+    original_template = dict(model.network_template_config)
+    for _attempt in range(2):
+        template = orchestrator._create_or_update_payload(model)["networkTemplateConfig"]
+        if strategy_cls is StandaloneNetworkStrategy and replication in ("ingress", "multicast"):
+            assert template["enableIR"] == str(replication == "ingress").lower()
+        else:
+            assert "enableIR" not in template
+    if strategy_cls is MultisiteParentNetworkStrategy or (cached and replication is not None):
+        get_details.assert_not_called()
+    else:
+        get_details.assert_called_once_with("fab1", None)
+    assert model.network_template_config == original_template
     assert fabric_data == before
 
 
@@ -8398,7 +8510,8 @@ def test_secondary_pvlan_fabric_derived_template_values_converge_without_hiding_
     readback["networkTemplateConfig"].update(nveId="7", rtBothAuto="true", MULTISITE_CONN='[{"IF_NAME":"Ethernet1/1"}]')
     readback.setdefault("l2Data", {})["rtAuto"] = True
     if strategy_cls is StandaloneNetworkStrategy:
-        readback["networkTemplateConfig"]["enableIR"] = str(replication == "ingress").lower()
+        # Stale template replication must not trigger a write or override the owning fabric on a real update.
+        readback["networkTemplateConfig"]["enableIR"] = str(replication != "ingress").lower()
     else:
         readback["networkTemplateConfig"].pop("mcastGroup", None)
         readback.get("l2Data", {}).pop("fabricData", None)
