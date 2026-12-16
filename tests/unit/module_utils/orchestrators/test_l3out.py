@@ -34,6 +34,12 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.l3out.l3out import
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.manage_l3out import (
     L3OutOrchestrator,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.nd_config_collection import (
+    NDConfigCollection,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.nd_state_plan import (
+    NDStatePlanner,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import (
     ResponseHandler,
 )
@@ -58,7 +64,7 @@ def responses_l3out(key: str):
     return load_fixture("test_l3out")[key]
 
 
-def _build_rest_send(gen_responses: ResponseGenerator) -> RestSend:
+def _build_rest_send(gen_responses: ResponseGenerator, state: str = "merged") -> RestSend:
     """Build a `RestSend` wired to a file-based `Sender` and `ResponseHandler`."""
     sender = Sender()
     sender.ansible_module = MockAnsibleModule()
@@ -69,7 +75,7 @@ def _build_rest_send(gen_responses: ResponseGenerator) -> RestSend:
     response_handler.verb = HttpVerbEnum.GET
     response_handler.commit()
 
-    rest_send = RestSend({"check_mode": False, "fabric_name": "test_fabric"})
+    rest_send = RestSend({"check_mode": False, "fabric_name": "test_fabric", "state": state})
     rest_send.sender = sender
     rest_send.response_handler = response_handler
     rest_send.unit_test = True
@@ -695,16 +701,56 @@ def test_l3out_00700() -> None:
     gen_responses = ResponseGenerator(responses())
     rest_send = _build_rest_send(gen_responses)
     instance = L3OutOrchestrator(rest_send=rest_send)
-
     with does_not_raise():
         result = instance.query_all()
 
     assert rest_send.path == "/api/v1/manage/l3Outs?fabricName=test_fabric"
+    assert rest_send.verb == HttpVerbEnum.GET.value
     assert isinstance(result, list)
     assert len(result) == 2
     names = [item["name"] for item in result]
     assert "l3out-bgp" in names
     assert "l3out-static" in names
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced"])
+def test_query_all_full_objects_prevent_repeat_update(monkeypatch, state) -> None:
+    """The full-list response is sufficient for state planning without N+1 GETs."""
+    desired = _lifecycle_model()
+    detail = desired.to_payload()
+    detail["attach"] = True
+    rest_send = _build_rest_send(
+        ResponseGenerator(
+            iter(
+                [
+                    {
+                        "RETURN_CODE": 200,
+                        "METHOD": "GET",
+                        "MESSAGE": "OK",
+                        "DATA": {"l3Outs": [detail]},
+                    }
+                ]
+            )
+        )
+    )
+    instance = L3OutOrchestrator(rest_send=rest_send)
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "query_one",
+        lambda self, _model: pytest.fail("query_all issued a per-item GET"),
+    )
+
+    observed = instance.query_all()
+    before = NDConfigCollection.from_api_response(observed, L3OutModel)
+    proposed = NDConfigCollection(model_class=L3OutModel, items=[desired])
+    plan = NDStatePlanner.plan(
+        state=state,
+        before=before,
+        proposed=proposed,
+    )
+
+    assert plan.changed is False
+    assert plan.updates == ()
 
 
 def test_l3out_00710() -> None:
@@ -794,6 +840,353 @@ def test_l3out_00730() -> None:
         result = instance.query_all()
 
     assert result == []
+
+
+def test_l3out_00740_gathered_paginates_using_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    # Summary
+
+    Verify gathered state follows controller-provided total-count pagination.
+
+    ## Test
+
+    - Gathered state requests the L3Out collection with max and offset.
+    - The first page reports three total records and returns two.
+    - The second request advances the offset by the number of returned rows.
+    - All three unique L3Outs are returned.
+    - Every request uses GET.
+
+    ## Classes and Methods
+
+    - L3OutOrchestrator.query_all()
+    - L3OutOrchestrator._query_all_for_gathered()
+    - L3OutOrchestrator._has_next_page()
+    """
+
+    def responses():
+        yield {}
+
+    rest_send = _build_rest_send(
+        ResponseGenerator(responses()),
+        state="gathered",
+    )
+    instance = L3OutOrchestrator(rest_send=rest_send)
+
+    monkeypatch.setattr(L3OutOrchestrator, "query_all_page_size", 2)
+
+    pages = [
+        {
+            "l3Outs": [
+                {"name": "L3OUT1"},
+                {"name": "L3OUT2"},
+            ],
+            "meta": {"counts": {"total": 3}},
+        },
+        {
+            "l3Outs": [{"name": "L3OUT3"}],
+            "meta": {"counts": {"total": 3}},
+        },
+    ]
+    requested_paths = []
+    requested_verbs = []
+
+    def fake_request(**kwargs):
+        requested_paths.append(kwargs["path"])
+        requested_verbs.append(kwargs["verb"])
+        return pages.pop(0)
+
+    monkeypatch.setattr(instance, "_request", fake_request)
+
+    result = instance.query_all()
+
+    assert [item["name"] for item in result] == [
+        "L3OUT1",
+        "L3OUT2",
+        "L3OUT3",
+    ]
+    assert requested_paths == [
+        "/api/v1/manage/l3Outs?fabricName=test_fabric&max=2&offset=0",
+        "/api/v1/manage/l3Outs?fabricName=test_fabric&max=2&offset=2",
+    ]
+    assert requested_verbs == [
+        HttpVerbEnum.GET,
+        HttpVerbEnum.GET,
+    ]
+
+
+@pytest.mark.parametrize(
+    (
+        "result",
+        "page_count",
+        "offset",
+        "page_size",
+        "expected",
+    ),
+    [
+        (
+            {"meta": {"counts": {"total": 3}}},
+            2,
+            0,
+            2,
+            True,
+        ),
+        (
+            {"meta": {"counts": {"total": 3}}},
+            1,
+            2,
+            2,
+            False,
+        ),
+        (
+            {"meta": {"counts": {"remaining": 1}}},
+            2,
+            0,
+            2,
+            True,
+        ),
+        (
+            {"meta": {"counts": {"remaining": 0}}},
+            2,
+            0,
+            2,
+            False,
+        ),
+        ({}, 2, 0, 2, True),
+        ({}, 1, 0, 2, False),
+        ({}, 0, 0, 2, False),
+    ],
+    ids=[
+        "total-more-results",
+        "total-complete",
+        "remaining-more-results",
+        "remaining-complete",
+        "full-page-fallback",
+        "short-page-fallback",
+        "empty-page-fallback",
+    ],
+)
+def test_l3out_00750_has_next_page(
+    result,
+    page_count,
+    offset,
+    page_size,
+    expected,
+) -> None:
+    """
+    # Summary
+
+    Verify L3Out pagination uses total, remaining, and page-size fallback
+    in the documented precedence order.
+
+    ## Classes and Methods
+
+    - L3OutOrchestrator._has_next_page()
+    """
+
+    assert (
+        L3OutOrchestrator._has_next_page(
+            result=result,
+            page_count=page_count,
+            offset=offset,
+            page_size=page_size,
+        )
+        is expected
+    )
+
+
+def test_l3out_00760_gathered_rejects_empty_page_with_remaining(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    # Summary
+
+    Verify gathered state fails instead of returning incomplete data when
+    the controller returns an empty page while reporting remaining records.
+
+    ## Classes and Methods
+
+    - L3OutOrchestrator._query_all_for_gathered()
+    """
+
+    def responses():
+        yield {}
+
+    instance = L3OutOrchestrator(
+        rest_send=_build_rest_send(
+            ResponseGenerator(responses()),
+            state="gathered",
+        )
+    )
+
+    monkeypatch.setattr(
+        instance,
+        "_request",
+        lambda **kwargs: {
+            "l3Outs": [],
+            "meta": {"counts": {"remaining": 1}},
+        },
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="empty page.*additional results",
+    ):
+        instance.query_all()
+
+
+def test_l3out_00770_gathered_rejects_duplicate_only_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    # Summary
+
+    Verify pagination fails when a later page contains no new L3Outs while
+    the controller continues to report additional results.
+
+    ## Classes and Methods
+
+    - L3OutOrchestrator._query_all_for_gathered()
+    """
+
+    def responses():
+        yield {}
+
+    instance = L3OutOrchestrator(
+        rest_send=_build_rest_send(
+            ResponseGenerator(responses()),
+            state="gathered",
+        )
+    )
+    monkeypatch.setattr(L3OutOrchestrator, "query_all_page_size", 1)
+
+    pages = [
+        {
+            "l3Outs": [{"name": "L3OUT1"}],
+            "meta": {"counts": {"remaining": 1}},
+        },
+        {
+            "l3Outs": [{"name": "L3OUT1"}],
+            "meta": {"counts": {"remaining": 1}},
+        },
+    ]
+
+    monkeypatch.setattr(
+        instance,
+        "_request",
+        lambda **kwargs: pages.pop(0),
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="pagination did not advance",
+    ):
+        instance.query_all()
+
+
+def test_l3out_00780_gathered_page_limit_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    # Summary
+
+    Verify reaching the gathered pagination limit raises instead of
+    returning an incomplete L3Out inventory.
+
+    ## Classes and Methods
+
+    - L3OutOrchestrator._query_all_for_gathered()
+    """
+
+    def responses():
+        yield {}
+
+    instance = L3OutOrchestrator(
+        rest_send=_build_rest_send(
+            ResponseGenerator(responses()),
+            state="gathered",
+        )
+    )
+
+    monkeypatch.setattr(L3OutOrchestrator, "query_all_page_size", 1)
+    monkeypatch.setattr(L3OutOrchestrator, "query_all_max_pages", 1)
+    monkeypatch.setattr(
+        instance,
+        "_request",
+        lambda **kwargs: {
+            "l3Outs": [{"name": "L3OUT1"}],
+            "meta": {"counts": {"remaining": 1}},
+        },
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="pagination reached the safety limit",
+    ):
+        instance.query_all()
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_error"),
+    [
+        (
+            [],
+            "unexpected response type",
+        ),
+        (
+            {"l3Outs": {}},
+            "expected a list",
+        ),
+        (
+            {"l3Outs": [None]},
+            "non-object entry",
+        ),
+        (
+            {"l3Outs": [{"name": ""}]},
+            "valid L3Out name",
+        ),
+    ],
+    ids=[
+        "non-dict-response",
+        "non-list-l3outs",
+        "non-object-entry",
+        "invalid-name",
+    ],
+)
+def test_l3out_00790_gathered_rejects_invalid_pages(
+    monkeypatch: pytest.MonkeyPatch,
+    response,
+    expected_error,
+) -> None:
+    """
+    # Summary
+
+    Verify gathered state fails closed when the List L3Outs endpoint returns
+    a malformed response.
+    """
+
+    def responses():
+        yield {}
+
+    instance = L3OutOrchestrator(
+        rest_send=_build_rest_send(
+            ResponseGenerator(responses()),
+            state="gathered",
+        )
+    )
+
+    monkeypatch.setattr(
+        instance,
+        "_request",
+        lambda **kwargs: response,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match=expected_error,
+    ):
+        instance.query_all()
 
 
 # =============================================================================
@@ -1199,7 +1592,7 @@ def test_l3out_00980() -> None:
 
     - attach POST returns 207 with a non-not-found per-item failure
     - RestSend timeout (10) exceeds send_interval (1), so only the terminal break prevents inner replay
-    - attach_l3outs re-raises immediately (message lacks "not found"), so the outer loop does not retry
+    - set_attachments re-raises immediately and does not retry the mutation
     - Exactly one response is consumed: the generator holds only one, and a replay would exhaust it with a different error
 
     ## Classes and Methods
@@ -1223,20 +1616,20 @@ def test_l3out_00980() -> None:
 
     match = r"already attached"
     with pytest.raises(Exception, match=match):
-        instance.attach_l3outs([{"name": "L3Out1", "attach": True}], max_retries=2, retry_delay=0)
+        instance.set_attachments([{"name": "L3Out1", "attach": True}])
 
 
 def test_l3out_00990() -> None:
     """
     # Summary
 
-    Verify the eventual-consistency outer retry still works for not-found per-item failures.
+    Verify a not-found attachment failure is fatal and is never replayed.
 
     ## Test
 
-    - First attach POST returns 207 whose per-item failure message contains "not found"
-    - attach_l3outs catches the raised failure, retries the outer loop, and the second POST succeeds
-    - Each outer attempt submits exactly once (two responses total)
+    - Attach POST returns 207 whose per-item failure message contains "not found"
+    - set_attachments fails immediately
+    - The generator contains only one response, so a replay would exhaust it
 
     ## Classes and Methods
 
@@ -1250,11 +1643,6 @@ def test_l3out_00990() -> None:
             "MESSAGE": "Multi-Status",
             "DATA": {"results": [{"name": "L3Out1", "status": "failed", "message": "L3Out L3Out1 not found"}]},
         }
-        yield {
-            "RETURN_CODE": 200,
-            "MESSAGE": "OK",
-            "DATA": {"results": [{"name": "L3Out1", "status": "success"}]},
-        }
 
     gen_responses = ResponseGenerator(responses())
     rest_send = _build_rest_send(gen_responses)
@@ -1262,7 +1650,292 @@ def test_l3out_00990() -> None:
     rest_send.send_interval = 1
     instance = L3OutOrchestrator(rest_send=rest_send)
 
-    with does_not_raise():
-        result = instance.attach_l3outs([{"name": "L3Out1", "attach": True}], max_retries=1, retry_delay=0)
+    with pytest.raises(Exception, match="not found"):
+        instance.set_attachments([{"name": "L3Out1", "attach": True}])
 
-    assert result.get("results", [{}])[0].get("status") == "success"
+    assert instance.attachment_effects == {}
+
+
+def _lifecycle_model(protocol="bgp", attach=True, address="10.0.0.1"):
+    routing = {"routing_protocol": protocol}
+    if protocol == "bgp":
+        routing["bgp"] = {"fabric1_details": {"local_asn": "65001"}}
+    else:
+        routing["static"] = {
+            "fabric1_static_routes": [
+                {
+                    "ip_version": "ipv4",
+                    "ip_prefix": "0.0.0.0/0",
+                    "next_hop": "10.0.0.2",
+                    "switch_ids": ["SERIAL1"],
+                }
+            ]
+        }
+    return L3OutModel(
+        name="l3out-lifecycle",
+        attach=attach,
+        fabric1_name="fabric-1",
+        fabric2_name="fabric-2",
+        vrf1_name="BLUE",
+        vrf2_name="RED",
+        configured_fabrics="both",
+        ip_version="ipv4",
+        connectivity_details={
+            "routing_interface_type": "routed",
+            "links": [
+                {
+                    "ipv4_mask_length": 30,
+                    "switch1_details": {
+                        "switch_id": "SERIAL1",
+                        "interface_name": "Ethernet1/1",
+                        "interface_ipv4_address": address,
+                    },
+                    "switch2_details": {
+                        "switch_id": "SERIAL2",
+                        "interface_name": "Ethernet1/1",
+                        "interface_ipv4_address": "10.0.0.2",
+                    },
+                }
+            ],
+        },
+        routing_details=routing,
+    )
+
+
+def test_l3out_connectivity_update_detaches_and_restores(monkeypatch) -> None:
+    """Attached connectivity changes are bounded by detach/reattach."""
+    instance = L3OutOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter([{}]))))
+    calls = []
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "set_attachments",
+        lambda self, payload: calls.append(("attach", payload)) or {},
+    )
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "_request",
+        lambda self, **kwargs: calls.append(("put", kwargs["data"])) or {},
+    )
+
+    instance.update(
+        _lifecycle_model(address="10.0.0.5"),
+        previous_model=_lifecycle_model(),
+    )
+
+    assert calls[0] == ("attach", [{"name": "l3out-lifecycle", "attach": False}])
+    assert calls[1][0] == "put"
+    assert calls[2] == ("attach", [{"name": "l3out-lifecycle", "attach": True}])
+
+
+def test_l3out_same_protocol_routing_update_records_attachment_reset(
+    monkeypatch,
+) -> None:
+    """A same-protocol routing-only PUT records ND's attachment reset."""
+    previous = _lifecycle_model()
+    proposed = _lifecycle_model()
+    proposed.routing_details.bgp.fabric1_details.local_asn = "65009"
+    instance = L3OutOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter([{}]))))
+    calls = []
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "set_attachments",
+        lambda self, payload: calls.append(("attach", payload)) or {},
+    )
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "_request",
+        lambda self, **kwargs: calls.append(("put", kwargs["data"])) or {},
+    )
+
+    instance.update(proposed, previous_model=previous)
+
+    assert [kind for kind, _payload in calls] == ["put"]
+    assert instance.attachment_effects == {"l3out-lifecycle": False}
+
+
+def test_l3out_protocol_change_uses_delete_create(monkeypatch) -> None:
+    """ND-incompatible BGP/static PUTs use a detached replacement flow."""
+    instance = L3OutOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter([{}]))))
+    calls = []
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "set_attachments",
+        lambda self, payload: calls.append(("attach", payload)) or {},
+    )
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "delete",
+        lambda self, model: calls.append(("delete", model.name)) or {},
+    )
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "create",
+        lambda self, model: calls.append(("create", model.name)) or {},
+    )
+
+    instance.update(
+        _lifecycle_model(protocol="static"),
+        previous_model=_lifecycle_model(protocol="bgp"),
+    )
+
+    assert calls == [
+        ("attach", [{"name": "l3out-lifecycle", "attach": False}]),
+        ("delete", "l3out-lifecycle"),
+        ("create", "l3out-lifecycle"),
+        ("attach", [{"name": "l3out-lifecycle", "attach": True}]),
+    ]
+
+
+def test_l3out_bulk_delete_detaches_attached_items_first(monkeypatch) -> None:
+    """Deletion never asks ND to remove a still-attached L3Out."""
+    instance = L3OutOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter([{}]))))
+    attached = _lifecycle_model()
+    detached = _lifecycle_model(attach=False)
+    detached.name = "already-detached"
+    calls = []
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "set_attachments",
+        lambda self, payload: calls.append(("attach", payload)) or {},
+    )
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "_request",
+        lambda self, **kwargs: calls.append(("delete", kwargs["data"])) or {},
+    )
+
+    instance.delete_bulk([attached, detached])
+
+    assert calls == [
+        ("attach", [{"name": "l3out-lifecycle", "attach": False}]),
+        ("delete", {"l3OutNames": ["l3out-lifecycle", "already-detached"]}),
+    ]
+
+
+def test_l3out_replaced_ignores_controller_bfd_false_default() -> None:
+    """An omitted BFD setting equals Manage's deterministic false echo."""
+    existing = _lifecycle_model()
+    existing.routing_details.bgp.bfd = False
+    proposed = _lifecycle_model()
+
+    assert existing.get_diff(proposed, exclude_unset=False) is True
+
+
+def test_set_attachments_uses_one_bulk_write_without_readback(monkeypatch) -> None:
+    """All transitions use one strict bulk mutation and no readback GETs."""
+    instance = L3OutOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter([{}]))))
+    writes = []
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "attach_l3outs",
+        lambda self, payload: writes.append(payload)
+        or {
+            "results": [
+                {"name": "l3out-one", "status": "success", "message": "attached"},
+                {"name": "l3out-two", "status": "success", "message": "detached"},
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "query_one",
+        lambda self, model: pytest.fail(f"unexpected readback for {model.name}"),
+    )
+
+    result = instance.set_attachments(
+        [
+            {"name": "l3out-one", "attach": True},
+            {"name": "l3out-two", "attach": False},
+        ]
+    )
+
+    assert result == {
+        "results": [
+            {"name": "l3out-one", "status": "success", "message": "attached"},
+            {"name": "l3out-two", "status": "success", "message": "detached"},
+        ]
+    }
+    assert writes == [
+        [
+            {"name": "l3out-one", "attach": True},
+            {"name": "l3out-two", "attach": False},
+        ]
+    ]
+    assert instance.attachment_effects == {"l3out-one": True, "l3out-two": False}
+
+
+def test_set_attachments_records_successes_before_bulk_validation_failure(monkeypatch) -> None:
+    """Exact success rows are journaled even when another bulk row fails."""
+    instance = L3OutOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter([{}]))))
+    writes = []
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "attach_l3outs",
+        lambda self, payload: writes.append(payload)
+        or {
+            "results": [
+                {"name": "l3out-one", "status": "success"},
+                {"name": "l3out-two", "status": "failed", "message": "not found"},
+            ]
+        },
+    )
+
+    with pytest.raises(RuntimeError, match="l3out-two.*not found"):
+        instance.set_attachments(
+            [
+                {"name": "l3out-one", "attach": True},
+                {"name": "l3out-two", "attach": True},
+            ]
+        )
+
+    assert len(writes) == 1
+    assert instance.attachment_effects == {"l3out-one": True}
+
+
+@pytest.mark.parametrize(
+    "attachments, match",
+    [
+        (["not-a-mapping"], "must be a mapping"),
+        ([{"attach": True}], "missing name"),
+        ([{"name": "one", "attach": "yes"}], "boolean attach"),
+        ([{"name": "one", "attach": True}, {"name": "one", "attach": False}], "Duplicate"),
+    ],
+)
+def test_set_attachments_rejects_invalid_requests(attachments, match) -> None:
+    """Malformed or ambiguous transitions fail before any controller write."""
+    instance = L3OutOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter([{}]))))
+
+    with pytest.raises(ValueError, match=match):
+        instance.set_attachments(attachments)
+
+
+@pytest.mark.parametrize(
+    "response, match",
+    [
+        ({}, "missing the required results list"),
+        ({"results": []}, "missing result"),
+        ({"results": [None]}, "not a mapping"),
+        ({"results": [{"status": "success"}]}, "missing name"),
+        ({"results": [{"name": "other", "status": "success"}]}, "unexpected result"),
+        (
+            {"results": [{"name": "one", "status": "success"}, {"name": "one", "status": "success"}]},
+            "duplicate results",
+        ),
+        ({"results": [{"name": "one", "status": "unknown"}]}, "status=unknown"),
+        ({"results": [{"name": "one", "status": "success", "statusCode": 400}]}, "status=success"),
+        ({"results": [{"name": "one", "status": "success", "statusCode": "invalid"}]}, "invalid statusCode"),
+    ],
+)
+def test_set_attachments_rejects_ambiguous_or_failed_responses(monkeypatch, response, match) -> None:
+    """Only one exact success row per requested L3Out is authoritative."""
+    instance = L3OutOrchestrator(rest_send=_build_rest_send(ResponseGenerator(iter([{}]))))
+    monkeypatch.setattr(
+        L3OutOrchestrator,
+        "attach_l3outs",
+        lambda self, _payload: response,
+    )
+
+    with pytest.raises(RuntimeError, match=match):
+        instance.set_attachments([{"name": "one", "attach": True}])
+
+    assert instance.attachment_effects == {}

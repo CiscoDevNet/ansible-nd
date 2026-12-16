@@ -2384,6 +2384,10 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         The reset target depends on the switch role, so the switch must be known. ``switch_id`` is the switch the caller
         resolved from the task and read ``existing_data`` from; it is used when the record omits ``switchId``, which the
         interface response schema permits. A record that names a different switch is never replayed.
+
+        A reset echo with a child subinterface still listed under it is refused (``RuntimeError``) instead of replayed: the
+        replay would deploy the parent's pending configuration underneath a configured child (PR #726 review). The cached
+        switch inventory answers this, so no request is added.
         """
         if existing_data is None:
             return False
@@ -2393,24 +2397,30 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         elif record_switch_id not in (None, switch_id):
             return False
         ai_target = ai_ebgp_reset_target(self.fabric_context, switch_id)
+        name = existing_data.get("interfaceName")
         if ai_target is not None:
             if not matches_ai_ebgp_reset(existing_data, ai_target):
                 return False
-            name = existing_data.get("interfaceName")
             if not isinstance(name, str) or not name:
                 raise RuntimeError("AI VXLAN EVPN reset replay needs an exact interface identity")
+        elif not self._is_absent_delete_reset_target(existing_data, self._reset_mode(switch_id)):
+            return False
+        if isinstance(name, str) and name and switch_id and self._has_blocking_child_subinterfaces(name, switch_id):
+            raise RuntimeError(
+                f"Interface {name} on switch {switch_id} is already at its reset default, but child subinterfaces still exist under it. "
+                "Refusing to deploy its pending configuration; remove the child subinterfaces first."
+            )
+        if ai_target is not None:
             if not self.rest_send.check_mode:
                 self.verify_ai_ebgp_resets([(name, switch_id)])
             return True
-        eligible = self._is_absent_delete_reset_target(existing_data, self._reset_mode(switch_id))
-        if eligible and has_retained_reset_auto_negotiation(existing_data.get("configData") or {}):
+        if has_retained_reset_auto_negotiation(existing_data.get("configData") or {}):
             # Standalone Ethernet modules use this entry point rather than the
             # workflow planner for an accepted reset whose deploy is pending.
-            name = existing_data.get("interfaceName")
             if not isinstance(name, str) or not name or not isinstance(switch_id, str) or not switch_id:
                 raise RuntimeError("Retained reset replay requires an exact switch and interface identity")
             self._retain_reset_auto_negotiation(name, switch_id, existing_data, refresh=True)
-        return eligible
+        return True
 
     @staticmethod
     def _desired_policy_type(model_instance: ModelType) -> str | None:

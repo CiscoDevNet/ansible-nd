@@ -176,6 +176,9 @@ class InterfaceResourcePlan:
     orchestrator: NDBaseInterfaceOrchestrator = field(repr=False, compare=False)
     transitions: tuple[InterfacePolicyTransition, ...] = field(default=(), repr=False, compare=False)
     platform_deletes: tuple[NDBaseModel, ...] = field(default=(), repr=False, compare=False)
+    # Requested physical deletes whose port already is its switch-role default: no reset is planned, but an earlier run may have staged
+    # that reset without deploying it. They pass every delete guard, and are deployed only on exact preview evidence (issue #723).
+    deploy_only_deletes: tuple[NDBaseModel, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def resource_type(self) -> str:
@@ -1874,6 +1877,7 @@ class InterfaceWorkflowPlanner:
         resources_by_index = {resource.resource_index: resource for resource in resources}
         creates_by_index = {resource.resource_index: list(resource.operations.creates) for resource in resources}
         deletes_by_index = {resource.resource_index: list(resource.operations.deletes) for resource in resources}
+        deploy_only_by_index: dict[int, list[NDBaseModel]] = defaultdict(list)
         transitions_by_index: dict[int, list[InterfacePolicyTransition]] = defaultdict(list)
         transition_candidates: list[_PolicyRewriteCandidate] = []
         delete_candidates: list[_PolicyRewriteCandidate] = []
@@ -2012,8 +2016,6 @@ class InterfaceWorkflowPlanner:
                 ethernet_reset = isinstance(resource.orchestrator, EthernetBaseOrchestrator) and len(current_records) == 1
                 ai_target = ai_ebgp_reset_target(self.fabric_context, desired_target[1]) if ethernet_reset else None
                 repair_reset = ethernet_reset and resource.orchestrator.requires_reset_auto_negotiation(desired, current_records[0][1])
-                if ai_target is None and self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset:
-                    continue
                 errors.extend(
                     self._dependency_errors(
                         resource=resource,
@@ -2023,9 +2025,15 @@ class InterfaceWorkflowPlanner:
                         action="delete or reset",
                     )
                 )
-                if ai_target is not None and matches_ai_ebgp_reset(current_records[0][1], ai_target):
-                    self._ai_ebgp_reset_replays.append(desired_target)
-                    self._staged_delete_targets.append(desired_target)
+                if ai_target is not None:
+                    at_role_default = matches_ai_ebgp_reset(current_records[0][1], ai_target)
+                    if at_role_default:
+                        self._ai_ebgp_reset_replays.append(desired_target)
+                else:
+                    at_role_default = self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset
+                if at_role_default:
+                    # An earlier run may have staged the reset. Deploy only if the preview identifies pending lines for this port.
+                    deploy_only_by_index[resource.resource_index].append(desired)
                     continue
                 current_policy_type = InterfaceStateSnapshot.policy_type(current_records[0][1])
                 if current_policy_type is None and resource.adapter.resource_type in {"loopback", "svi"}:
@@ -2106,6 +2114,7 @@ class InterfaceWorkflowPlanner:
                     operations=operations,
                     transitions=tuple(transitions_by_index[resource.resource_index]),
                     platform_deletes=self._platform_delete_models(resource, operations, inventory),
+                    deploy_only_deletes=tuple(deploy_only_by_index.get(resource.resource_index, ())),
                 )
             )
         return updated_resources
@@ -3246,6 +3255,8 @@ class InterfaceWorkflowPlanner:
                     resource.orchestrator.preflight_delete(list(resource.operations.deletes))
                     if resource.platform_deletes:
                         resource.orchestrator.preflight_delete(list(resource.platform_deletes))
+                    if resource.deploy_only_deletes:
+                        resource.orchestrator.preflight_delete(list(resource.deploy_only_deletes))
                     continue
                 if isinstance(resource.orchestrator, EthernetBaseOrchestrator):
                     update_identifiers = {model.get_identifier_value() for model in resource.operations.updates}

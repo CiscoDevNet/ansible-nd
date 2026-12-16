@@ -24,6 +24,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters
     InterfaceWorkflowValidationError,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot import InterfaceStateSnapshot
+from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_coordinator import InterfaceWorkflowCoordinator
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_executor import InterfaceWorkflowExecutor
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_planner import (
     InterfaceWorkflowConflictError,
@@ -1726,7 +1727,8 @@ def test_deleted_absent_or_default_ethernet_is_idempotent_without_summary(invent
     ],
 )
 @pytest.mark.parametrize("fabric_type", ["aimlVxlanEbgp", "aimlVxlanIbgp"])
-def test_deleted_ai_vxlan_default_uses_verified_role_and_plans_preview_replay(fabric_type, role, mode, policy) -> None:
+@pytest.mark.parametrize(("sync_status", "pending_lines"), [("outOfSync", 0), ("inSync", 3)])
+def test_deleted_ai_vxlan_default_uses_verified_role_and_plans_preview_replay(monkeypatch, fabric_type, role, mode, policy, sync_status, pending_lines) -> None:
     """An exact AI default requires replay proof without planning a repeat write."""
     interface = {
         "interfaceName": "Ethernet1/1",
@@ -1744,35 +1746,59 @@ def test_deleted_ai_vxlan_default_uses_verified_role_and_plans_preview_replay(fa
             "fabricName": "fabric_1",
             "fabricType": fabric_type,
             "switchRole": role,
-            "additionalData": {"platformType": "nx-os"},
+            "additionalData": {"platformType": "nx-os", "configSyncStatus": sync_status},
         }
     }
     context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "l2HostInterfaceMtu": 9216, "fabricMtu": 9216}}
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_fabric_link_endpoints", lambda _self, **_kwargs: {})
     plan = planner.plan([{"type": "ethernet_trunk_host", "state": "deleted", "config": [_ethernet("192.0.2.1", trunk=True)]}])
 
     assert not plan.changed
     assert plan.ai_ebgp_reset_replays == (("Ethernet1/1", "SERIAL1"),)
-    assert plan.staged_delete_targets == plan.ai_ebgp_reset_replays
+    assert plan.staged_delete_targets == ()
+    assert [model.interface_name for model in plan.resources[0].deploy_only_deletes] == ["Ethernet1/1"]
     assert len(recorder.calls) == 1
+
+    def preview(_orchestrator, payload):
+        assert payload == {"interfaces": [{"interfaceName": "Ethernet1/1", "switchId": "SERIAL1"}]}
+        return {
+            "configurationDiffs": [
+                {
+                    "interfaceName": "Ethernet1/1",
+                    "switchId": "SERIAL1",
+                    "status": "success",
+                    "combinedConfigs": [{"configType": "pending", "lines": pending_lines}],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_preview_interfaces", preview)
+    expected_targets = plan.ai_ebgp_reset_replays if pending_lines else ()
+    assert InterfaceWorkflowCoordinator._pending_deployment_targets(plan) == expected_targets
 
 
 @pytest.mark.parametrize(
     ("policy_type", "mode", "role"),
     [("iosXeRoutedHost", "routed", "coreRouter"), ("iosXeTrunkHost", "trunk", "leaf")],
 )
-def test_deleted_ios_xe_default_is_idempotent_without_platform_reset_or_summary(policy_type: str, mode: str, role: str) -> None:
+def test_deleted_ios_xe_default_is_idempotent_without_platform_reset_or_summary(
+    monkeypatch: pytest.MonkeyPatch, policy_type: str, mode: str, role: str
+) -> None:
     """A defaults-only IOS-XE physical port at its switch-role default is already at its platform reset target (issue #723)."""
     current = _wire_interface("GigabitEthernet3", "ethernet", policy_type, adminState=True, speed="auto")
     current["configData"]["mode"] = mode
     current["configData"]["networkOS"]["networkOSType"] = "ios-xe"
     planner, recorder = _planner(responses=[{"interfaces": [current]}])
     planner.fabric_context._switch_records_by_id = {"SERIAL1": {"switchId": "SERIAL1", "switchRole": role}}
+    # The port is still a deploy-only candidate, so the delete preflight consults the fabric links for it (issue #723).
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_fabric_link_endpoints", lambda _self: {})
     config = {"switch_ip": "192.0.2.1", "interface_names": ["GigabitEthernet3"]}
 
     plan = planner.plan([{"type": "ethernet_access", "state": "deleted", "config": [config]}])
 
     assert plan.changed is False
     assert plan.mutation_count == 0
+    assert [model.interface_name for model in plan.resources[0].deploy_only_deletes] == ["GigabitEthernet3"]
     assert plan.auxiliary_orchestrators == ()
     assert plan.request_stats["interface_summary_gets"] == 0
     assert len(recorder.calls) == 1

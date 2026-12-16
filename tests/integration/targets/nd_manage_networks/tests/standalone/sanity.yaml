@@ -92,7 +92,7 @@
   cisco.nd.nd_manage_networks:
     fabric_name: "{{ target_fabric }}"
     state: gathered
-    config: "{{ nd_network_standalone_sanity_merge_conf }}"
+    config: "{{ nd_network_standalone_sanity_merge_gathered_conf }}"
   register: standalone_sanity_gathered
   when: nd_network_run_standalone | bool
   tags: sanity
@@ -132,7 +132,7 @@
   cisco.nd.nd_manage_networks:
     fabric_name: "{{ target_fabric }}"
     state: gathered
-    config: "{{ nd_network_standalone_sanity_replace_conf }}"
+    config: "{{ nd_network_standalone_sanity_replace_gathered_conf }}"
   register: standalone_sanity_replaced_gathered
   when: nd_network_run_standalone | bool
   tags: sanity
@@ -172,7 +172,7 @@
   cisco.nd.nd_manage_networks:
     fabric_name: "{{ target_fabric }}"
     state: gathered
-    config: "{{ nd_network_standalone_sanity_delete_conf }}"
+    config: "{{ nd_network_standalone_sanity_delete_gathered_conf }}"
   register: standalone_sanity_deleted_gathered
   when: nd_network_run_standalone | bool
   tags: sanity

@@ -194,8 +194,8 @@ class AddSwitchesRequestModel(NDBaseModel):
         alias="snmpV3AuthProtocol",
         description="SNMPv3 authentication protocols",
     )
-    use_credential_for_write: bool | None = Field(
-        default=None,
+    use_credential_for_write: bool = Field(
+        default=False,
         alias="useCredentialForWrite",
         description="Flag to use the discovery credential as LAN credential",
     )
