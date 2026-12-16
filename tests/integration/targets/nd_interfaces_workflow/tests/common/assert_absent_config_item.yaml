@@ -49,8 +49,51 @@
     or (nd_iw_assert_family | default(nd_iw_current_case.family | default('')))
        not in ['ethernet_access', 'ethernet_dot1q_tunnel_host', 'ethernet_routed', 'ethernet_trunk_host']
 
-- name: Verify deleted physical Ethernet interfaces were reset to the default policy
+- name: Read the fabric switch roles for the reset-policy assertion
+  cisco.nd.nd_rest:
+    path: >-
+      /api/v1/manage/fabrics/{{ nd_iw_current_fabric.fabric_name | urlencode }}/switches?max=500&offset=0
+    method: get
+  register: nd_iw_reset_switch_inventory
+  delegate_to: "{{ nd_iw_current_fabric.inventory_host }}"
+  when:
+    - nd_iw_assert_resource_result.state == 'deleted'
+    - >-
+      (nd_iw_assert_family | default(nd_iw_current_case.family | default('')))
+      in ['ethernet_access', 'ethernet_dot1q_tunnel_host', 'ethernet_routed', 'ethernet_trunk_host']
+    - nd_iw_reset_role_fabric | default('') != nd_iw_current_fabric.fabric_name
+
+- name: Cache the fabric switch roles by management IP
+  ansible.builtin.set_fact:
+    nd_iw_reset_role_fabric: "{{ nd_iw_current_fabric.fabric_name }}"
+    nd_iw_reset_role_by_ip: >-
+      {{
+        dict(
+          nd_iw_reset_switch_inventory.current.switches
+          | selectattr('fabricManagementIp', 'defined')
+          | map(attribute='fabricManagementIp')
+          | zip(
+              nd_iw_reset_switch_inventory.current.switches
+              | selectattr('fabricManagementIp', 'defined')
+              | map(attribute='switchRole', default='')
+            )
+        )
+      }}
+  when: nd_iw_reset_switch_inventory is not skipped
+
+# A physical Ethernet delete resets the port to the default for its switch role (issue #723): a routed host on spine, super spine,
+# router and border roles, a trunk host on every other role. Keep this in step with `reset_mode_for_role` in
+# plugins/module_utils/interface_role_defaults.py.
+- name: Verify deleted physical Ethernet interfaces were reset to the switch-role default policy
   vars:
+    nd_iw_reset_role: "{{ (nd_iw_reset_role_by_ip[nd_iw_absent_config_item.switch_ip] | default('', true)) | trim | lower }}"
+    nd_iw_reset_routed: >-
+      {{
+        nd_iw_reset_role in ['spine', 'superspine', 'bordergateway', 'corerouter', 'edgerouter']
+        or nd_iw_reset_role.startswith('border')
+      }}
+    nd_iw_reset_nx_policy: "{{ 'routedHost' if nd_iw_reset_routed | bool else 'trunkHost' }}"
+    nd_iw_reset_xe_policy: "{{ 'iosXeRoutedHost' if nd_iw_reset_routed | bool else 'iosXeTrunkHost' }}"
     nd_iw_reset_matches: >-
       {{
         nd_iw_assert_resource_result.after
@@ -62,9 +105,16 @@
     that:
       - nd_iw_reset_matches | length == nd_iw_absent_interface_names | length
       - >-
-        nd_iw_reset_matches | rejectattr('policy_type', 'equalto', 'trunkHost') | list | length == 0
+        nd_iw_reset_matches
+        | selectattr('config_data.network_os.network_os_type', 'equalto', 'ios-xe')
+        | rejectattr('policy_type', 'equalto', nd_iw_reset_xe_policy) | list | length == 0
+      - >-
+        nd_iw_reset_matches
+        | rejectattr('config_data.network_os.network_os_type', 'equalto', 'ios-xe')
+        | rejectattr('policy_type', 'equalto', nd_iw_reset_nx_policy) | list | length == 0
     fail_msg: >-
-      Deleted physical Ethernet targets were not returned with the normalized default trunkHost policy.
+      Deleted physical Ethernet targets on {{ nd_iw_absent_config_item.switch_ip }} (switch role '{{ nd_iw_reset_role }}') were not
+      returned with the role default policy ({{ nd_iw_reset_nx_policy }} on NX-OS, {{ nd_iw_reset_xe_policy }} on IOS-XE).
   when:
     - nd_iw_assert_resource_result.state == 'deleted'
     - >-

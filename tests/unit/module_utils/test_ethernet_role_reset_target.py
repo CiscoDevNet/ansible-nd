@@ -499,6 +499,63 @@ def test_ethernet_role_reset_target_00250(monkeypatch, orchestrator_class, recor
     assert orchestrator.rest_send.response_count == 0
 
 
+@pytest.mark.parametrize("orchestrator_class", MODULES)
+@pytest.mark.parametrize("with_child", [True, False], ids=["child-subinterface-exists", "no-child"])
+@pytest.mark.parametrize("fabric_type", [None, "aimlVxlanEbgp", "aimlVxlanIbgp"])
+def test_ethernet_role_reset_target_00260(monkeypatch, orchestrator_class, with_child, fabric_type) -> None:
+    """
+    # Summary
+
+    Verify a routed parent already at its role default is not handed to the deploy replay while a child subinterface still exists
+    under it, and is handed to it when no child exists (PR #726 review).
+
+    ## Test
+
+    - A spine port carries the defaults-only `routedHost` policy; `Ethernet1/60.110` is, or is not, in the switch inventory
+    - `Ethernet1/600` is in the inventory too and is not a child of `Ethernet1/60`
+    - `reconcile_absent_deletes` runs for the parent with deploy enabled
+    - With the child: `RuntimeError`, nothing replayed, no request. Without it: the parent is replayed
+
+    ## Classes and Methods
+
+    - NDBaseInterfaceOrchestrator.reconcile_absent_deletes
+    - EthernetBaseOrchestrator._can_replay_absent_delete
+    """
+    orchestrator = _orchestrator(orchestrator_class, "spine")
+    orchestrator.deploy = True
+    policy = NX_ROUTED_431
+    if fabric_type:
+        context = orchestrator.fabric_context
+        context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "fabricMtu": 9216}}
+        context._switch_records_by_id[SWITCH_ID].update({"fabricName": "fabric_1", "fabricType": fabric_type, "additionalData": {"platformType": "nx-os"}})
+        policy = {"adminState": True, "mtu": 9216, "netflow": False, "policyType": "routedHost", "speed": "auto"}
+    _existing(orchestrator, "routed", policy)
+    _existing(orchestrator, "routed", NX_ROUTED_431, name="Ethernet1/600")
+    if with_child:
+        child = {"interfaceName": "Ethernet1/60.110", "interfaceType": "subInterface", "switchId": SWITCH_ID, "configData": {"mode": "routed"}}
+        for records in (orchestrator.state_snapshot._interfaces_by_switch, orchestrator.state_snapshot._original_interfaces_by_switch):
+            records[SWITCH_ID]["ethernet1/60.110"] = deepcopy(child)
+    replayed: list = []
+
+    def _capture(self, model_instances, *, empty_preview_is_converged):
+        replayed.extend(model.interface_name for model in model_instances)
+        return bool(model_instances)
+
+    monkeypatch.setattr(type(orchestrator), "_reconcile_deploy_models", _capture)
+    verified = []
+    monkeypatch.setattr(type(orchestrator), "verify_ai_ebgp_resets", lambda _self, targets: verified.extend(targets))
+
+    if with_child:
+        with pytest.raises(RuntimeError, match=r"Ethernet1/60 on switch SERIAL1 .* child subinterfaces still exist"):
+            orchestrator.reconcile_absent_deletes([_delete_model(orchestrator)])
+        assert replayed == []
+    else:
+        assert orchestrator.reconcile_absent_deletes([_delete_model(orchestrator)]) is True
+        assert replayed == ["Ethernet1/60"]
+    assert verified == ([("Ethernet1/60", SWITCH_ID)] if fabric_type and not with_child else [])
+    assert orchestrator.rest_send.response_count == 0
+
+
 # =============================================================================
 # A named port already at its role default under state: deleted
 # =============================================================================
