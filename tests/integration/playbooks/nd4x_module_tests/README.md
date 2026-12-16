@@ -108,6 +108,28 @@ It verifies that omission of a saved IGMP 2 is unchanged and an explicit change
 from 3 to 2 applies once. Neither case changes fabric settings or deploys. The
 reserved definitions are left in place with the tested values.
 
+### Network ingress replication
+
+Run `nd_manage_networks` with `--tags nd4x_enable_ir` and a collection that
+includes the shared Network replication resolver (`962c4a12` or its equivalent).
+Run normally, without global `--check`. Reserve free Network IDs, VLANs and a
+VRF ID using `nd_network_base_id` and `nd_network_base_vlan`.
+
+- Run once per mode with `nd_network_test_topology=standalone` and
+  `ansible_it_fabric` set to a switch-free Data Center VXLAN fabric with PVLAN
+  enabled. The test reads the fabric's actual replication mode.
+- Run with `nd_network_test_topology=msd`, `ansible_msd_parent_fabric` and
+  `ansible_msd_child_fabric` naming the parent and either member. The parent
+  must contain exactly two switch-free Data Center VXLAN members, one ingress
+  and one multicast, with PVLAN enabled on the parent and both members.
+
+The Fabric Group test checks the boolean in each regular Network member PUT
+and its omission from the parent PUT. Both topologies verify the community and
+isolated template strings on POST and PUT (omitted on the parent), controller
+readback, and zero writes on the identical repeat. The harness does not change
+fabric settings, attach resources, or deploy. It deletes only its reserved
+definitions and verifies the original inventory afterward.
+
 ### Additional vPC attachment coverage
 
 Use `--tags nd4x_vpc_first_attach` on a standalone fabric with only the two
