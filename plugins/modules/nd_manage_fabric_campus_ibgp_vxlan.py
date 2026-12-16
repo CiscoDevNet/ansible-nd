@@ -871,6 +871,9 @@ extends_documentation_fragment:
 notes:
 - This module is only supported on Nexus Dashboard having version 4.2.1 or higher.
 - Only Campus iBGP VXLAN fabric type (C(vxlanCampus)) is supported by this module.
+- After creating the fabric, use a separate O(state=merged) task with the same O(config.fabric_name)
+  to apply O(config.telemetry_settings) and O(config.external_streaming_settings).
+- Keep C(ansible_persistent_log_messages) disabled for these settings merges to protect credentials carried forward in the fabric update.
 - With O(state=replaced) or O(state=overridden), omitted settings revert to their documented defaults except for identified
   dynamic or controller-owned values, which are preserved from an existing fabric.
 - The O(config.management.bgp_asn) field is required when creating a fabric.

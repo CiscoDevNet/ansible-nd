@@ -6,13 +6,16 @@
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
+from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import (
     NDStateMachine,
+    NDStateMachineError,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric_group.manage_fabric_group_vxlan import (
     FabricGroupVxlanModel,
@@ -45,6 +48,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types impor
     ResponseType,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
+from ansible_collections.cisco.nd.plugins.module_utils.rest import sender_nd
 from ansible_collections.cisco.nd.tests.unit.module_utils.mock_ansible_module import (
     MockAnsibleModule,
 )
@@ -346,3 +350,71 @@ def test_fabric_inventory_query_00130() -> None:
 
     assert spy._created == []
     assert state_machine.output.format()["changed"] is False
+
+
+@pytest.mark.parametrize("version", ("4.2.1", "4.3.1"))
+@pytest.mark.parametrize(
+    "option,value,alias",
+    (
+        ("telemetry_settings", {"microburst": {"microburst": True, "sensitivity": "low"}}, "telemetrySettings"),
+        ("external_streaming_settings", {"email": [{"name": "test-report", "format": "text"}]}, "externalStreamingSettings"),
+    ),
+)
+def test_fabric_settings_merge_preserves_other_fields_without_logging_credentials(monkeypatch, caplog, version, option, value, alias) -> None:
+    """Use protected inventory reads and the existing fabric PUT during a settings merge."""
+    marker = "synthetic-fabric-key-123"
+    existing = _fabric("wanted", licenseTier="essentials")
+    existing["management"].update(bgpAsn="65001", bgpAuthenticationKey=marker)
+
+    def send_request(method, path, body=None, *, sensitive_payload=False):
+        assert sensitive_payload
+        if method == "PUT":
+            existing.update(json.loads(body))
+            result = {}
+        elif urlsplit(path).query:
+            result = {"fabrics": []}
+        else:
+            result = existing
+        return {"DATA": deepcopy(result), "MESSAGE": "OK", "RETURN_CODE": 200, "METHOD": method, "REQUEST_PATH": path}
+
+    connection = MagicMock()
+    connection.get_option.return_value = False
+    connection.get_product_version.return_value = version
+    connection.send_request.side_effect = send_request
+    monkeypatch.setattr(sender_nd, "Connection", MagicMock(return_value=connection))
+
+    module = MockAnsibleModule()
+    module._socket_path = "/tmp/test_socket"
+    module.params = {"state": "merged", "config": [{"fabric_name": "wanted", option: value}]}
+    with caplog.at_level("DEBUG", logger="nd"):
+        machine = NDStateMachine(module=module, model_orchestrator=ManageIbgpFabricOrchestrator)
+        machine.manage_state()
+        assert machine.output.format()["changed"] is True
+        reapplied = NDStateMachine(module=module, model_orchestrator=ManageIbgpFabricOrchestrator)
+        reapplied.manage_state()
+        assert reapplied.output.format()["changed"] is False
+
+    assert [call.args[0] for call in connection.send_request.call_args_list] == ["GET", "GET", "PUT", "GET", "GET"]
+    assert existing[alias]
+    assert existing["licenseTier"] == "essentials"
+    assert existing["management"]["bgpAsn"] == "65001"
+    assert existing["management"]["bgpAuthenticationKey"] == marker
+    assert marker in module.no_log_values
+    assert marker not in caplog.text
+
+
+def test_fabric_settings_merge_refuses_persistent_connection_logging(monkeypatch) -> None:
+    """Refuse the settings task before transmitting its parameters when RPC logging is enabled."""
+    connection = MagicMock()
+    connection.get_option.return_value = True
+    monkeypatch.setattr(sender_nd, "Connection", MagicMock(return_value=connection))
+
+    module = MockAnsibleModule()
+    module._socket_path = "/tmp/test_socket"
+    module.params = {"state": "merged", "config": [{"fabric_name": "wanted", "external_streaming_settings": {"email": []}}]}
+
+    with pytest.raises(NDStateMachineError, match="Disable ansible_persistent_log_messages"):
+        NDStateMachine(module=module, model_orchestrator=ManageIbgpFabricOrchestrator)
+
+    connection.set_params.assert_not_called()
+    connection.send_request.assert_not_called()

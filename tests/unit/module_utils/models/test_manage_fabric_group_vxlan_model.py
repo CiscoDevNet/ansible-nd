@@ -410,6 +410,10 @@ def test_manage_fabric_group_vxlan_00360():
     assert bgp_secret not in repr(result)
     assert cloud_sec_secret not in repr(result)
 
+    replayed = FabricGroupVxlanModel.from_config(result["gathered"][0]).to_payload()["management"]
+    assert "multisiteInterConnectBgpKey" not in replayed
+    assert "cloudSecKey" not in replayed
+
 
 def test_manage_fabric_group_vxlan_00400():
     """

@@ -2459,6 +2459,9 @@ extends_documentation_fragment:
 notes:
 - This module is only supported on Nexus Dashboard having version 4.2.0 or higher.
 - Only iBGP VXLAN fabric type (C(vxlanIbgp)) is supported by this module.
+- After creating the fabric, use a separate O(state=merged) task with the same O(config.fabric_name)
+  to apply O(config.telemetry_settings) and O(config.external_streaming_settings).
+- Keep C(ansible_persistent_log_messages) disabled for these settings merges to protect credentials carried forward in the fabric update.
 - With O(state=replaced) or O(state=overridden), omitted settings revert to their documented defaults except for identified
   dynamic or controller-owned values, which are preserved from an existing fabric.
 - The O(config.management.bgp_asn) field is required when creating a fabric.
@@ -2552,6 +2555,22 @@ EXAMPLES = r"""
           anycast_gateway_mac: "2020.0000.00bb"
           performance_monitoring: true
   register: result
+
+- name: Apply telemetry and external streaming to the existing fabric
+  cisco.nd.nd_manage_fabric_ibgp_vxlan:
+    state: merged
+    config:
+      - fabric_name: my_fabric
+        telemetry_settings:
+          microburst:
+            microburst: true
+            sensitivity: medium
+        external_streaming_settings:
+          # Supply the complete webhook list using configured destinations.
+          webhooks:
+            - destination: operations-webhook
+              collectionSettings:
+                advisories: [critical, major]
 
 - name: Create or fully replace an iBGP VXLAN fabric using state replaced
   cisco.nd.nd_manage_fabric_ibgp_vxlan:
