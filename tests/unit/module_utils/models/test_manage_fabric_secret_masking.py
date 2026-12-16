@@ -28,6 +28,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_fabric.mana
 )
 
 MASK = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
+MACSEC_KEY = "0123456789abcdef0123456789abcdef"
+VRF_LITE_MACSEC_KEY = "fedcba9876543210fedcba9876543210"
 
 # eBGP secret fields retrofitted in Change E.
 EBGP_SECRET_FIELDS = [
@@ -52,6 +54,22 @@ IBGP_SECRET_FIELDS = [
 ]
 
 
+def test_keychain_containers_keep_masking_secret_leaves() -> None:
+    for model in (FabricIbgpModel, FabricAiIbgpVxlanModel, FabricEbgpModel, FabricAiEbgpVxlanModel):
+        management = model.get_argument_spec()["config"]["options"]["management"]["options"]
+        lists = ("isis_keys", "ospf_keys", "pim_keys") if model in (FabricIbgpModel, FabricAiIbgpVxlanModel) else ("pim_keys",)
+        for name in lists:
+            assert management[name]["no_log"] is False
+            assert management[name]["options"]["key_string"]["no_log"] is True
+
+
+def test_key_management_server_endpoint_is_nonsecret() -> None:
+    for model in (FabricIbgpModel, FabricAiIbgpVxlanModel):
+        management = model.get_argument_spec()["config"]["options"]["management"]["options"]
+        assert management["key_management_entity_server_ip"]["no_log"] is False
+        assert management["key_management_entity_server_port"]["no_log"] is False
+
+
 # =============================================================================
 # eBGP secret handling
 # =============================================================================
@@ -73,13 +91,13 @@ def test_manage_fabric_secret_masking_00100() -> None:
             "management": {
                 "bgp_asn": "65001",
                 "bgp_authentication_key": "SECRET_BGP",
-                "macsec_key_string": "SECRET_MACSEC",
+                "macsec_key_string": MACSEC_KEY,
             },
         }
     )
     mgmt = model.to_payload()["management"]
     assert mgmt["bgpAuthenticationKey"] == "SECRET_BGP"
-    assert mgmt["macsecKeyString"] == "SECRET_MACSEC"
+    assert mgmt["macsecKeyString"] == MACSEC_KEY
 
 
 def test_manage_fabric_secret_masking_00110() -> None:
@@ -99,7 +117,7 @@ def test_manage_fabric_secret_masking_00110() -> None:
             "management": {
                 "bgp_asn": "65001",
                 "bgp_authentication_key": "SECRET_BGP",
-                "macsec_key_string": "SECRET_MACSEC",
+                "macsec_key_string": MACSEC_KEY,
             },
         }
     )
@@ -148,13 +166,13 @@ def test_manage_fabric_secret_masking_00200() -> None:
             "management": {
                 "bgp_asn": "65001",
                 "ospf_authentication_key": "SECRET_OSPF",
-                "vrf_lite_macsec_key_string": "SECRET_VRFLITE",
+                "vrf_lite_macsec_key_string": VRF_LITE_MACSEC_KEY,
             },
         }
     )
     mgmt = model.to_payload()["management"]
     assert mgmt["ospfAuthenticationKey"] == "SECRET_OSPF"
-    assert mgmt["vrfLiteMacsecKeyString"] == "SECRET_VRFLITE"
+    assert mgmt["vrfLiteMacsecKeyString"] == VRF_LITE_MACSEC_KEY
 
 
 def test_manage_fabric_secret_masking_00210() -> None:
@@ -174,7 +192,7 @@ def test_manage_fabric_secret_masking_00210() -> None:
             "management": {
                 "bgp_asn": "65001",
                 "ospf_authentication_key": "SECRET_OSPF",
-                "vrf_lite_macsec_key_string": "SECRET_VRFLITE",
+                "vrf_lite_macsec_key_string": VRF_LITE_MACSEC_KEY,
             },
         }
     )

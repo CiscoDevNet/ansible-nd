@@ -80,6 +80,8 @@ class HttpApi(HttpApiBase):
         self.status = -1
         self.info = {}
         self._nd_build_version: Optional[str] = None
+        self._nd_product_version: Optional[str] = None
+        self._nd_version_controller = None
         self._nd_version_resolved = False
 
         # Cached auth endpoint base path, set after first successful login to new endpoint.
@@ -107,18 +109,46 @@ class HttpApi(HttpApiBase):
         if platform == "ndfc":
             return 12
         elif platform == "nd":
-            if not self._nd_version_resolved:
-                # Unified ND 4.2.1+ reports the build version (e.g. "4.2.1.10") from /api/v1/infra/about.
-                response_json = self._send_nd_request("GET", "/api/v1/infra/about", self.headers)
-                self._nd_build_version = response_json.get("body", {}).get("buildVersion")
-                # Cache a successful lookup even when an older/unexpected
-                # response omits buildVersion. This persistent HTTPAPI object
-                # is shared by collection tasks, so repeated version gates do
-                # not create one about request per module invocation.
-                self._nd_version_resolved = True
+            self._resolve_nd_versions()
             return self._nd_build_version
         else:
             raise ValueError("Unknown platform type: {0}".format(platform))
+
+    def get_product_version(self, platform="nd"):
+        """Return ND's product release (for example, ``4.3.1a``)."""
+        if platform != "nd":
+            raise ValueError("Product versions are only available for the nd platform")
+        self._resolve_nd_versions()
+        return self._nd_product_version
+
+    def get_build_version(self, platform="nd"):
+        """Return ND's installed build version without changing Ansible's get_version API."""
+        if platform != "nd":
+            raise ValueError("Build versions are only available for the nd platform")
+        self._resolve_nd_versions()
+        return self._nd_build_version
+
+    def _resolve_nd_versions(self):
+        """Fetch and cache ND product and build versions for the effective controller."""
+        controller = tuple(
+            self.connection.get_option(option) if self.params.get(option) is None else self.params[option] for option in ("host", "port", "use_ssl")
+        )
+        if controller != self._nd_version_controller:
+            self._nd_version_controller = controller
+            self._nd_product_version = None
+            self._nd_build_version = None
+            self._nd_version_resolved = False
+        if self._nd_version_resolved:
+            return
+        response_json = self._send_nd_request("GET", "/api/v1/infra/about", self.headers)
+        body = response_json.get("body")
+        if response_json.get("RETURN_CODE") != 200 or not isinstance(body, dict):
+            return
+        self._nd_product_version = body.get("productVersion")
+        self._nd_build_version = body.get("buildVersion")
+        # Cache successful lookups even when an older/unexpected response omits
+        # either field. The persistent HTTPAPI object is shared across tasks.
+        self._nd_version_resolved = True
 
     # Required for cisco.dcnm modules
     def get_token(self):
@@ -252,9 +282,14 @@ class HttpApi(HttpApiBase):
             raise ConnectionError(json.dumps(self._verify_response(None, method, self.connection.get_option("host") + path, None)))
         self.connection._auth = None
 
-    def send_request(self, method, path, data=None):
+    def send_request(self, method, path, data=None, *, sensitive_payload=False):
         """This method handles all json ND REST API requests other than login"""
         json_headers = {"Content-Type": "application/json"}
+        if sensitive_payload:
+            try:
+                return self._send_nd_request(method, path, json_headers, data, sensitive_payload=True)
+            except Exception:
+                raise ConnectionError("Nexus Dashboard HTTPAPI request failed during {0} {1}".format(method, path)) from None
         return self._send_nd_request(method, path, json_headers, data)
 
     # Required for cisco.dcnm modules
@@ -265,7 +300,7 @@ class HttpApi(HttpApiBase):
             txt = ""
         return self._send_nd_request(method, path, txt_headers, txt)
 
-    def _send_nd_request(self, method, path, headers, data=None):
+    def _send_nd_request(self, method, path, headers, data=None, *, sensitive_payload=False):
         self.error = None
         self.path = ""
         self.status = -1
@@ -340,6 +375,11 @@ class HttpApi(HttpApiBase):
             self.error = dict(code=self.status, message="Value of <path> does not appear to be formated properly")
             raise ConnectionError(json.dumps(self._verify_response(None, method, path, None)))
         full_path = self.connection.get_option("host") + path
+        if sensitive_payload:
+            self.connection.queue_message("info", "send_request() - {0} {1}".format(method, path))
+            response, rdata = self.connection.send(path, data, method=method, headers=self.headers)
+            return self._verify_sensitive_response(response, method, full_path, rdata)
+
         try:
             self.connection.queue_message("info", "send_request() - connection.send({0}, {1}, {2}, {3})".format(path, data, method, self.headers))
             response, rdata = self.connection.send(path, data, method=method, headers=self.headers)
@@ -352,6 +392,30 @@ class HttpApi(HttpApiBase):
                 self.error = dict(code=self.status, message="ND HTTPAPI send_request() Exception: {0} - {1}".format(e, traceback.format_exc()))
             raise ConnectionError(json.dumps(self._verify_response(None, method, full_path, None)))
         return self._verify_response(response, method, full_path, rdata)
+
+    def _verify_sensitive_response(self, response, method, path, data):
+        """Return successful data and allowlisted change metadata to the caller."""
+        status = response.getcode() if response is not None else -1
+        successful = 200 <= status < 300
+        body = self._response_to_json(data, sensitive_payload=True) if data is not None and successful else None
+        message = "OK" if successful else "Nexus Dashboard returned an unsuccessful HTTP status"
+        if successful and data is not None and body is None:
+            message = "Response could not be parsed as JSON"
+        self.connection.queue_message("info", "send_request() - {0} {1} returned HTTP {2}".format(method, path, status))
+        result = {
+            "DATA": body,
+            "MESSAGE": message,
+            "METHOD": method,
+            "REQUEST_PATH": path,
+            "RETURN_CODE": status,
+        }
+        if successful:
+            modified = response.headers.get("Modified")
+            if isinstance(modified, str):
+                modified = modified.strip().lower()
+                if modified in ("true", "false"):
+                    result["modified"] = modified
+        return result
 
     def send_file_request(self, method, path, file=None, data=None, remote_path=None, file_key="file", file_ext=None):
         """This method handles file download and upload operations
@@ -482,7 +546,7 @@ class HttpApi(HttpApiBase):
 
         return self.info
 
-    def _response_to_json(self, response_data):
+    def _response_to_json(self, response_data, *, sensitive_payload=False):
         """Convert response_data to json format"""
         try:
             response_value = response_data.getvalue()
@@ -493,9 +557,10 @@ class HttpApi(HttpApiBase):
             return json.loads(response_text) if response_text else {}
         # JSONDecodeError only available on Python 3.5+
         except Exception as e:
-            # Expose RAW output for troubleshooting
-            self.error = dict(code=-1, message="Unable to parse output as JSON, see 'raw' output. {0}".format(e))
-            self.info["raw"] = response_text
+            # Expose raw output for troubleshooting only when the request permits it.
+            if not sensitive_payload:
+                self.error = dict(code=-1, message="Unable to parse output as JSON, see 'raw' output. {0}".format(e))
+                self.info["raw"] = response_text
             return
 
     def _get_formated_info(self, response):
