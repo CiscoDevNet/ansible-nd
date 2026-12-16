@@ -326,17 +326,21 @@
               - type: ethernet_trunk_host
                 config: "{{ nd_iw_transition_to_trunk }}"
 
-        - name: Verify both physical interfaces now use the default trunk policy
+        - name: Verify both physical interfaces now use the default policy for the switch role
           vars:
+            nd_iw_transition_default_policy: >-
+              {{ 'routedHost'
+                 if nd_iw_raw_switch_id_by_ip[nd_iw_active_switches.primary] in nd_iw_reset_routed_switch_ids
+                 else 'trunkHost' }}
             nd_iw_transition_default_policy_keys:
               - >-
                 {{ nd_iw_raw_switch_id_by_ip[nd_iw_active_switches.primary]
                    ~ '|' ~ (nd_iw_active_resources.ethernet_access.primary | first | lower)
-                   ~ '|trunkHost' }}
+                   ~ '|' ~ nd_iw_transition_default_policy }}
               - >-
                 {{ nd_iw_raw_switch_id_by_ip[nd_iw_active_switches.primary]
                    ~ '|' ~ (nd_iw_active_resources.ethernet_trunk_host.primary | first | lower)
-                   ~ '|trunkHost' }}
+                   ~ '|' ~ nd_iw_transition_default_policy }}
           ansible.builtin.assert:
             that:
               - >-
