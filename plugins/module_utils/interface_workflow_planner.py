@@ -164,6 +164,9 @@ class InterfaceResourcePlan:
     orchestrator: NDBaseInterfaceOrchestrator = field(repr=False, compare=False)
     transitions: tuple[InterfacePolicyTransition, ...] = field(default=(), repr=False, compare=False)
     platform_deletes: tuple[NDBaseModel, ...] = field(default=(), repr=False, compare=False)
+    # Requested physical deletes whose port already is its switch-role default: no reset is planned, but an earlier run may have staged
+    # that reset without deploying it. They pass every delete guard, and are deployed only on exact preview evidence (issue #723).
+    deploy_only_deletes: tuple[NDBaseModel, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def resource_type(self) -> str:
@@ -1830,6 +1833,7 @@ class InterfaceWorkflowPlanner:
         resources_by_index = {resource.resource_index: resource for resource in resources}
         creates_by_index = {resource.resource_index: list(resource.operations.creates) for resource in resources}
         deletes_by_index = {resource.resource_index: list(resource.operations.deletes) for resource in resources}
+        deploy_only_by_index: dict[int, list[NDBaseModel]] = defaultdict(list)
         transitions_by_index: dict[int, list[InterfacePolicyTransition]] = defaultdict(list)
         transition_candidates: list[_PolicyRewriteCandidate] = []
         delete_candidates: list[_PolicyRewriteCandidate] = []
@@ -1970,8 +1974,6 @@ class InterfaceWorkflowPlanner:
                     and len(current_records) == 1
                     and resource.orchestrator.requires_reset_auto_negotiation(desired, current_records[0][1])
                 )
-                if self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset:
-                    continue
                 errors.extend(
                     self._dependency_errors(
                         resource=resource,
@@ -1981,6 +1983,12 @@ class InterfaceWorkflowPlanner:
                         action="delete or reset",
                     )
                 )
+                if self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset:
+                    # Nothing to reset, but a deploying workflow may still ship a reset an earlier run staged for this port. The
+                    # membership and child checks above and the delete preflight (`_run_preflights`) therefore apply to it as they do
+                    # to a planned reset; the coordinator deploys it only when the preview of this exact port reports pending lines.
+                    deploy_only_by_index[resource.resource_index].append(desired)
+                    continue
                 current_policy_type = InterfaceStateSnapshot.policy_type(current_records[0][1])
                 if current_policy_type is None and resource.adapter.resource_type in {"loopback", "svi"}:
                     # `_staged_logical_delete_echo` accepts a row without a policy only when the preview of that exact name proves
@@ -2060,6 +2068,7 @@ class InterfaceWorkflowPlanner:
                     operations=operations,
                     transitions=tuple(transitions_by_index[resource.resource_index]),
                     platform_deletes=self._platform_delete_models(resource, operations, inventory),
+                    deploy_only_deletes=tuple(deploy_only_by_index.get(resource.resource_index, ())),
                 )
             )
         return updated_resources
@@ -3137,6 +3146,8 @@ class InterfaceWorkflowPlanner:
                     resource.orchestrator.preflight_delete(list(resource.operations.deletes))
                     if resource.platform_deletes:
                         resource.orchestrator.preflight_delete(list(resource.platform_deletes))
+                    if resource.deploy_only_deletes:
+                        resource.orchestrator.preflight_delete(list(resource.deploy_only_deletes))
                     continue
                 if isinstance(resource.orchestrator, EthernetBaseOrchestrator):
                     update_identifiers = {model.get_identifier_value() for model in resource.operations.updates}

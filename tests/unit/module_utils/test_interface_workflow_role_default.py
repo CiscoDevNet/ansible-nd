@@ -20,8 +20,10 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters import InterfaceWorkflowValidationError
 from ansible_collections.cisco.nd.plugins.module_utils.interface_observed_satisfaction import observed_satisfaction
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_coordinator import InterfaceWorkflowCoordinator
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_base import EthernetBaseOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.tests.unit.module_utils.test_ethernet_role_reset_target import NX_ROUTED_421, NX_ROUTED_431
 from ansible_collections.cisco.nd.tests.unit.module_utils.test_interface_workflow_planner import _planner
@@ -230,3 +232,245 @@ def test_interface_workflow_role_default_00140(state, role, mode, policy) -> Non
     assert plan.changed is True
     assert plan.resources[0].transitions == ()
     assert plan.request_stats["interface_summary_gets"] == 0
+
+
+def _preview_row(name: str, pending_lines: int) -> dict:
+    """Build one successful `interfaceActions/preview` row with `pending_lines` pending lines."""
+    return {
+        "interfaceName": name,
+        "switchId": SWITCH_ID,
+        "status": "success",
+        "combinedConfigs": [{"configType": "pending", "lines": pending_lines, "config": "interface x\n" * pending_lines}],
+    }
+
+
+def _routed_plan(rows: list[dict], names: list[str], role: str = "spine", sync_status: str = "inSync"):
+    """Plan one `ethernet_routed` `state: deleted` resource per name on a switch with `role` and `sync_status`."""
+    planner, recorder = _planner(switches={SWITCH_IP: SWITCH_ID}, responses=[{"interfaces": deepcopy(rows)}])
+    planner.fabric_context._switch_records_by_id = {
+        SWITCH_ID: {"switchId": SWITCH_ID, "fabricManagementIp": SWITCH_IP, "switchRole": role, "additionalData": {"configSyncStatus": sync_status}}
+    }
+    resources = [{"type": "ethernet_routed", "state": "deleted", "config": [{"switch_ip": SWITCH_IP, "interface_name": name}]} for name in names]
+    return planner, recorder, resources
+
+
+def _named_row(name: str, mode: str, policy: dict, network_os_type: str = "nx-os") -> dict:
+    """Build one inventory row for `name`."""
+    row = _row(mode, policy)
+    row["interfaceName"] = name
+    row["configData"]["networkOS"]["networkOSType"] = network_os_type
+    return row
+
+
+@pytest.mark.parametrize(
+    ("resource_type", "role", "mode", "policy"),
+    [("ethernet_routed", "spine", "routed", NX_ROUTED_431), ("ethernet_trunk_host", "leaf", "trunk", NX_TRUNK_421)],
+    ids=["routed-default-on-spine", "trunk-default-on-leaf"],
+)
+def test_interface_workflow_role_default_00150(resource_type, role, mode, policy) -> None:
+    """
+    # Summary
+
+    Verify a requested delete of a port already at its switch-role default plans no reset and is recorded as a deploy-only candidate.
+
+    ## Test
+
+    - One role-default port is deleted through the workflow
+    - No mutation is planned and the port is the resource's only `deploy_only_deletes` entry
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    """
+    _planner_instance, plan, _recorder, _resources = _plan(resource_type, role, _row(mode, policy))
+    assert plan.mutation_count == 0
+    assert [model.interface_name for model in plan.resources[0].deploy_only_deletes] == [NAME]
+
+
+def test_interface_workflow_role_default_00160(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify a protected fabric link that reads as a default routed port is rejected while planning, even though it needs no reset and
+    another port in the same task does (PR #726 review).
+
+    ## Test
+
+    - `GigabitEthernet3` is a defaults-only IOS-XE routed port on a routed-default role and an endpoint of a fabric link
+    - `Ethernet1/61` on the same switch is a configured routed port
+    - Both are deleted in one workflow task
+    - Planning fails on the fabric link; only the inventory GET was sent
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    - EthernetBaseOrchestrator.preflight_delete
+    """
+    link_port = _named_row("GigabitEthernet3", "routed", {"policyType": "iosXeRoutedHost", "adminState": True, "speed": "auto"}, "ios-xe")
+    configured = _named_row("Ethernet1/61", "routed", {**NX_ROUTED_431, "ip": "198.51.100.1", "prefix": 30})
+    planner, recorder, resources = _routed_plan([link_port, configured], ["GigabitEthernet3", "Ethernet1/61"])
+    link = {
+        "linkId": "LINK-UUID-1",
+        "configData": {"policyType": "ebgpVrfLite"},
+        "srcSwitchName": "WAN1",
+        "srcInterfaceName": "GigabitEthernet3",
+        "dstSwitchName": "BORDER1",
+        "dstInterfaceName": "Ethernet1/3",
+    }
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_fabric_link_endpoints", lambda _self: {(SWITCH_ID, "gigabitethernet3"): link})
+
+    with pytest.raises(InterfaceWorkflowValidationError, match=r"endpoint of fabric link LINK-UUID-1"):
+        planner.plan(resources)
+    assert len(recorder.calls) == 1
+
+
+def test_interface_workflow_role_default_00170() -> None:
+    """
+    # Summary
+
+    Verify a routed parent already at its role default is rejected while a child subinterface still exists, as a parent that needs a
+    reset is.
+
+    ## Test
+
+    - `Ethernet1/60` is a defaults-only routed port on a spine and `Ethernet1/60.110` exists in the inventory
+    - The parent is deleted through the workflow
+    - Planning fails on the child subinterface
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    """
+    child = _named_row(f"{NAME}.110", "routed", {"policyType": "subinterface"})
+    child["interfaceType"] = "subInterface"
+    planner, _recorder, resources = _routed_plan([_row("routed", NX_ROUTED_431), child], [NAME])
+
+    with pytest.raises(InterfaceWorkflowValidationError, match="child subinterfaces exist"):
+        planner.plan(resources)
+
+
+def test_interface_workflow_role_default_00180() -> None:
+    """
+    # Summary
+
+    Verify a port already at its role default is rejected while the switch reports it as a port-channel member.
+
+    ## Test
+
+    - `Ethernet1/60` is a defaults-only routed port on a spine whose `operData.portChannelId` is 10
+    - The port is deleted through the workflow
+    - Planning fails on the membership
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    """
+    member = _row("routed", NX_ROUTED_431)
+    member["operData"] = {"portChannelId": 10}
+    planner, _recorder, resources = _routed_plan([member], [NAME])
+
+    with pytest.raises(InterfaceWorkflowValidationError, match="member of port-channel 10"):
+        planner.plan(resources)
+
+
+@pytest.mark.parametrize(
+    ("sync_status", "pending_lines", "expected"),
+    [("inSync", 4, ((NAME, SWITCH_ID),)), ("outOfSync", 0, ()), ("outOfSync", 4, ((NAME, SWITCH_ID),)), ("inSync", 0, ())],
+    ids=["staged-reset-on-in-sync-switch", "no-reset-on-out-of-sync-switch", "staged-reset-on-out-of-sync-switch", "converged"],
+)
+def test_interface_workflow_role_default_00190(monkeypatch, sync_status, pending_lines, expected) -> None:
+    """
+    # Summary
+
+    Verify a deploying workflow selects a port already at its role default only when the preview of that exact port reports pending
+    lines, whatever the switch-wide sync status says (PR #726 review).
+
+    ## Test
+
+    - `Ethernet1/60` is a defaults-only routed port on a spine; the switch reads in sync or out of sync
+    - The preview of the port reports pending lines or none
+    - The port is a deployment target exactly when its preview has pending lines, and one preview naming only that port was sent
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowCoordinator._pending_deployment_targets
+    - InterfaceWorkflowCoordinator._pending_role_default_reset_targets
+    """
+    planner, _recorder, resources = _routed_plan([_row("routed", NX_ROUTED_431)], [NAME], sync_status=sync_status)
+    plan = planner.plan(resources)
+    assert plan.mutation_count == 0
+    previews = []
+
+    def preview(_self, payload):
+        previews.append(payload)
+        return {"configurationDiffs": [_preview_row(NAME, pending_lines)]}
+
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_preview_interfaces", preview)
+
+    assert InterfaceWorkflowCoordinator._pending_deployment_targets(plan) == expected
+    assert previews == [{"interfaces": [{"interfaceName": NAME, "switchId": SWITCH_ID}]}]
+
+
+def test_interface_workflow_role_default_00200(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify one preview covers every role-default delete target of the workflow and only the ports with pending lines are selected.
+
+    ## Test
+
+    - Two defaults-only routed ports on a spine are deleted by two resources of one task
+    - The single preview reports pending lines for the second port only
+    - Only the second port is a deployment target
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowCoordinator._pending_role_default_reset_targets
+    """
+    other = "Ethernet1/61"
+    planner, _recorder, resources = _routed_plan(
+        [_row("routed", NX_ROUTED_431), _named_row(other, "routed", NX_ROUTED_431)], [NAME, other], sync_status="outOfSync"
+    )
+    plan = planner.plan(resources)
+    previews = []
+
+    def preview(_self, payload):
+        previews.append(payload)
+        return {"configurationDiffs": [_preview_row(NAME, 0), _preview_row(other, 3)]}
+
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_preview_interfaces", preview)
+
+    assert InterfaceWorkflowCoordinator._pending_deployment_targets(plan) == ((other, SWITCH_ID),)
+    assert len(previews) == 1
+
+
+@pytest.mark.parametrize(
+    ("preview", "expected"),
+    [({"configurationDiffs": []}, ()), ({"configurationDiffs": [{"interfaceName": NAME, "switchId": SWITCH_ID, "status": "failed"}]}, None)],
+    ids=["empty-preview-is-converged", "unusable-preview-is-rejected"],
+)
+def test_interface_workflow_role_default_00210(monkeypatch, preview, expected) -> None:
+    """
+    # Summary
+
+    Verify an empty preview selects nothing and a preview that cannot prove the port's pending state fails the workflow instead of
+    guessing.
+
+    ## Test
+
+    - `Ethernet1/60` is a defaults-only routed port on an out-of-sync spine
+    - Empty preview: no deployment target. Row without a success status: `InterfaceWorkflowValidationError`
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowCoordinator._pending_role_default_reset_targets
+    """
+    planner, _recorder, resources = _routed_plan([_row("routed", NX_ROUTED_431)], [NAME], sync_status="outOfSync")
+    plan = planner.plan(resources)
+    monkeypatch.setattr(EthernetBaseOrchestrator, "_preview_interfaces", lambda _self, _payload: deepcopy(preview))
+
+    if expected is None:
+        with pytest.raises(InterfaceWorkflowValidationError, match="cannot determine whether a staged reset is pending"):
+            InterfaceWorkflowCoordinator._pending_deployment_targets(plan)
+    else:
+        assert InterfaceWorkflowCoordinator._pending_deployment_targets(plan) == expected
