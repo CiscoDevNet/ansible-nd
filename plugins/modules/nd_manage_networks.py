@@ -398,11 +398,9 @@ options:
         type: bool
       multicast_group_address:
         description:
-          - Multicast group address; not applicable on parent fabrics.
-          - Omit this option on fabrics configured for ingress replication.
-          - When omitted, ND assigns the address on creation and preserves it on updates, including V(replaced), V(overridden), and V(staged).
-          - After changing a fabric from ingress replication to multicast, specify this option when updating an existing Network
-            that has no multicast group, even if automatic multicast group generation is enabled.
+          - Multicast group address. Omit on ingress fabrics and at Fabric Group parent scope.
+          - If omitted on a multicast fabric, ND can allocate a group on Network creation and preserves an existing group on update.
+          - After switching to multicast, supply an address to update a Network with no group, even if automatic allocation is enabled.
           - An empty string or YAML null is treated as omitted.
         type: str
       netflow_enable:
@@ -484,11 +482,9 @@ options:
             type: bool
           multicast_group_address:
             description:
-              - Multicast group address.
-              - Omit this option on members configured for ingress replication.
-              - When omitted, preserves the child fabric's current address.
-              - After changing a member fabric from ingress replication to multicast, specify this option under that member's C(child_fabric_config)
-                when updating an existing Network that has no multicast group on that member, even if automatic multicast group generation is enabled.
+              - Multicast group address. Omit on ingress fabrics.
+              - If omitted on a multicast fabric, ND can allocate a group on Network creation and preserves an existing group on update.
+              - After switching to multicast, supply an address to update a Network with no group, even if automatic allocation is enabled.
               - An empty string or YAML null is treated as omitted.
             type: str
           netflow_enable:
