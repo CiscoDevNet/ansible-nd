@@ -83,6 +83,7 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
 
     strategy: BaseNetworkStrategy | None = None
     trace_hook: Callable[..., None] | None = None
+    get_fabric_details: Callable[[str, str | None], dict[str, Any]] | None = Field(default=None, exclude=True)
     staging_effects: NetworkStagingEffects | None = Field(default=None, exclude=True)
     delete_retry_attempts: ClassVar[int] = 3
     delete_retry_delay: ClassVar[int] = 30
@@ -1245,6 +1246,34 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
                     l3_data.pop(field)
         return payload
 
+    def _network_put_payload(self, model_instance: NDNetworkModel) -> dict[str, Any]:
+        payload = self._create_or_update_payload(model_instance)
+        if self.strategy.is_parent:
+            return payload
+        l2_data = payload.get("l2Data") or {}
+        fabric_data = l2_data.get("fabricData") or {}
+        template = payload.get("networkTemplateConfig") or {}
+        if "multicastGroup" not in fabric_data and "mcastGroup" not in template:
+            return payload
+
+        data = self.strategy.fabric_data
+        details = data.get("manageFabricDetails")
+        if not details and self.get_fabric_details is not None:
+            cluster_name = getattr(self.strategy, "cluster_name", None) or data.get("clusterName")
+            details = self.get_fabric_details(self.strategy.fabric_name, cluster_name)
+        management = (details or {}).get("management") or {}
+        if management.get("replicationMode") == "ingress":
+            # Explicit multicast input has already been checked. Do not replay a saved group after a fabric mode change.
+            if "multicastGroup" in fabric_data:
+                remaining = {key: value for key, value in fabric_data.items() if key != "multicastGroup"}
+                if remaining:
+                    l2_data["fabricData"] = remaining
+                else:
+                    l2_data.pop("fabricData")
+            if "mcastGroup" in template:
+                payload["networkTemplateConfig"] = {key: value for key, value in template.items() if key != "mcastGroup"}
+        return payload
+
     def create(self, model_instance: NDNetworkModel, **kwargs) -> ResponseType:
         return self.create_bulk([model_instance])
 
@@ -1285,7 +1314,7 @@ class NDNetworkOrchestrator(NDBaseOrchestrator["NDNetworkModel"]):
         response = self._request(
             path=endpoint.path,
             verb=endpoint.verb,
-            data=self._create_or_update_payload(model_instance),
+            data=self._network_put_payload(model_instance),
             operation_type=OperationType.UPDATE,
         )
         self._raise_on_failed_results(response, "Network update failed")

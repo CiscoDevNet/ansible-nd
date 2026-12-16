@@ -714,6 +714,7 @@ class NetworkWorkflowCoordinator:
                 rest_send=rest_send,
                 strategy=active_strategy,
                 trace_hook=self._trace,
+                get_fabric_details=getattr(getattr(self, "_fabric_resolver", None), "get_fabric_details", None),
             )
             orchestrator.staging_effects = getattr(self, "_network_staging_effects", None)
             self.module.params["config"] = orchestrator.prepare_config_data(module_args.get("config") or [])

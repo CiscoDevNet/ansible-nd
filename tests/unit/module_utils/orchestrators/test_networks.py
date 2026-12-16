@@ -37,6 +37,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.network_att
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.network_config_utils import (
     network_name_filter,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.network_fabric_resolver import NetworkFabricResolver
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.networks import (
     NDNetworkOrchestrator,
 )
@@ -2486,7 +2487,7 @@ class _LayerValidationNetworkOrchestrator(NDNetworkOrchestrator):
         return self.inventory
 
     def update(self, model_instance, **kwargs):
-        self.written_payloads.append(self._create_or_update_payload(model_instance))
+        self.written_payloads.append(self._network_put_payload(model_instance))
         return {}
 
     def create_bulk(self, model_instances, **kwargs):
@@ -3397,6 +3398,73 @@ def _replication_network(name, vni, enable_ir):
         "l2Data": {"fabricData": {"enableIr": enable_ir}},
         "l3Data": {"gatewayIpv4Address": "192.0.2.1/24", "fabricData": {"gatewayOnBorder": False}},
     }
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize("role", ["normal", "community", "isolated"])
+def test_vlan_update_after_ingress_transition_omits_saved_group_and_converges(state, role):
+    state = crud_module_args({"state": state})["state"]
+    secondary = role != "normal"
+    readback = _secondary_pvlan_readback(role, multicast=True) if secondary else _layer2_network_readback("normal", True)
+    name = readback["networkName"]
+    original = deepcopy(readback)
+    entry = {"network_name": name, "vlan_name": "UPDATED", "deploy": False}
+    if state != "merged":
+        entry["network_mode"] = "layer2"
+        if secondary:
+            entry.update(vlan_network_type=role, primary_network_id=30101)
+    for repeat in (False, True):
+        coordinator, sm, parsed, orchestrator = _network_mode_validation_state_machine(
+            [entry], [readback], False, state=state, management={"replicationMode": "ingress"}
+        )
+        coordinator._resolve_proposed_networks(sm, parsed, state, orchestrator.strategy)
+        sm.manage_state()
+
+        assert sm.output.format()["changed"] is not repeat
+        assert orchestrator.query_count == 1
+        if repeat:
+            assert not orchestrator.written_payloads
+            continue
+        assert len(orchestrator.written_payloads) == 1
+        payload = orchestrator.written_payloads[0]
+        assert readback == original
+        assert "multicast_group_address" in sm.before.get(name).to_gathered_config()
+        if secondary:
+            template = payload["networkTemplateConfig"]
+            assert "mcastGroup" not in template
+            assert template["vlanName"] == "UPDATED"
+            assert payload["primaryNetworkId"] == 30101
+        else:
+            assert "multicastGroup" not in (payload["l2Data"].get("fabricData") or {})
+            assert payload["l2Data"]["vlanName"] == "UPDATED"
+        readback = orchestrator._normalize_query_network_item(payload)
+
+
+def test_network_put_uses_each_members_cached_mode_without_changing_posts(monkeypatch):
+    parent = "GROUP"
+    modes = {"INGRESS": "ingress", "MULTICAST": "multicast", "UNKNOWN": None}
+    resolver = NetworkFabricResolver(parent, RestSend({}))
+    details_queries = []
+
+    def get_details(path, **_kwargs):
+        details_queries.append(path)
+        member = path.split("/")[-1]
+        return {"DATA": {"management": {"replicationMode": modes[member]}}}
+
+    monkeypatch.setattr(resolver, "_request", get_details)
+    for member, mode in modes.items():
+        strategy = ChildNetworkStrategy(fabric_name=member, fabric_data={"managementType": "vxlanIbgp"})
+        orchestrator = NDNetworkOrchestrator(rest_send=RestSend({}), strategy=strategy, get_fabric_details=resolver.get_fabric_details)
+        for vni in (30001, 30002):
+            row = _replication_network(f"N{vni}", vni, False)
+            row["fabricName"] = member
+            row["l2Data"]["fabricData"].update(multicastGroup="239.1.1.37", stretch="BGW")
+            model = orchestrator.model_class.from_response(row)
+            put_data = orchestrator._network_put_payload(model)["l2Data"]["fabricData"]
+            assert put_data["stretch"] == "BGW"
+            assert put_data.get("multicastGroup") == (None if mode == "ingress" else "239.1.1.37")
+            assert orchestrator._create_or_update_payload(model)["l2Data"]["fabricData"]["multicastGroup"] == "239.1.1.37"
+    assert details_queries == [f"/api/v1/manage/fabrics/{member}" for member in modes]
 
 
 @pytest.mark.parametrize("replication_mode,enable_ir", [("ingress", True), ("multicast", False)])
