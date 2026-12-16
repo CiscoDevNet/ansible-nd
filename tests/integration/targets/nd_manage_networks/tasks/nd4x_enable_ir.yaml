@@ -11,6 +11,10 @@
   vars:
     nd_network_harness_pvlan_tests_enabled: true
     ansible_command_timeout: "{{ nd_network_harness_command_timeout | default(600) }}"
+    nd4x_ir_multicast_group: "{{ nd_network_harness_ir_multicast_group | default('239.1.1.37') }}"
+    nd4x_ir_secondary_group: >-
+      {{ {'multicast_group_address': nd4x_ir_multicast_group}
+         if nd4x_ir_modes.get(nd4x_network_fabric) == 'multicast' else {} }}
     nd4x_ir_primary:
       network_name: "{{ nd4x_network_names[3] }}"
       network_mode: layer2
@@ -18,8 +22,8 @@
       network_id: "{{ nd4x_network_pvlan_primary.network_id }}"
       vlan_id: "{{ nd4x_network_pvlan_primary.vlan_id }}"
     nd4x_ir_secondaries:
-      - "{{ nd4x_network_pvlan_secondaries[0] | combine({'vlan_name': 'ND4X_COMMUNITY_SEED'}) }}"
-      - "{{ nd4x_network_pvlan_secondaries[1] | combine({'vlan_name': 'ND4X_ISOLATED_SEED'}) }}"
+      - "{{ nd4x_network_pvlan_secondaries[0] | combine({'vlan_name': 'ND4X_COMMUNITY_SEED'}, nd4x_ir_secondary_group) }}"
+      - "{{ nd4x_network_pvlan_secondaries[1] | combine({'vlan_name': 'ND4X_ISOLATED_SEED'}, nd4x_ir_secondary_group) }}"
     nd4x_ir_secondary_updates:
       - {network_name: "{{ nd4x_network_names[4] }}", vlan_name: ND4X_COMMUNITY_UPDATED}
       - {network_name: "{{ nd4x_network_names[5] }}", vlan_name: ND4X_ISOLATED_UPDATED}
@@ -106,6 +110,23 @@
           loop_control:
             loop_var: nd4x_ir_phase
             label: "{{ nd4x_ir_phase.verb }}"
+
+        - name: Reject explicit multicast groups on the standalone ingress fabric
+          ansible.builtin.include_tasks: nd4x_enable_ir_reject.yaml
+          vars:
+            nd4x_ir_reject_fabric: "{{ nd4x_network_fabric }}"
+            nd4x_ir_reject_config: "{{ nd4x_ir_target.config | combine({'multicast_group_address': nd4x_ir_multicast_group}) }}"
+            nd4x_ir_reject_queries:
+              - path: "{{ nd4x_network_api }}/networks/{{ nd4x_ir_reject_config.network_name }}"
+                expected_status: "{{ nd4x_ir_target.status }}"
+          loop:
+            - {config: "{{ nd4x_network_seed }}", status: 404}
+            - {config: "{{ nd4x_ir_secondary_updates[0] }}", status: 200}
+            - {config: "{{ nd4x_ir_secondary_updates[1] }}", status: 200}
+          loop_control:
+            loop_var: nd4x_ir_target
+            label: "{{ nd4x_ir_target.config.network_name }}"
+          when: nd4x_ir_modes.get(nd4x_network_fabric) == 'ingress'
 
   always:
     - name: Remove only the reserved fixtures and verify baseline restoration

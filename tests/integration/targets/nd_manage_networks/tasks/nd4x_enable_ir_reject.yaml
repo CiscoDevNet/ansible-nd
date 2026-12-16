@@ -1,0 +1,41 @@
+---
+- name: Read the target definitions before testing the multicast conflict
+  cisco.nd.nd_rest:
+    path: "{{ item.path }}"
+    method: get
+  loop: "{{ nd4x_ir_reject_queries }}"
+  register: nd4x_ir_reject_before
+  failed_when: nd4x_ir_reject_before.status | int != item.expected_status | int
+
+- name: Reject an explicit multicast group on ingress in check mode and apply
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_networks
+    state: merged
+    common_args: "{{ nd4x_network_common_args }}"
+    config: "{{ [nd4x_ir_reject_config] }}"
+    check_mode_queries: "{{ nd4x_ir_reject_queries }}"
+    idempotency: false
+    expected:
+      check_mode: {changed: false, failed: true}
+      apply: {changed: false, failed: true}
+  register: nd4x_ir_rejected
+
+- name: Require the local validation error in both phases
+  vars:
+    nd4x_ir_error: >-
+      Network '{{ nd4x_ir_reject_config.network_name }}' on fabric '{{ nd4x_ir_reject_fabric }}':
+      omit multicast_group_address when ingress replication is enabled.
+  ansible.builtin.assert:
+    that:
+      - nd4x_ir_rejected.check_mode_result.msg == nd4x_ir_error
+      - nd4x_ir_rejected.first_run_result.msg == nd4x_ir_error
+
+- name: Verify the rejected apply left the parent and receiving scope unchanged
+  cisco.nd.nd_rest:
+    path: "{{ item.item.path }}"
+    method: get
+  loop: "{{ nd4x_ir_reject_before.results }}"
+  register: nd4x_ir_reject_after
+  failed_when: >-
+    nd4x_ir_reject_after.status | int != item.status | int or
+    nd4x_ir_reject_after.current | default({}) != item.current | default({})

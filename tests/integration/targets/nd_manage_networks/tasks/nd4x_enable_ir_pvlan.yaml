@@ -9,15 +9,12 @@
     expected: "{{ nd4x_network_expected_change }}"
   register: nd4x_ir_pvlan
 
-- name: Verify the two requested secondary definitions and the template replication flag
+- name: Verify the two requested secondary definitions omit the template replication flag
   vars:
     nd4x_ir_apply: "{{ nd4x_ir_pvlan.first_run_result.parent_fabric | default(nd4x_ir_pvlan.first_run_result) }}"
     nd4x_ir_calls: "{{ nd4x_ir_apply.api_verbs | zip(nd4x_ir_apply.api_paths, nd4x_ir_apply.api_payload) | rejectattr('0', 'equalto', 'GET') | list }}"
     nd4x_ir_writes: "{{ nd4x_ir_calls | map(attribute='2') | list }}"
     nd4x_ir_rows: "{{ nd4x_ir_writes | map(attribute='networks') | flatten if nd4x_ir_phase.verb == 'POST' else nd4x_ir_writes }}"
-    nd4x_ir_wire_flag: >-
-      {{ 'omitted' if nd4x_network_topology == 'msd' else
-         (nd4x_ir_modes[nd4x_network_fabric] == 'ingress') | string | lower }}
   ansible.builtin.assert:
     that:
       - nd4x_ir_calls | map(attribute='0') | unique | list == [nd4x_ir_phase.verb]
@@ -28,7 +25,10 @@
       - nd4x_ir_rows | map(attribute='networkName') | sort == nd4x_network_names[4:6] | sort
       - nd4x_ir_rows | map(attribute='fabricName') | unique | list == [nd4x_network_fabric]
       - nd4x_ir_rows | map(attribute='vlanNetworkType') | sort == ['privateSecondaryCommunity', 'privateSecondaryIsolated']
-      - nd4x_ir_rows | map(attribute='networkTemplateConfig.enableIR', default='omitted') | list == [nd4x_ir_wire_flag, nd4x_ir_wire_flag]
+      - nd4x_ir_rows | selectattr('networkTemplateConfig.enableIR', 'defined') | list == []
+      - >-
+        nd4x_ir_rows | map(attribute='networkTemplateConfig.mcastGroup', default='omitted') | list ==
+        ([nd4x_ir_multicast_group, nd4x_ir_multicast_group] if nd4x_ir_modes.get(nd4x_network_fabric) == 'multicast' else ['omitted', 'omitted'])
 
 - name: Require no direct secondary PVLAN writes to Fabric Group members
   ansible.builtin.assert:
@@ -70,6 +70,9 @@
       - item.current.primaryNetworkId | int == nd4x_ir_primary.network_id | int
       - nd4x_ir_template.vlanName == item.item[1].vlan_name
       - nd4x_ir_template.enableIR | default('omitted') | string | lower == nd4x_ir_readback_flag
+      - >-
+        nd4x_ir_scope != nd4x_network_fabric or
+        nd4x_ir_template.mcastGroup | default('omitted') == (nd4x_ir_multicast_group if nd4x_ir_modes.get(nd4x_ir_scope) == 'multicast' else 'omitted')
   loop: "{{ nd4x_ir_pvlan_readback.results }}"
   loop_control:
     label: "{{ item.item[0].name }} / {{ item.item[1].network_name }}"

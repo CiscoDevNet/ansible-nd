@@ -497,6 +497,7 @@ def test_fabric_feature_cases_use_valid_sparse_config_without_deploying(resource
     [
         ("network", "vxlan_parity"),
         ("network", "enable_ir_pvlan"),
+        ("network", "enable_ir_reject"),
         ("vrf", "vxlan_parity"),
         ("vrf", "vxlan_trm"),
         ("network", "vpc_first_attach"),
@@ -559,7 +560,7 @@ def test_partial_port_harness_requires_peer_validation_before_detach(validation_
 @pytest.mark.parametrize("mode", ["ingress", "multicast", "parent"])
 @pytest.mark.parametrize("verb", ["POST", "PUT"])
 @pytest.mark.parametrize("wrong_flag", [False, True])
-def test_enable_ir_pvlan_harness_checks_the_wire_type_and_parent_omission(mode, verb, wrong_flag):
+def test_enable_ir_pvlan_harness_requires_wire_omission_and_keeps_multicast_group(mode, verb, wrong_flag):
     topology = "msd" if mode == "parent" else "standalone"
     target, variables, templar = fixture_context("network", topology, "4.3.1")
     tasks = load_fixture_yaml(target / "tasks/nd4x_enable_ir_pvlan.yaml")
@@ -567,13 +568,14 @@ def test_enable_ir_pvlan_harness_checks_the_wire_type_and_parent_omission(mode, 
     names = templar.template(variables["nd4x_network_names"])[4:6]
     fabric = templar.template(variables["nd4x_network_fabric"])
     api = templar.template(variables["nd4x_network_api"])
-    template = {} if mode == "parent" else {"enableIR": str(mode == "ingress").lower()}
+    group = "239.1.1.37"
+    template = {"mcastGroup": group} if mode == "multicast" else {}
     bodies = [
         {"networkName": name, "fabricName": fabric, "vlanNetworkType": role, "networkTemplateConfig": dict(template)}
         for name, role in zip(names, ("privateSecondaryCommunity", "privateSecondaryIsolated"))
     ]
     if wrong_flag:
-        bodies[1]["networkTemplateConfig"]["enableIR"] = mode == "ingress"
+        bodies[1]["networkTemplateConfig"]["enableIR"] = str(mode == "ingress").lower()
     wire = {
         "api_verbs": [verb] if verb == "POST" else [verb, verb],
         "api_paths": [f"{api}/networks"] if verb == "POST" else [f"{api}/networks/{name}" for name in names],
@@ -581,6 +583,7 @@ def test_enable_ir_pvlan_harness_checks_the_wire_type_and_parent_omission(mode, 
     }
     variables.update(
         nd4x_ir_modes={} if mode == "parent" else {fabric: mode},
+        nd4x_ir_multicast_group=group,
         nd4x_ir_phase={"verb": verb},
         nd4x_ir_pvlan={"first_run_result": {"parent_fabric": wire} if mode == "parent" else wire},
         **test["vars"],
@@ -589,30 +592,31 @@ def test_enable_ir_pvlan_harness_checks_the_wire_type_and_parent_omission(mode, 
 
 
 @pytest.mark.parametrize(
-    ("mode", "value", "accepted"),
+    ("mode", "data", "accepted"),
     [
-        ("ingress", True, True),
-        ("multicast", False, True),
-        ("parent", "omitted", True),
-        ("ingress", "true", False),
-        ("multicast", True, False),
-        ("parent", False, False),
+        ("ingress", {}, True),
+        ("multicast", {"multicastGroup": "239.1.1.37"}, True),
+        ("parent", {}, True),
+        ("ingress", {"enableIr": True}, False),
+        ("multicast", {"enableIr": False, "multicastGroup": "239.1.1.37"}, False),
+        ("multicast", {}, False),
+        ("parent", {"enableIr": False}, False),
     ],
 )
-def test_enable_ir_regular_harness_checks_typed_member_flags_and_parent_omission(mode, value, accepted):
+def test_enable_ir_regular_harness_requires_wire_omission_and_keeps_multicast_group(mode, data, accepted):
     target, variables, templar = fixture_context("network", "msd", "4.3.1")
     test = load_fixture_yaml(target / "tasks/nd4x_enable_ir_regular.yaml")[4]
     parent = templar.template(variables["nd4x_network_fabric"])
     name = templar.template(variables["nd4x_network_names"])[1]
     fabric = parent if mode == "parent" else "UNIT_CHILD"
-    l2 = {} if value == "omitted" else {"fabricData": {"enableIr": value}}
+    l2 = {"fabricData": data} if data else {}
     item = {
         "fabric_name": fabric,
         "api_verbs": ["PUT"],
         "api_paths": [f"/api/v1/manage/fabrics/{fabric}/networks/{name}"],
         "api_payload": [{"networkName": name, "fabricName": fabric, "l2Data": l2}],
     }
-    variables.update(item=item, nd4x_ir_modes={"UNIT_CHILD": mode}, **test["vars"])
+    variables.update(item=item, nd4x_ir_modes={"UNIT_CHILD": mode}, nd4x_ir_multicast_group="239.1.1.37", **test["vars"])
     assert assert_conditions(test["ansible.builtin.assert"]["that"], variables) is accepted
 
 

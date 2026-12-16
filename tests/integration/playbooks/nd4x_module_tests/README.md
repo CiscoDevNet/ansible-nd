@@ -111,7 +111,7 @@ reserved definitions are left in place with the tested values.
 ### Network ingress replication
 
 Run `nd_manage_networks` with `--tags nd4x_enable_ir` and a collection that
-includes the shared Network replication resolver (`962c4a12` or its equivalent).
+omits the Network replication flags and validates explicit multicast groups.
 Run normally, without global `--check`. Reserve free Network IDs, VLANs and a
 VRF ID using `nd_network_base_id` and `nd_network_base_vlan`.
 
@@ -123,10 +123,13 @@ VRF ID using `nd_network_base_id` and `nd_network_base_vlan`.
   must contain exactly two switch-free Data Center VXLAN members, one ingress
   and one multicast, with PVLAN enabled on the parent and both members.
 
-The Fabric Group test checks the boolean in each regular Network member PUT
-and its omission from the parent PUT. Both topologies verify the community and
-isolated template strings on POST and PUT (omitted on the parent), controller
-readback, and zero writes on the identical repeat. The harness does not change
+The Fabric Group test checks that parent and member PUTs omit the replication
+flag while the multicast member gets its requested group address. Both
+topologies verify that community and isolated POSTs and PUTs omit the template
+flag, that ND reports the owning fabric's mode, and that identical repeats send
+no writes. The ingress cases verify a local rejection in check mode and apply.
+Set `nd_network_harness_ir_multicast_group` to an address in the test fabric's
+multicast pool if the default `239.1.1.37` isn't suitable. The harness does not change
 fabric settings, attach resources, or deploy. It deletes only its reserved
 definitions and verifies the original inventory afterward.
 
