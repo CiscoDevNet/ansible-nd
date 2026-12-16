@@ -119,3 +119,51 @@ def test_update_reattaches_and_next_run_is_idempotent(state):
     assert not run(True)
     assert not run(False)
     assert orchestrator._calls == ["update", "attach"]
+
+
+@pytest.mark.parametrize("omitted", ["all", "ipv4_route_map_in", "ipv4_route_map_out"])
+def test_replacement_removes_omitted_bgp_options_but_merge_preserves_them(omitted):
+    original = {
+        "name": "l3out",
+        "routing_details": {
+            "routing_protocol": "bgp",
+            "bgp": {
+                "fabric1_details": {
+                    "local_asn": "65001",
+                    "advertise_default_route": True,
+                    "ipv4_peering_details": {"ipv4_route_map_in": "rm-in", "ipv4_route_map_out": "rm-out"},
+                }
+            },
+        },
+    }
+    desired = deepcopy(original)
+    desired_fabric = desired["routing_details"]["bgp"]["fabric1_details"]
+    if omitted == "all":
+        del desired_fabric["advertise_default_route"]
+        del desired_fabric["ipv4_peering_details"]
+    else:
+        del desired_fabric["ipv4_peering_details"][omitted]
+    orchestrator = UpdatingL3OutOrchestrator(rest_send=RestSend({}))
+    orchestrator._controller = L3OutModel.from_config(original).to_payload()
+    orchestrator._calls = []
+    original_fabric = deepcopy(orchestrator._controller["routingDetails"]["fabric1Details"])
+    expected_fabric = deepcopy(original_fabric)
+    if omitted == "all":
+        del expected_fabric["advertiseDefaultRoute"]
+        del expected_fabric["ipv4PeeringDetails"]
+    else:
+        wire_field = "ipv4RouteMapIn" if omitted == "ipv4_route_map_in" else "ipv4RouteMapOut"
+        del expected_fabric["ipv4PeeringDetails"][wire_field]
+
+    def run(state):
+        module = SimpleNamespace(params={"state": state, "config": [desired]}, check_mode=False)
+        machine = NDStateMachine(module, orchestrator)
+        machine.manage_state()
+        return machine.output.format()["changed"]
+
+    assert not run("merged")
+    assert orchestrator._controller["routingDetails"]["fabric1Details"] == original_fabric
+    assert run("replaced")
+    assert orchestrator._controller["routingDetails"]["fabric1Details"] == expected_fabric
+    assert not run("replaced")
+    assert orchestrator._calls == ["update"]

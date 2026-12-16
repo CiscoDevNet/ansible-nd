@@ -1,59 +1,25 @@
 ---
-# BGP Routed L3Out - Replacement Tests (Static -> BGP)
+# BGP Routed L3Out - Replacement Tests (BGP)
 # Copyright: (c) 2026, Cisco Systems, Inc.
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 #
 # This file handles replacement scenarios for BGP routed L3Out:
 # - Pre-cleanup: Detach, delete L3Out, and delete links (if they exist from previous runs)
 # - Link creation (routed interface type)
-# - Create source configuration (Static L3Out)
+# - Create source configuration (BGP L3Out)
 # - Replace to BGP routed L3Out
 # - Idempotency verification
 # - Post-cleanup: Detach and delete L3Out, delete links
 
 # --- PHASE 1: PRE-CLEANUP - Ensure clean state ---
-- name: "PRE-CLEANUP: Delete static L3Out (if it exists)"
-  cisco.nd.nd_manage_l3out:
-    output_level: "{{ nd_info.output_level }}"
-    fabric_name: "{{ test_fabric_name }}"
-    config:
+- name: "PRE-CLEANUP: Remove existing routed L3Outs"
+  ansible.builtin.include_tasks: cleanup_l3outs.yaml
+  vars:
+    cleanup_l3out_config:
+      - name: "{{ l3out_bgp_routed_replaced.name }}"
       - name: "{{ test_l3out_static_routed_name }}"
-    state: deleted
-  register: pre_cleanup_delete_static_l3out_result
-  ignore_errors: true
 
-- name: "PRE-CLEANUP: Detach BGP routed L3Out (if it exists)"
-  cisco.nd.nd_manage_l3out:
-    output_level: "{{ nd_info.output_level }}"
-    fabric_name: "{{ test_fabric_name }}"
-    config:
-      - name: "{{ l3out_bgp_routed_replaced.name }}"
-        attach: false
-        fabric1_name: "{{ l3out_bgp_routed_replaced.fabric1_name }}"
-        fabric2_name: "{{ l3out_bgp_routed_replaced.fabric2_name }}"
-        vrf1_name: "{{ l3out_bgp_routed_replaced.vrf1_name }}"
-        vrf2_name: "{{ l3out_bgp_routed_replaced.vrf2_name }}"
-        tenant1_name: "{{ l3out_bgp_routed_replaced.tenant1_name }}"
-        tenant2_name: "{{ l3out_bgp_routed_replaced.tenant2_name }}"
-        configured_fabrics: "{{ l3out_bgp_routed_replaced.configured_fabrics }}"
-        ip_version: "{{ l3out_bgp_routed_replaced.ip_version }}"
-        connectivity_details: "{{ l3out_bgp_routed_replaced.connectivity_details }}"
-        routing_details: "{{ l3out_bgp_routed_replaced.routing_details }}"
-    state: merged
-  register: pre_cleanup_detach_result
-  ignore_errors: true
-
-- name: "PRE-CLEANUP: Delete BGP routed L3Out (if it exists)"
-  cisco.nd.nd_manage_l3out:
-    output_level: "{{ nd_info.output_level }}"
-    fabric_name: "{{ test_fabric_name }}"
-    config:
-      - name: "{{ l3out_bgp_routed_replaced.name }}"
-    state: deleted
-  register: pre_cleanup_delete_l3out_result
-  ignore_errors: true
-
-- name: "PRE-CLEANUP: Delete routed links for source (Static L3Out)"
+- name: "PRE-CLEANUP: Delete routed links for source (BGP L3Out)"
   ansible.builtin.include_tasks: ../links/delete_links_routed.yaml
   vars:
     link_switch1_interface: "{{ test_switch1_interface_routed }}"
@@ -68,7 +34,7 @@
   ignore_errors: true
 
 # --- PHASE 2: CREATE - Setup resources for testing ---
-- name: "SETUP: Create routed links for source (Static L3Out)"
+- name: "SETUP: Create routed links for source (BGP L3Out)"
   ansible.builtin.include_tasks: ../links/create_link_routed.yaml
   vars:
     link_switch1_interface: "{{ test_switch1_interface_routed }}"
@@ -80,12 +46,12 @@
     link_switch1_interface: "{{ test_switch1_interface_routed_alt }}"
     link_switch2_interface: "{{ test_switch2_interface_routed_alt }}"
 
-- name: "REPLACED Static to BGP routed: create source configuration"
-  cisco.nd.nd_manage_l3out: &replace_static_routed_to_bgp_routed
+- name: "REPLACED BGP routed: create source configuration"
+  cisco.nd.nd_manage_l3out: &seed_bgp_routed
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
     config:
-      - name: "{{ test_l3out_static_routed_name }}"
+      - name: "{{ l3out_bgp_routed_replaced.name }}"
         fabric1_name: "{{ test_fabric1_name }}"
         fabric2_name: "{{ test_fabric2_name }}"
         vrf1_name: "{{ test_vrf1_name }}"
@@ -107,25 +73,19 @@
                 switch_id: "{{ test_switch2_id }}"
                 interface_name: "{{ test_switch2_interface_routed }}"
                 interface_ipv4_address: 10.0.0.2
-        routing_details:
-          routing_protocol: static
-          static:
-            fabric1_static_routes:
-              - ip_version: ipv4
-                ip_prefix: 0.0.0.0/0
-                next_hop: 10.0.0.254
-                switch_ids:
-                  - "{{ test_switch1_id }}"
-            fabric2_static_routes:
-              - ip_version: ipv4
-                ip_prefix: 0.0.0.0/0
-                next_hop: 10.0.0.1
-                switch_ids:
-                  - "{{ test_switch2_id }}"
+        routing_details: "{{ l3out_bgp_routed_replaced.routing_details }}"
     state: merged
-  register: nm_replaced_static_routed_create
+  register: nm_replaced_bgp_routed_create
 
-- name: "REPLACED Static to BGP routed: replace with target configuration (uses alternate interfaces)"
+- name: "REPLACED BGP routed: verify source configuration"
+  ansible.builtin.include_tasks: assert_l3out_configuration.yaml
+  vars:
+    expected_l3out_name: "{{ l3out_bgp_routed_replaced.name }}"
+    expected_l3out_protocol: bgp
+    expected_switch1_ipv4: 10.0.0.1
+    expected_switch2_ipv4: 10.0.0.2
+
+- name: "REPLACED BGP routed: replace with target configuration (uses alternate interfaces)"
   cisco.nd.nd_manage_l3out:
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
@@ -165,15 +125,23 @@
               local_asn: "65002"
               advertise_default_route: false
     state: replaced
-  register: nm_replaced_static_routed_replace
+  register: nm_replaced_bgp_routed_replace
 
-- name: "REPLACED Static to BGP routed: verify replacement changed"
+- name: "REPLACED BGP routed: verify replacement changed"
   ansible.builtin.assert:
     that:
-      - nm_replaced_static_routed_create is changed
-      - nm_replaced_static_routed_replace is changed
+      - nm_replaced_bgp_routed_create is changed
+      - nm_replaced_bgp_routed_replace is changed
 
-- name: "REPLACED Static to BGP routed: re-apply replacement"
+- name: "REPLACED BGP routed: verify target configuration"
+  ansible.builtin.include_tasks: assert_l3out_configuration.yaml
+  vars:
+    expected_l3out_name: "{{ l3out_bgp_routed_replaced.name }}"
+    expected_l3out_protocol: bgp
+    expected_switch1_ipv4: 10.1.0.1
+    expected_switch2_ipv4: 10.1.0.2
+
+- name: "REPLACED BGP routed: re-apply replacement"
   cisco.nd.nd_manage_l3out:
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
@@ -213,15 +181,15 @@
               local_asn: "65002"
               advertise_default_route: false
     state: replaced
-  register: nm_replaced_static_routed_idem
+  register: nm_replaced_bgp_routed_idem
 
-- name: "REPLACED Static to BGP routed: verify idempotent replacement"
+- name: "REPLACED BGP routed: verify idempotent replacement"
   ansible.builtin.assert:
     that:
-      - nm_replaced_static_routed_idem is not changed
+      - nm_replaced_bgp_routed_idem is not changed
 
 # --- PHASE 3: POST-CLEANUP - Teardown resources ---
-- name: "POST-CLEANUP: Delete static L3Out (source configuration)"
+- name: "POST-CLEANUP: Delete legacy static L3Out"
   cisco.nd.nd_manage_l3out:
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
@@ -277,7 +245,7 @@
     msg: "L3Out delete result: {{ post_cleanup_delete_result }}"
   when: post_cleanup_delete_result.failed | default(false)
 
-- name: "POST-CLEANUP: Delete routed links for source (Static L3Out)"
+- name: "POST-CLEANUP: Delete routed links for source (BGP L3Out)"
   ansible.builtin.include_tasks: ../links/delete_links_routed.yaml
   vars:
     link_switch1_interface: "{{ test_switch1_interface_routed }}"

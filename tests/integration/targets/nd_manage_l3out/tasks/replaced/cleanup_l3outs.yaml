@@ -1,0 +1,32 @@
+---
+- name: "PRE-CLEANUP: Inspect existing test L3Outs"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config: "{{ cleanup_l3out_config }}"
+    state: deleted
+  check_mode: true
+  register: pre_cleanup_existing_l3outs
+
+- name: "PRE-CLEANUP: Detach existing test L3Outs"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ item | combine({'attach': false}) }}"
+    state: merged
+  loop: "{{ pre_cleanup_existing_l3outs.before | selectattr('name', 'in', cleanup_l3out_config | map(attribute='name') | list) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.attach is not defined or item.attach is none or item.attach | bool
+  register: pre_cleanup_detach_l3out_result
+  failed_when: >-
+    pre_cleanup_detach_l3out_result is failed or
+    (pre_cleanup_detach_l3out_result.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
+
+- name: "PRE-CLEANUP: Delete existing test L3Outs"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config: "{{ cleanup_l3out_config }}"
+    state: deleted

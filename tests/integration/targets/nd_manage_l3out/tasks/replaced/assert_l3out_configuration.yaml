@@ -1,0 +1,21 @@
+---
+- name: "Read L3Out configuration from the controller"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ expected_l3out_name }}"
+    state: deleted
+  check_mode: true
+  register: l3out_protocol_readback
+
+- name: "Verify L3Out protocol and IPv4 addresses"
+  ansible.builtin.assert:
+    that:
+      - matching_l3outs | length == 1
+      - matching_l3outs[0].routing_details.routing_protocol == expected_l3out_protocol
+      - matching_l3outs[0].connectivity_details.links | length == 1
+      - matching_l3outs[0].connectivity_details.links[0].switch1_details.interface_ipv4_address == expected_switch1_ipv4
+      - matching_l3outs[0].connectivity_details.links[0].switch2_details.interface_ipv4_address == expected_switch2_ipv4
+  vars:
+    matching_l3outs: "{{ l3out_protocol_readback.before | selectattr('name', 'equalto', expected_l3out_name) | list }}"

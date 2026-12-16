@@ -1,54 +1,24 @@
 ---
-# Static Subinterface L3Out - Replacement Tests (BGP -> Static)
+# Static Subinterface L3Out - Replacement Tests (Static)
 # Copyright: (c) 2026, Cisco Systems, Inc.
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 #
 # This file handles replacement scenarios for Static subinterface L3Out:
 # - Link creation (subinterface type)
-# - Create source configuration (BGP L3Out)
+# - Create source configuration (Static L3Out)
 # - Replace to Static subinterface L3Out
 # - Idempotency verification
 # - Cleanup (detach and delete L3Out, delete links)
 
 # --- PHASE 1: PRE-CLEANUP - Ensure clean state ---
-- name: "PRE-CLEANUP: Inspect existing subif L3Outs"
-  cisco.nd.nd_manage_l3out:
-    output_level: "{{ nd_info.output_level }}"
-    fabric_name: "{{ test_fabric_name }}"
-    config:
+- name: "PRE-CLEANUP: Remove existing subinterface L3Outs"
+  ansible.builtin.include_tasks: cleanup_l3outs.yaml
+  vars:
+    cleanup_l3out_config:
       - name: "{{ l3out_static_subif_replaced.name }}"
       - name: "{{ test_l3out_bgp_subif_name }}"
-    state: deleted
-  check_mode: true
-  register: pre_cleanup_existing_subif
 
-- name: "PRE-CLEANUP: Detach existing subif L3Outs"
-  cisco.nd.nd_manage_l3out:
-    output_level: "{{ nd_info.output_level }}"
-    fabric_name: "{{ test_fabric_name }}"
-    config:
-      - "{{ item | combine({'attach': false}) }}"
-    state: merged
-  loop: "{{ pre_cleanup_existing_subif.before | selectattr('name', 'in', [l3out_static_subif_replaced.name, test_l3out_bgp_subif_name]) | list }}"
-  loop_control:
-    label: "{{ item.name }}"
-  when: item.attach is not defined or item.attach is none or item.attach | bool
-  register: pre_cleanup_detach_subif_result
-  failed_when: >-
-    pre_cleanup_detach_subif_result is failed or
-    (pre_cleanup_detach_subif_result.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
-
-- name: "PRE-CLEANUP: Delete existing subif L3Outs"
-  cisco.nd.nd_manage_l3out:
-    output_level: "{{ nd_info.output_level }}"
-    fabric_name: "{{ test_fabric_name }}"
-    config:
-      - name: "{{ l3out_static_subif_replaced.name }}"
-      - name: "{{ test_l3out_bgp_subif_name }}"
-    state: deleted
-  register: pre_cleanup_delete_subif_result
-
-- name: "PRE-CLEANUP: Delete subinterface links for source (BGP L3Out)"
+- name: "PRE-CLEANUP: Delete subinterface links for source (Static L3Out)"
   ansible.builtin.include_tasks: ../links/delete_links_subinterface.yaml
   vars:
     link_switch1_interface: "{{ test_switch1_interface_subif }}"
@@ -63,7 +33,7 @@
   ignore_errors: true
 
 # --- PHASE 2: CREATE - Setup resources for testing ---
-- name: "SETUP: Create subinterface links for source (BGP L3Out)"
+- name: "SETUP: Create subinterface links for source (Static L3Out)"
   ansible.builtin.include_tasks: ../links/create_link_subinterface.yaml
   vars:
     link_switch1_interface: "{{ test_switch1_interface_subif }}"
@@ -79,12 +49,12 @@
     link_subif_ip_local: "{{ l3out_static_subif_replaced.connectivity_details.links[0].switch1_details.interface_ipv4_address }}"
     link_subif_ip_remote: "{{ l3out_static_subif_replaced.connectivity_details.links[0].switch2_details.interface_ipv4_address }}"
 
-- name: "REPLACED BGP to Static subinterface: create source configuration"
-  cisco.nd.nd_manage_l3out: &replace_bgp_subif_to_static_subif
+- name: "REPLACED Static subinterface: create source configuration"
+  cisco.nd.nd_manage_l3out: &seed_static_subif
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
     config:
-      - name: "{{ test_l3out_bgp_subif_name }}"
+      - name: "{{ l3out_static_subif_replaced.name }}"
         fabric1_name: "{{ test_fabric1_name }}"
         fabric2_name: "{{ test_fabric2_name }}"
         vrf1_name: "{{ test_vrf1_name }}"
@@ -110,20 +80,33 @@
                 interface_ipv4_address: 192.168.100.2
                 interface_description: "Link from DC1"
         routing_details:
-          routing_protocol: bgp
-          bgp:
-            bfd: false
-            hold_interval: 180
-            keep_alive_interval: 60
-            fabric1_details:
-              advertise_default_route: true
-            fabric2_details:
-              advertise_default_route: false
+          routing_protocol: static
+          static:
+            fabric1_static_routes:
+              - ip_version: ipv4
+                ip_prefix: 0.0.0.0/0
+                next_hop: 192.168.100.254
+                switch_ids:
+                  - "{{ test_switch1_id }}"
+            fabric2_static_routes:
+              - ip_version: ipv4
+                ip_prefix: 0.0.0.0/0
+                next_hop: 192.168.100.1
+                switch_ids:
+                  - "{{ test_switch2_id }}"
     state: merged
-  register: nm_replaced_bgp_subif_create
+  register: nm_replaced_static_subif_create
 
-- name: "REPLACED BGP to Static subinterface: replace with target configuration"
-  cisco.nd.nd_manage_l3out: &replace_static_subif_from_bgp_subif
+- name: "REPLACED Static subinterface: verify source configuration"
+  ansible.builtin.include_tasks: assert_l3out_configuration.yaml
+  vars:
+    expected_l3out_name: "{{ l3out_static_subif_replaced.name }}"
+    expected_l3out_protocol: static
+    expected_switch1_ipv4: 192.168.100.1
+    expected_switch2_ipv4: 192.168.100.2
+
+- name: "REPLACED Static subinterface: replace with target configuration"
+  cisco.nd.nd_manage_l3out: &replace_static_subif
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
     config:
@@ -139,25 +122,33 @@
         connectivity_details: "{{ l3out_static_subif_replaced.connectivity_details }}"
         routing_details: "{{ l3out_static_subif_replaced.routing_details }}"
     state: replaced
-  register: nm_replaced_bgp_subif_replace
+  register: nm_replaced_static_subif_replace
 
-- name: "REPLACED BGP to Static subinterface: verify replacement changed"
+- name: "REPLACED Static subinterface: verify replacement changed"
   ansible.builtin.assert:
     that:
-      - nm_replaced_bgp_subif_create is changed
-      - nm_replaced_bgp_subif_replace is changed
+      - nm_replaced_static_subif_create is changed
+      - nm_replaced_static_subif_replace is changed
 
-- name: "REPLACED BGP to Static subinterface: re-apply replacement"
-  cisco.nd.nd_manage_l3out: *replace_static_subif_from_bgp_subif
-  register: nm_replaced_bgp_subif_idem
+- name: "REPLACED Static subinterface: verify target configuration"
+  ansible.builtin.include_tasks: assert_l3out_configuration.yaml
+  vars:
+    expected_l3out_name: "{{ l3out_static_subif_replaced.name }}"
+    expected_l3out_protocol: static
+    expected_switch1_ipv4: 192.168.101.1
+    expected_switch2_ipv4: 192.168.101.2
 
-- name: "REPLACED BGP to Static subinterface: verify idempotent replacement"
+- name: "REPLACED Static subinterface: re-apply replacement"
+  cisco.nd.nd_manage_l3out: *replace_static_subif
+  register: nm_replaced_static_subif_idem
+
+- name: "REPLACED Static subinterface: verify idempotent replacement"
   ansible.builtin.assert:
     that:
-      - nm_replaced_bgp_subif_idem is not changed
+      - nm_replaced_static_subif_idem is not changed
 
 # --- PHASE 3: POST-CLEANUP - Teardown resources ---
-- name: "POST-CLEANUP: Delete BGP subif L3Out (source)"
+- name: "POST-CLEANUP: Delete BGP subif L3Out (legacy)"
   cisco.nd.nd_manage_l3out:
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
@@ -213,7 +204,7 @@
     msg: "L3Out delete result: {{ post_cleanup_delete_result }}"
   when: post_cleanup_delete_result.failed | default(false)
 
-- name: "POST-CLEANUP: Delete subinterface links for source (BGP L3Out)"
+- name: "POST-CLEANUP: Delete subinterface links for source (Static L3Out)"
   ansible.builtin.include_tasks: ../links/delete_links_subinterface.yaml
   vars:
     link_switch1_interface: "{{ test_switch1_interface_subif }}"
