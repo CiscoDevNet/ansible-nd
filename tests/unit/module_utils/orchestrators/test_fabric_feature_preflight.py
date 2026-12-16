@@ -61,8 +61,11 @@ def test_pvlan_rejects_non_dc_fabrics(fabric_type):
 
 @pytest.mark.parametrize(
     "resource,fabric_type",
-    [(resource, fabric_type) for resource in ("Network", "VRF") for fabric_type in ("vxlanIbgp", "vxlanEbgp", "vxlanCampus")]
-    + [("Network", "aimlVxlanIbgp"), ("Network", "aimlVxlanEbgp")],
+    [
+        (resource, fabric_type)
+        for resource in ("Network", "VRF")
+        for fabric_type in ("vxlanIbgp", "vxlanEbgp", "aimlVxlanIbgp", "aimlVxlanEbgp", "vxlanCampus")
+    ],
 )
 @pytest.mark.parametrize(
     "feature,flag,description",
@@ -84,17 +87,6 @@ def test_affirmative_features_require_fabric_settings(resource, fabric_type, fea
         validate_fabric_features(details, config, resource, 1, "FAB")
 
 
-@pytest.mark.parametrize("fabric_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
-def test_ai_vxlan_fabric_preflight_does_not_extend_to_vrfs(fabric_type):
-    validate_fabric_features(
-        _details(fabric_type, trm=False, netflow=False),
-        {"trm_enable": True, "netflow_enable": True},
-        "VRF",
-        0,
-        "FAB",
-    )
-
-
 def test_disabled_and_unproven_features_are_not_blocked():
     validate_fabric_features(
         _details("vxlanCampus", trm=False, netflow=False),
@@ -111,7 +103,7 @@ def test_disabled_and_unproven_features_are_not_blocked():
         "FAB",
     )
     validate_fabric_features(
-        _details(trm=False),
+        _details("vxlanCampus", trm=False),
         {"dhcp_servers": ["192.0.2.1"], "ipv6_trm": True},
         "Network",
         0,
@@ -354,14 +346,19 @@ def test_sparse_standalone_vrf_trm_inherits_existing_required_values():
     assert current.config["underlay_mcast_ip"] == "239.1.1.3"
 
 
-def test_ipv6_vrf_trm_requires_fabric_setting():
+@pytest.mark.parametrize("resource", ["VRF", "Network"])
+@pytest.mark.parametrize("fabric_type", ["vxlanIbgp", "vxlanEbgp", "aimlVxlanIbgp", "aimlVxlanEbgp"])
+def test_ipv6_trm_requires_fabric_setting(resource, fabric_type):
     config = {"ipv6_trm": True}
+    details = _details(fabric_type, trm=False)
     with pytest.raises(ValueError, match="cannot verify IPv6 TRM"):
-        validate_fabric_features(_details(), config, "VRF", 0, "FAB")
-    details = _details()
+        validate_fabric_features(details, config, resource, 0, "FAB")
     details["management"]["tenantRoutedMulticastIpv6"] = False
     with pytest.raises(ValueError, match="IPv6 Tenant Routed Multicast"):
-        validate_fabric_features(details, config, "VRF", 0, "FAB")
+        validate_fabric_features(details, config, resource, 0, "FAB")
+    validate_fabric_features(details, {"ipv6_trm": False}, resource, 0, "FAB")
+    details["management"]["tenantRoutedMulticastIpv6"] = True
+    validate_fabric_features(details, config, resource, 0, "FAB")
 
 
 def test_attachment_only_change_is_preflighted_but_unchanged_attachment_is_not():

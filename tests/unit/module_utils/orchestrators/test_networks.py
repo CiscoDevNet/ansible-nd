@@ -3463,12 +3463,16 @@ def test_active_trm_igmp_default_only_affects_authoritative_removals(network_typ
         assert fabric.get("igmpVersion") == requested_igmp
 
 
-@pytest.mark.parametrize("network_type", ["aimlVxlanIbgp", "aimlVxlanEbgp"])
+@pytest.mark.parametrize(
+    "network_type,feature",
+    [(kind, feature) for kind in ("aimlVxlanIbgp", "aimlVxlanEbgp") for feature in ("trm_enable", "netflow_enable", "ipv6_trm")]
+    + [("vxlanIbgp", "ipv6_trm"), ("vxlanEbgp", "ipv6_trm")],
+)
 @pytest.mark.parametrize("check_mode", [True, False])
-@pytest.mark.parametrize("feature", ["trm_enable", "netflow_enable"])
-def test_ai_network_rejects_feature_disabled_on_fabric_before_write(network_type, check_mode, feature, inactive_trm_network_readback):
+def test_network_rejects_feature_disabled_on_fabric_before_write(network_type, check_mode, feature, inactive_trm_network_readback):
     readback = {**inactive_trm_network_readback, "networkType": network_type}
-    management = {"type": network_type, "tenantRoutedMulticast": False, "netflowSettings": {"netflow": False}}
+    readback["l3Data"]["gatewayIpv6Address"] = "2001:db8::1/64"
+    management = {"type": network_type, "tenantRoutedMulticast": False, "tenantRoutedMulticastIpv6": False, "netflowSettings": {"netflow": False}}
     config = [{"network_name": "N", feature: True}]
     coordinator, sm, parsed, orchestrator = _network_mode_validation_state_machine(
         config, [readback], check_mode, network_type=network_type, management=management

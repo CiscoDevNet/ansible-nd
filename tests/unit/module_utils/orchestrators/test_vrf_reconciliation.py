@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import ValidationError
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.config_models import (
     VrfChildConfigModel,
@@ -120,7 +121,7 @@ def vrf_controller(monkeypatch):
     return controller
 
 
-def _run(strategy, entry, state="merged", check_mode=False, version="4.3.1.175"):
+def _run(strategy, entry, state="merged", check_mode=False, version="4.3.1.175", *, check_fabric_features=False):
     spec = {**vrf_parent_argument_spec(), **vrf_standalone_argument_spec()}
     accepted = ArgumentSpecValidator({"config": {"type": "list", "elements": "dict", "options": spec}}).validate({"config": [entry]})
     assert not accepted.error_messages
@@ -136,6 +137,8 @@ def _run(strategy, entry, state="merged", check_mode=False, version="4.3.1.175")
     sm, original_config, original_state = coordinator._new_state_machine(args, strategy)
     try:
         prepare_crud_state(sm, state)
+        if check_fabric_features:
+            coordinator._preflight_fabric_features(sm, args, strategy)
         sm.manage_state()
         return sm
     finally:
@@ -619,6 +622,28 @@ def test_ai_vrf_rejects_invalid_sparse_dependencies_without_writes(vrf_type, che
     before = deepcopy(vrf_controller["row"])
     with pytest.raises(ValidationError, match=error):
         _run(strategy, {"vrf_name": "BLUE", **change}, check_mode=check_mode)
+    assert vrf_controller["reads"] == 1
+    assert not vrf_controller["writes"]
+    assert vrf_controller["row"] == before
+
+
+@pytest.mark.parametrize("vrf_type", AI_TYPES)
+@pytest.mark.parametrize("check_mode", [True, False])
+@pytest.mark.parametrize(
+    "change,feature",
+    [
+        ({"trm_enable": True, "no_rp": True, "underlay_mcast_ip": "239.1.1.1"}, "IPv4 Tenant Routed Multicast"),
+        ({"ipv6_trm": True, "v6_no_rp": True, "underlay_mcast_ip": "239.1.1.1"}, "IPv6 Tenant Routed Multicast"),
+        ({"netflow_enable": True, "nf_monitor": "MON"}, "NetFlow"),
+    ],
+)
+def test_ai_vrf_rejects_feature_disabled_on_fabric_before_write(vrf_type, check_mode, change, feature, vrf_controller):
+    management = {"type": vrf_type, "tenantRoutedMulticast": False, "tenantRoutedMulticastIpv6": False, "netflowSettings": {"netflow": False}}
+    strategy = StandaloneVrfStrategy(fabric_name="FAB", fabric_data={"managementType": vrf_type, "manageFabricDetails": {"management": management}})
+    vrf_controller["row"]["vrfType"] = vrf_type
+    before = deepcopy(vrf_controller["row"])
+    with pytest.raises(NDStateMachineError, match=f"requires {feature} to be enabled in fabric settings"):
+        _run(strategy, {"vrf_name": "BLUE", **change}, check_mode=check_mode, check_fabric_features=True)
     assert vrf_controller["reads"] == 1
     assert not vrf_controller["writes"]
     assert vrf_controller["row"] == before
