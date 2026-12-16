@@ -43,7 +43,7 @@ import tempfile
 import traceback
 from typing import Optional, Tuple
 
-from ansible.module_utils._text import to_native, to_text
+from ansible.module_utils._text import to_bytes, to_native, to_text
 from ansible.module_utils.connection import ConnectionError
 from ansible.plugins.httpapi import HttpApiBase
 
@@ -63,6 +63,18 @@ if sys.version_info.major == 2:
     from StringIO import StringIO  # For Python 2+
 else:
     from io import StringIO  # For Python 3+
+
+
+def _request_summary(method, path, data=None, headers=None, size=None):
+    """Describe a request for diagnostics without its body or header values, which can carry credentials."""
+    if size is None:
+        if data is None:
+            size = 0
+        elif isinstance(data, (str, bytes)):
+            size = len(to_bytes(data))
+        else:
+            size = "unknown"
+    return "{0} {1} (body: {2} bytes, headers: {3})".format(method, path, size, sorted(headers or {}))
 
 
 class HttpApi(HttpApiBase):
@@ -381,7 +393,7 @@ class HttpApi(HttpApiBase):
             return self._verify_sensitive_response(response, method, full_path, rdata)
 
         try:
-            self.connection.queue_message("info", "send_request() - connection.send({0}, {1}, {2}, {3})".format(path, data, method, self.headers))
+            self.connection.queue_message("info", "send_request() - connection.send {0}".format(_request_summary(method, path, data, self.headers)))
             response, rdata = self.connection.send(path, data, method=method, headers=self.headers)
         except ConnectionError as connection_err:
             self.connection.queue_message("info", "send_request() - ConnectionError Exception: {0}".format(connection_err))
@@ -487,7 +499,12 @@ class HttpApi(HttpApiBase):
 
             mp_encoder = MultipartEncoder(fields=fields)
             multiheader = {"Content-Type": mp_encoder.content_type, "Accept": "*/*", "Accept-Encoding": "gzip, deflate, br"}
-            self.connection.queue_message("debug", "send_file_request() - connection.send({0}, {1}, {2}, {3})".format(path, method, fields, multiheader))
+            self.connection.queue_message(
+                "debug",
+                "send_file_request() - connection.send {0}, file: {1}, fields: {2}".format(
+                    _request_summary(method, path, headers=multiheader, size=mp_encoder.len), filename, sorted(fields)
+                ),
+            )
             response, rdata = self.connection.send(path, mp_encoder.to_string(), method=method, headers=multiheader)
         except Exception as e:
             self.error = dict(code=self.status, message="ND HTTPAPI MultipartEncoder Exception: {0} - {1} ".format(e, traceback.format_exc()))
