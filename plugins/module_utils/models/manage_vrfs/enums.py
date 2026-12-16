@@ -40,6 +40,7 @@ class VrfType(str, Enum):
 
 
 VXLAN_VRF_TYPES = frozenset({VrfType.VXLAN.value, VrfType.VXLAN_IBGP.value, VrfType.VXLAN_EBGP.value, VrfType.VXLAN_CAMPUS.value})
+AI_VXLAN_VRF_TYPES = frozenset({VrfType.AIML_VXLAN_IBGP.value, VrfType.AIML_VXLAN_EBGP.value})
 
 
 class ConfigurationStatus(str, Enum):

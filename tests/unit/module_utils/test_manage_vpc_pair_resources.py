@@ -13,11 +13,15 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair import resources
+from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair import actions, resources, validation
 from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.exceptions import VpcPairResourceError
 from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.resources import (
     VpcPairStateMachine,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.runner import run_vpc_module
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vpc_pair.vpc_pair_model import VpcPairModel
+from ansible_collections.cisco.nd.plugins.module_utils.nd_config_collection import NDConfigCollection
+from ansible_collections.cisco.nd.plugins.module_utils.nd_output import NDOutput
 
 
 def test_vpc_override_deletions_respect_override_exceptions():
@@ -59,6 +63,29 @@ def test_vpc_override_deletions_respect_override_exceptions():
     )
 
 
+def test_gathered_vpc_pairs_use_ndoutput_gathered_items_as_current():
+    """NDOutput's empty after snapshot must not hide pairs from the vPC gathered result."""
+    pair = VpcPairModel.from_response({"switchId": "SER-A", "peerSwitchId": "SER-B"})
+    collection = NDConfigCollection(model_class=VpcPairModel, items=[pair])
+    module = SimpleNamespace(params={"state": "gathered", "config": []}, check_mode=False)
+
+    state_machine = object.__new__(VpcPairStateMachine)
+    state_machine.module = module
+    state_machine.state = "gathered"
+    state_machine.output = NDOutput("normal", state="gathered")
+    state_machine.before = collection
+    state_machine.existing = collection
+    state_machine.proposed = NDConfigCollection(model_class=VpcPairModel)
+    state_machine.logs = []
+    state_machine.result = {}
+
+    result = run_vpc_module(state_machine)
+
+    assert result["after"] == []
+    assert result["current"] == [{"switch_id": "SER-A", "peer_switch_id": "SER-B", "use_virtual_peer_link": False}]
+    assert result["gathered"]["vpc_pairs"] == result["current"]
+
+
 def _make_nrm(logs):
     """Build a duck-typed stand-in for VpcPairStateMachine, sufficient for _refresh_after_state."""
     module = MagicMock()
@@ -93,3 +120,96 @@ def test_manage_vpc_pair_resources_00020_refresh_failure_with_no_logged_change_r
         resources.VpcPairStateMachine._refresh_after_state(nrm)
 
     assert exc.value.details["changed"] is False
+
+
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden"])
+def test_manage_vpc_pair_resources_00035_stored_virtual_peer_link_replay_skips_fabric_peering_check(check_mode, state, monkeypatch):
+    """An unchanged replay of a stored virtual peer link makes no controller request and reports no warning."""
+    requested = VpcPairModel.from_config({"switch_id": "SER-A", "peer_switch_id": "SER-B", "use_virtual_peer_link": True})
+    existing = VpcPairModel.from_response({"switchId": "SER-A", "peerSwitchId": "SER-B", "useVirtualPeerLink": True})
+    warnings = []
+    module = SimpleNamespace(params={"fabric_name": "fab1", "state": state}, check_mode=check_mode, warn=warnings.append)
+
+    state_machine = object.__new__(VpcPairStateMachine)
+    state_machine.module = module
+    state_machine.proposed = NDConfigCollection(model_class=VpcPairModel, items=[requested])
+    state_machine.existing = NDConfigCollection(model_class=VpcPairModel, items=[existing])
+    state_machine.model_orchestrator = Mock()
+    state_machine.logs = []
+    state_machine.fabric_type = None
+    nd_factory = Mock()
+    support_lookup = Mock()
+    monkeypatch.setattr(actions, "NDModuleV2", nd_factory)
+    monkeypatch.setattr(validation, "_get_pairing_support_details", support_lookup)
+
+    state_machine._manage_create_update_state(state, [])
+
+    nd_factory.assert_not_called()
+    support_lookup.assert_not_called()
+    assert warnings == []
+    assert [log["status"] for log in state_machine.logs] == ["no_change"]
+    state_machine.model_orchestrator.create.assert_not_called()
+    state_machine.model_orchestrator.update.assert_not_called()
+
+
+def _run_unsupported_virtual_peer_link_create(monkeypatch, check_mode):
+    requested = VpcPairModel.from_config({"switch_id": "SER-A", "peer_switch_id": "SER-B", "use_virtual_peer_link": True})
+    warnings = []
+    module = SimpleNamespace(params={"fabric_name": "fab1", "state": "merged"}, check_mode=check_mode, warn=warnings.append)
+
+    state_machine = object.__new__(VpcPairStateMachine)
+    state_machine.module = module
+    state_machine.proposed = NDConfigCollection(model_class=VpcPairModel, items=[requested])
+    state_machine.existing = NDConfigCollection(model_class=VpcPairModel, items=[])
+    state_machine.sent = NDConfigCollection(model_class=VpcPairModel, items=[])
+    state_machine.model_orchestrator = Mock()
+    state_machine.model_orchestrator.create.return_value = {}
+    state_machine.logs = []
+    state_machine.fabric_type = None
+    state_machine.fabric_peering_support = {}
+    state_machine.existing_config = {}
+    state_machine.proposed_config = {}
+
+    direct_lookups = []
+
+    def _direct_vpc_pair(nd_v2, fabric_name, switch_id, timeout=None):
+        direct_lookups.append(switch_id)
+        return {"switchId": "SER-A", "peerSwitchId": "SER-B", "useVirtualPeerLink": False}
+
+    monkeypatch.setattr(actions, "NDModuleV2", lambda module: object())
+    monkeypatch.setattr(
+        validation,
+        "_get_pairing_support_details",
+        lambda nd_v2, fabric_name, switch_id, component_type, timeout=None: {"isVpcFabricPeeringSupported": False, "status": "Unsupported"},
+    )
+    monkeypatch.setattr(actions, "_get_direct_vpc_pair", _direct_vpc_pair)
+
+    state_machine._manage_create_update_state("merged", [])
+    return state_machine, warnings, direct_lookups
+
+
+def test_manage_vpc_pair_resources_00040_create_warns_virtual_peer_link_was_ignored(monkeypatch):
+    """ND accepts the pair but stores useVirtualPeerLink=false, so the run says the option was ignored."""
+    state_machine, warnings, direct_lookups = _run_unsupported_virtual_peer_link_create(monkeypatch, check_mode=False)
+
+    state_machine.model_orchestrator.create.assert_called_once()
+    assert direct_lookups == ["SER-A"]
+    assert [log["status"] for log in state_machine.logs] == ["created"]
+    assert len([warning for warning in warnings if "VPC fabric peering is not supported" in warning]) == 2
+    ignored = [warning for warning in warnings if "use_virtual_peer_link=true was ignored" in warning]
+    assert len(ignored) == 1 and "SER-A/SER-B" in ignored[0]
+
+
+def test_manage_vpc_pair_resources_00050_check_mode_warnings_mirror_real_run(monkeypatch):
+    """Check mode reports the same status and the same warnings as a real run, without the post-write lookup."""
+    real, real_warnings, real_lookups = _run_unsupported_virtual_peer_link_create(monkeypatch, check_mode=False)
+    check, check_warnings, check_lookups = _run_unsupported_virtual_peer_link_create(monkeypatch, check_mode=True)
+
+    assert real_lookups == ["SER-A"]
+    assert check_lookups == []
+    assert [log["status"] for log in check.logs] == [log["status"] for log in real.logs] == ["created"]
+    assert len(check_warnings) == len(real_warnings) == 3
+    assert check_warnings[:2] == real_warnings[:2]
+    assert "use_virtual_peer_link=true was ignored for vPC pair SER-A/SER-B" in real_warnings[2]
+    assert "use_virtual_peer_link=true would be ignored for vPC pair SER-A/SER-B" in check_warnings[2]

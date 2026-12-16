@@ -251,13 +251,13 @@ class NDStateMachine:
             # planner supplies the exact create subset used by standalone and aggregate workflows.
             items_to_create = list(plan.creates)
 
-            # Normalize preflight failures to NDStateMachineError (PR #362 review, gmicol). Both preflight
-            # hooks raise a bare RuntimeError (base_interface.preflight_create / the capability preflight),
+            # Normalize preflight failures to NDStateMachineError (PR #362 review, gmicol). Preflight
+            # hooks can raise validation errors directly,
             # but nd_interface_svi and nd_interface_subinterface_managed/_unmanaged catch only
             # NDStateMachineError at their entrypoint. Without this wrap a policy-less (or capability) preflight
             # failure in those modules escapes as an unhandled RuntimeError, bypassing fail_json and losing the
             # structured before/after/changed output the guard exists to provide. This wrap deliberately does
-            # NOT route through _execute_operation: both preflights must run in check mode too, and
+            # NOT route through _execute_operation: preflights must run in check mode too, and
             # _execute_operation skips execution during a dry-run.
             try:
                 self.model_orchestrator.preflight_create(items_to_create)
@@ -265,6 +265,7 @@ class NDStateMachine:
                 # Capability preflight runs here -- before _manage_create_update_state, whose mutations are
                 # skipped in check mode -- so dry-runs surface incapable switches (PR #275 / issue #273).
                 self.model_orchestrator.preflight(proposed_items)
+                self.model_orchestrator.preflight_upserts((*plan.creates, *plan.updates))
             except NDStateMachineError:
                 raise
             except Exception as e:
@@ -321,6 +322,7 @@ class NDStateMachine:
             if self.state in ("merged", "replaced", "overridden"):
                 self.model_orchestrator.preflight_create(list(deepcopy(self.plan.creates)))
                 self.model_orchestrator.preflight(list(deepcopy(self.plan.proposed)))
+                self.model_orchestrator.preflight_upserts((*self.plan.creates, *self.plan.updates))
             self.model_orchestrator.preflight_delete(list(deepcopy(self.plan.deletes)))
         except Exception as error:
             self._finalize_outcome_failure(error)

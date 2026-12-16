@@ -156,3 +156,11 @@
           - nd4x_vpc_target_after.status == 'pending' and nd4x_vpc_peer_after.status == 'pending'
           - nd4x_vpc_target_after.interfaces == []
           - nd4x_vpc_peer_after.interfaces == nd4x_vpc_peer.interfaces
+
+    - name: Shrink a two-port member while preserving the peer
+      ansible.builtin.include_tasks: nd4x_vpc_partial_ports.yaml
+      when: nd_network_harness_vpc_second_port | default('') | length > 0
+
+    - name: Require explicit pair scope for an attachment VLAN change
+      ansible.builtin.include_tasks: nd4x_vpc_vlan.yaml
+      when: nd_network_harness_vpc_new_vlan is defined

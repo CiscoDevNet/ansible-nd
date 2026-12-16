@@ -18,9 +18,9 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.network_wor
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.strategies.standalone_network import StandaloneNetworkStrategy
 
 
-def _observer(*, check_mode=False):
+def _observer(*, check_mode=False, scope="fabric"):
     strategy = SimpleNamespace(fabric_name="fab1", is_parent=False, is_child=False, is_multicluster=False, is_multisite=False)
-    return NetworkStagingEffects({"state": "staged", "config": [{"network_name": "EDIT"}]}, strategy, check_mode)
+    return NetworkStagingEffects({"state": "staged", "config": [{"network_name": "EDIT"}], "staged_attachment_scope": scope}, strategy, check_mode)
 
 
 def _row(name, serial, **kwargs):
@@ -60,7 +60,8 @@ def test_real_pydantic_orchestrator_accepts_declared_observer_via_real_coordinat
         coordinator._restore_state_machine_params(config, state)
 
 
-def test_real_coordinator_binds_original_ansible_request_before_crud_parameter_rewrites():
+@pytest.mark.parametrize("scope", ["fabric", "listed"])
+def test_real_coordinator_binds_original_ansible_request_before_crud_parameter_rewrites(scope):
     config = [
         {
             "network_name": "EDIT",
@@ -79,11 +80,11 @@ def test_real_coordinator_binds_original_ansible_request_before_crud_parameter_r
             ],
         }
     ]
-    expected = network_staging_request_digest("fab1", "staged", config)
+    expected = network_staging_request_digest("fab1", "staged", config, staged_attachment_scope=scope)
     spec = {"config": {"type": "list", "elements": "dict", "options": network_module_argument_spec()}}
     validation = ArgumentSpecValidator(spec).validate({"config": config})
     assert not validation.error_messages
-    params = {"fabric_name": "fab1", "state": "staged", "config": validation.validated_parameters["config"]}
+    params = {"fabric_name": "fab1", "state": "staged", "config": validation.validated_parameters["config"], "staged_attachment_scope": scope}
     module = SimpleNamespace(params=params, check_mode=True)
     strategy = StandaloneNetworkStrategy(fabric_name="fab1", fabric_data={"managementType": "vxlanIbgp"})
     coordinator = NetworkWorkflowCoordinator(module, strategy=strategy)
@@ -91,11 +92,11 @@ def test_real_coordinator_binds_original_ansible_request_before_crud_parameter_r
     parsed = coordinator._parse_config(params["config"], strategy.config_model_cls, "staged")
     # Canonical sparse parsing preserves public intent. CRUD subsequently
     # substitutes a nested API-model configuration into module.params.
-    assert network_staging_request_digest("fab1", "staged", parsed) == expected
+    assert network_staging_request_digest("fab1", "staged", parsed, staged_attachment_scope=scope) == expected
     crud_request_digests = []
 
     def query_current(_orchestrator, *_args, **_kwargs):
-        crud_request_digests.append(network_staging_request_digest("fab1", "staged", module.params["config"]))
+        crud_request_digests.append(network_staging_request_digest("fab1", "staged", module.params["config"], staged_attachment_scope=scope))
         return []
 
     with (
@@ -106,6 +107,21 @@ def test_real_coordinator_binds_original_ansible_request_before_crud_parameter_r
     assert crud_request_digests and all(value != expected for value in crud_request_digests)
     assert result["network_staging_effects"]["request_sha256"] == expected
     assert result["network_staging_effects"]["observed"] is False
+
+
+def test_listed_receipt_requires_fallback_even_when_all_networks_are_listed():
+    observer = _observer(scope="listed")
+    current = [_row("EDIT", "S1")]
+    _snapshot(observer, current, names=("EDIT",))
+    observer.record_payloads([{"networkName": "EDIT", "switchId": "S1", "attach": False}])
+    result = observer.finish({"changed": True}, _sm(before=("EDIT",)), current, {}, [])
+
+    assert result["observed"] is True
+    assert result["complete"] is False
+    assert result["observed_scope"] == "listed_staged_attachments"
+    assert result["unknown_effects"] == ["listed_attachment_scope"]
+    assert result["deployment_attempts"] == 0
+    assert result["affected_switches"] == [{"switch_id": "S1", "management_ip": "192.0.2.1"}]
 
 
 def test_native_svi_options_and_explicit_multicast_group_are_bounded_to_attached_switch():

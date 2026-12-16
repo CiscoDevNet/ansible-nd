@@ -57,7 +57,6 @@ _USER_DEFINED_VRF_FIELDS = frozenset(
         "default_security_action",
         "default_security_group_tag",
         "deploy",
-        "deploy_type",
         "attach",
         *_CUSTOM_VRF_TEMPLATE_FIELDS,
     }
@@ -270,7 +269,7 @@ class VrfChildConfigModel(NDNestedModel):
     overlay_mcast_group: str | None = Field(
         default=None,
         alias="overlayMcastGroup",
-        description=("Overlay multicast group IPv4 address (224.0.0.0/4 range); " "requires trm_enable=True"),
+        description="Overlay IPv4 multicast group/prefix in CIDR notation within 224.0.0.0/4; requires trm_enable=True",
     )
     v6_overlay_mcast_group: str | None = Field(default=None, alias="v6MulticastGroup", description="IPv6 overlay multicast group")
     mvpn_inter_as: bool | None = Field(default=None, alias="mvpnInterAs", description="Enable MVPN inter-AS on IOS XE")
@@ -751,7 +750,7 @@ class VrfConfigModel(NDBaseModel):
     overlay_mcast_group: str | None = Field(
         default=None,
         alias="overlayMcastGroup",
-        description=("Overlay multicast group IPv4 address (224.0.0.0/4 range); " "requires trm_enable=True"),
+        description="Overlay IPv4 multicast group/prefix in CIDR notation within 224.0.0.0/4; requires trm_enable=True",
     )
     v6_overlay_mcast_group: str | None = Field(
         default=None,
@@ -859,15 +858,6 @@ class VrfConfigModel(NDBaseModel):
         default=True,
         description="Deploy VRF attachment changes for this VRF",
     )
-    deploy_type: str = Field(
-        default="switch",
-        alias="deployType",
-        description=(
-            "Deploy scope for pending VRF attachment changes. Use 'switch' "
-            "to deploy only affected switches, or 'vrf' to deploy the VRF "
-            "across all pending switches."
-        ),
-    )
     attach: list[VrfAttachmentConfigModel] | None = Field(
         default=None,
         description="Switch attachment entries for this VRF",
@@ -896,16 +886,6 @@ class VrfConfigModel(NDBaseModel):
         v = str(v).strip()
         if v not in VrfType.choices():
             raise ValueError(f"vrf_type must be one of {VrfType.choices()}, got: {v}")
-        return v
-
-    @field_validator("deploy_type", mode="before")
-    @classmethod
-    def _validate_deploy_type(cls, v: str | None) -> str:
-        if v is None:
-            return "switch"
-        v = str(v).strip()
-        if v not in ("switch", "vrf"):
-            raise ValueError("deploy_type must be one of ['switch', 'vrf']")
         return v
 
     @field_validator("vrf_template_config", mode="before")
@@ -967,10 +947,16 @@ class VrfConfigModel(NDBaseModel):
     # Cross-field validators
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _validate_dependency_fields(info: ValidationInfo, *fields: str) -> bool:
+        context = info.context or {}
+        supplied = context.get("dependency_fields")
+        return not context.get("defer_dependencies") and (supplied is None or not supplied.isdisjoint(fields))
+
     @model_validator(mode="after")
     def _check_l3vni_wo_vlan(self, info: ValidationInfo):
         """When l3vni_wo_vlan=True, VLAN/SVI fields must not be set."""
-        if (info.context or {}).get("defer_dependencies"):
+        if not self._validate_dependency_fields(info, "l3vni_wo_vlan", "vlan_id", "vrf_vlan_name", "vrf_intf_desc", "vrf_int_mtu", "ipv6_linklocal_enable"):
             return self
         if self.l3vni_wo_vlan:
             vlan_fields = {
@@ -1012,7 +998,7 @@ class VrfConfigModel(NDBaseModel):
                 "overlay_mcast_group": self.overlay_mcast_group,
             }
             set_fields = [k for k, v in trm_fields.items() if v is not None]
-            if set_fields:
+            if set_fields and self._validate_dependency_fields(info, "trm_enable", *trm_fields):
                 raise ValueError(f"The following fields require trm_enable=True: " f"{', '.join(set_fields)}")
         if not self.ipv6_trm:
             v6_fields = {
@@ -1022,7 +1008,7 @@ class VrfConfigModel(NDBaseModel):
                 "v6_overlay_mcast_group": self.v6_overlay_mcast_group,
             }
             set_fields = [key for key, value in v6_fields.items() if value is not None]
-            if set_fields:
+            if set_fields and self._validate_dependency_fields(info, "ipv6_trm", *v6_fields):
                 raise ValueError(f"The following fields require ipv6_trm=True: {', '.join(set_fields)}")
         if not (self.trm_enable or self.ipv6_trm):
             common_fields = {
@@ -1034,16 +1020,14 @@ class VrfConfigModel(NDBaseModel):
                 "export_mvpn_rt": self.export_mvpn_rt,
             }
             set_fields = [key for key, value in common_fields.items() if value is not None]
-            if set_fields:
+            if set_fields and self._validate_dependency_fields(info, "trm_enable", "ipv6_trm", *common_fields):
                 raise ValueError(f"The following fields require trm_enable=True or ipv6_trm=True: {', '.join(set_fields)}")
         return self
 
     @model_validator(mode="after")
     def _check_no_rp_fields(self, info: ValidationInfo):
         """An SSM-only family cannot also configure an RP."""
-        if (info.context or {}).get("defer_dependencies"):
-            return self
-        if self.no_rp:
+        if self.no_rp and self._validate_dependency_fields(info, "trm_enable", "no_rp", "rp_external", "rp_address"):
             bad = {}
             if self.rp_external:
                 bad["rp_external"] = self.rp_external
@@ -1051,7 +1035,7 @@ class VrfConfigModel(NDBaseModel):
                 bad["rp_address"] = self.rp_address
             if bad:
                 raise ValueError(f"The following fields are not applicable when no_rp=True: " f"{', '.join(bad.keys())}")
-        if self.v6_no_rp:
+        if self.v6_no_rp and self._validate_dependency_fields(info, "ipv6_trm", "v6_no_rp", "v6_rp_external", "v6_rp_address"):
             bad = [
                 name
                 for name, value in (
@@ -1067,7 +1051,7 @@ class VrfConfigModel(NDBaseModel):
     @model_validator(mode="after")
     def _check_netflow_monitor(self, info: ValidationInfo):
         """Require nf_monitor when netflow_enable=True."""
-        if (info.context or {}).get("defer_dependencies"):
+        if not self._validate_dependency_fields(info, "netflow_enable", "nf_monitor"):
             return self
         if self.netflow_enable and not self.nf_monitor:
             raise ValueError("nf_monitor is required when netflow_enable=True")
@@ -1076,7 +1060,7 @@ class VrfConfigModel(NDBaseModel):
     @model_validator(mode="after")
     def _check_bgp_password(self, info: ValidationInfo):
         """Only allow a key type together with a password."""
-        if (info.context or {}).get("defer_dependencies"):
+        if not self._validate_dependency_fields(info, "bgp_password", "bgp_passwd_encrypt"):
             return self
         if self.bgp_password is not None and self.bgp_passwd_encrypt is None:
             raise ValueError("bgp_passwd_encrypt is required when bgp_password is set")
@@ -1354,7 +1338,7 @@ class VrfParentConfigModel(NDBaseModel):
     overlay_mcast_group: str | None = Field(
         default=None,
         alias="overlayMcastGroup",
-        description=("Overlay multicast group IPv4 address (224.0.0.0/4 range); " "requires trm_enable=True"),
+        description="Overlay IPv4 multicast group/prefix in CIDR notation within 224.0.0.0/4; requires trm_enable=True",
     )
     trm_bgw_msite: bool = Field(
         default=False,
@@ -1429,15 +1413,6 @@ class VrfParentConfigModel(NDBaseModel):
         default=True,
         description=("Deploy parent VRF attachment changes once after all child fabric " "tasks complete"),
     )
-    deploy_type: str = Field(
-        default="switch",
-        alias="deployType",
-        description=(
-            "Deploy scope for parent VRF attachment changes. Use 'switch' "
-            "to deploy only affected switches, or 'vrf' to deploy the VRF "
-            "across all pending switches."
-        ),
-    )
     attach: list[VrfAttachmentConfigModel] | None = Field(
         default=None,
         description="Parent-level switch attachment entries for this VRF",
@@ -1490,16 +1465,6 @@ class VrfParentConfigModel(NDBaseModel):
         v = str(v).strip()
         if v not in VrfType.choices():
             raise ValueError(f"vrf_type must be one of {VrfType.choices()}, got: {v}")
-        return v
-
-    @field_validator("deploy_type", mode="before")
-    @classmethod
-    def _validate_deploy_type(cls, v: str | None) -> str:
-        if v is None:
-            return "switch"
-        v = str(v).strip()
-        if v not in ("switch", "vrf"):
-            raise ValueError("deploy_type must be one of ['switch', 'vrf']")
         return v
 
     @field_validator("vrf_template_config", mode="before")

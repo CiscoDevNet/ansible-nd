@@ -81,7 +81,7 @@ def validate_config(resource, topology, config, state="merged", defer_dependenci
     assert not result.error_messages, result.error_messages
     return model.from_config(
         result.validated_parameters,
-        context={"state": state, "defer_omitted_layer": True, "defer_dependencies": defer_dependencies},
+        context={"state": state, "defer_omitted_network_mode": True, "defer_omitted_vlan_network_type": True, "defer_dependencies": defer_dependencies},
     )
 
 
@@ -119,7 +119,7 @@ def test_authoritative_network_fixtures_exercise_omitted_layer_with_native_readb
     harness = task["cisco.nd.nd4x_module_test"]
     config = templar.template(harness["config"])
     assert len(config) == 1
-    assert "layer" not in config[0]
+    assert "network_mode" not in config[0]
     assert "vrf_name" not in config[0]
     assert config[0]["vlan_name"]
     validate_config("network", topology, config[0], state)
@@ -138,11 +138,11 @@ def test_l3_network_reset_fixture_omits_layer_and_required_vrf_association(topol
     variables.update(ansible_search_path=[str(target)], nd4x_definition_state=state)
     templar = Templar(loader=DataLoader(), variables=variables)
     tasks = yaml.safe_load((target / "tasks/nd4x_definition_state.yaml").read_text())
-    task = next(task for task in tasks if "L3: Retain omitted layer" in task.get("name", ""))
+    task = next(task for task in tasks if "L3: Retain omitted network mode" in task.get("name", ""))
     harness = task["cisco.nd.nd4x_module_test"]
     config = templar.template(harness["config"])
     assert len(config) == 1
-    assert "layer" not in config[0]
+    assert "network_mode" not in config[0]
     assert "vrf_name" not in config[0]
     assert config[0]["routing_tag"] == 12345
     assert "mtu" not in config[0]
@@ -157,7 +157,7 @@ def test_l3_network_reset_fixture_omits_layer_and_required_vrf_association(topol
 def test_primary_pvlan_layer_regression_stays_in_opt_in_suite(topology, release):
     target, variables, templar = fixture_context("network", topology, release)
     tasks = yaml.safe_load((target / "tasks/nd4x_pvlan.yaml").read_text())
-    task = next(task for task in tasks if "omitted layer preserves the primary PVLAN" in task.get("name", ""))
+    task = next(task for task in tasks if "omitted network mode preserves the primary PVLAN" in task.get("name", ""))
     assert task["loop"] == ["merged", "replaced", "staged"]
     assert any("privateVlan" in str(prerequisite.get("ansible.builtin.assert", {})) for prerequisite in tasks)
     for state in task["loop"]:
@@ -165,7 +165,7 @@ def test_primary_pvlan_layer_regression_stays_in_opt_in_suite(topology, release)
         templar = Templar(loader=DataLoader(), variables=variables)
         harness = task["cisco.nd.nd4x_module_test"]
         config = templar.template(harness["config"])
-        assert "layer" not in config[0]
+        assert "network_mode" not in config[0]
         assert "vlan_network_type" not in config[0]
         assert "vrf_name" not in config[0]
         validate_config("network", topology, config[0], state)
@@ -182,7 +182,7 @@ def test_child_only_reset_preserves_the_preceding_parent_routing_tag(topology, r
     variables.update(ansible_search_path=[str(target)], nd4x_definition_state=state)
     templar = Templar(loader=DataLoader(), variables=variables)
     parent_tasks = yaml.safe_load((target / "tasks/nd4x_definition_state.yaml").read_text())
-    parent_task = next(task for task in parent_tasks if "L3: Retain omitted layer" in task.get("name", ""))
+    parent_task = next(task for task in parent_tasks if "L3: Retain omitted network mode" in task.get("name", ""))
     parent_config = templar.template(parent_task["cisco.nd.nd4x_module_test"]["config"])[0]
     child_tasks = yaml.safe_load((target / "tasks/nd4x_child_state.yaml").read_text())
     child_task = next(task for task in child_tasks if "CHILD RESET: Omitted member fields" in task.get("name", ""))
@@ -393,8 +393,21 @@ def test_tag_selection_keeps_state_includes_isolated_and_cleanup_selected(resour
     assert cleanup["apply"]["tags"] == ["always"]
 
 
-@pytest.mark.parametrize(("resource", "tag"), [("network", "nd4x_staged_vpc"), ("network", "nd4x_staged_listed"), ("vrf", "nd4x_staged_listed")])
-def test_isolated_staged_tag_selects_only_the_fixture_case_without_harness_cleanup(resource, tag):
+@pytest.mark.parametrize(
+    ("resource", "tag"),
+    [
+        ("network", "nd4x_staged_vpc"),
+        ("network", "nd4x_staged_listed"),
+        ("vrf", "nd4x_staged_listed"),
+        ("network", "nd4x_fabric_features"),
+        ("vrf", "nd4x_fabric_features"),
+        ("network", "nd4x_vxlan_parity"),
+        ("vrf", "nd4x_vxlan_parity"),
+        ("network", "nd4x_vpc_first_attach"),
+        ("vrf", "nd4x_vpc_first_attach"),
+    ],
+)
+def test_isolated_tag_selects_only_the_fixture_case_without_harness_cleanup(resource, tag):
     target, variables, templar = fixture_context(resource, "standalone", "4.3.1")
     del templar
     tasks = yaml.safe_load((target / "tasks/main.yaml").read_text())
@@ -421,6 +434,89 @@ def test_isolated_staged_tag_selects_only_the_fixture_case_without_harness_clean
     assert not case.evaluate_tags(["nd4x_staged"], [], {})
     case_tasks = yaml.safe_load((target / f"tasks/{tag}.yaml").read_text())
     Block.load(data={"block": case_tasks}, loader=loader, variable_manager=VariableManager(loader=loader))
+
+
+@pytest.mark.parametrize("resource", RESOURCES)
+def test_fabric_feature_cases_use_valid_sparse_config_without_deploying(resource):
+    target, _, _ = fixture_context(resource, "standalone", "4.3.1")
+    tasks = yaml.safe_load((target / "tasks/nd4x_fabric_features.yaml").read_text())[-1]
+    cases = tasks["vars"][f"nd4x_{resource}_feature_cases"]
+    harness = next(task["cisco.nd.nd4x_module_test"] for task in tasks["block"] if "cisco.nd.nd4x_module_test" in task)
+    common = yaml.safe_load((target / "vars/main.yaml").read_text())[f"nd4x_{resource}_common_args"]
+    assert {case["setting"] for case in cases} == {"trm_enable", "ipv6_trm", "netflow_enable"}
+    assert common["config_actions"] == {"type": "resource", "deploy": False}
+    assert harness["expected"] == {"check_mode": {"changed": False, "failed": True}, "apply": {"changed": False, "failed": True}}
+    assert harness["check_mode_queries"][0]["expected_status"] == 200
+    assert harness["idempotency"] is False
+    assert all(task["cisco.nd.nd_rest"]["method"] == "get" for task in tasks["block"] if "cisco.nd.nd_rest" in task)
+    for case in cases:
+        config = {f"{resource}_name": "UNIT_RESOURCE", **case["config"]}
+        assert config[case["setting"]] is True
+        validate_config(resource, "standalone", config, harness["state"], defer_dependencies=True)
+
+
+@pytest.mark.parametrize(
+    ("resource", "case"),
+    [
+        ("network", "vxlan_parity"),
+        ("vrf", "vxlan_parity"),
+        ("vrf", "vxlan_trm"),
+        ("network", "vpc_first_attach"),
+        ("vrf", "vpc_first_attach"),
+        ("network", "vpc_partial_ports"),
+        ("network", "vpc_vlan"),
+    ],
+)
+def test_parity_harness_tasks_use_nondeploying_scoped_actions(resource, case):
+    target, variables, _ = fixture_context(resource, "standalone", "4.3.1")
+    path = target / "tasks" / f"nd4x_{case}.yaml"
+    loader = DataLoader()
+    block = Block.load(data={"block": yaml.safe_load(path.read_text())}, loader=loader, variable_manager=VariableManager(loader=loader))
+    common = variables[f"nd4x_{resource}_common_args"]
+    assert common["config_actions"] == {"type": "resource", "deploy": False}
+    action_tasks = []
+    for task in walk_tasks(block):
+        if task.action == "cisco.nd.nd4x_module_test":
+            action_tasks.append(task)
+            assert task.args["module"] == f"cisco.nd.nd_manage_{resource}s"
+            assert task.args["common_args"] == "{{ nd4x_" + resource + "_common_args }}"
+            assert task.args["state"] in {"merged", "replaced", "staged"}
+            assert "check_mode_queries" in task.args
+            assert task.args.get("module_args", {}) == ({"staged_attachment_scope": "listed"} if task.args["state"] == "staged" else {})
+        elif task.action == "cisco.nd.nd_rest":
+            assert task.args["method"] == "get" or task.args["path"].endswith("_path }}") and "content" in task.args
+        elif task.action == f"cisco.nd.nd_manage_{resource}s":
+            assert task.args["config_actions"] == common["config_actions"]
+            assert task.args["state"] == "merged"
+    assert action_tasks
+
+
+@pytest.mark.parametrize(("validation_first", "validates_peer", "accepted"), [(True, True, True), (False, True, False), (True, False, False)])
+def test_partial_port_harness_requires_peer_validation_before_detach(validation_first, validates_peer, accepted):
+    target, _, _ = fixture_context("network", "standalone", "4.3.1")
+    tasks = yaml.safe_load((target / "tasks/nd4x_vpc_partial_ports.yaml").read_text())
+    task = next(task for task in tasks if task["name"].startswith("Verify validation"))
+    fabric_path = "/api/v1/manage/fabrics/UNIT_FABRIC"
+    path = fabric_path + "/networkAttachments"
+    validate = path + "/validateInterfaces"
+    calls = {
+        "paths": [validate, path, path],
+        "payload": [{"attachments": [{"switchId": "A"}, *([{"switchId": "B"}] if validates_peer else [])]}, None, None],
+    }
+    if not validation_first:
+        for rows in calls.values():
+            rows[0], rows[1] = rows[1], rows[0]
+    variables = {
+        "nd4x_network_api": fabric_path,
+        "nd4x_vpc_target_id": "A",
+        "nd4x_vpc_peer_id": "B",
+        "nd4x_vpc_partial": {
+            "first_run_result": {f"api_{field}": value for field, value in calls.items()},
+            "second_run_result": {"api_paths": [path + "/query"]},
+        },
+        **task["vars"],
+    }
+    assert assert_conditions(task["ansible.builtin.assert"]["that"], variables) is accepted
 
 
 @pytest.mark.parametrize("resource", RESOURCES)

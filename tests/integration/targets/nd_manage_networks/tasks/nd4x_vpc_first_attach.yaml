@@ -1,0 +1,124 @@
+---
+- name: Require an existing unattached disposable Network and both vPC member IPs
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - nd4x_network_topology == 'standalone'
+      - nd4x_network_fabric | length > 0
+      - (nd_network_harness_vpc_first_target | default('')) is match('^[A-Za-z0-9_][A-Za-z0-9_.-]*$')
+      - nd_network_standalone_switch | length > 0
+      - nd_network_standalone_switch2 | length > 0
+      - nd_network_standalone_switch != nd_network_standalone_switch2
+      - nd_network_harness_vpc_first_vlan | default(0) | int in range(1, 4095)
+
+- name: Attach only the explicitly listed vPC member without deploying
+  vars:
+    nd4x_network_first_path: "{{ nd4x_network_api }}/networkAttachments/query?includeAll=true&max=3&offset=0"
+    nd4x_network_first_query:
+      networkNames: ["{{ nd_network_harness_vpc_first_target }}"]
+    nd4x_network_first_attachment:
+      ip_address: "{{ nd_network_standalone_switch }}"
+      vlan_id: "{{ nd_network_harness_vpc_first_vlan }}"
+      freeform_config: description ND4X_FIRST_MEMBER
+  environment:
+    ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"
+  block:
+    - name: Read the two switch identities
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_network_api }}/switches?max=3&offset=0"
+        method: get
+      register: nd4x_network_first_inventory
+
+    - name: Require only the two reserved switches on the receiving fabric
+      ansible.builtin.assert:
+        that:
+          - >-
+            nd4x_network_first_inventory.current.switches | map(attribute='fabricManagementIp') | sort ==
+            [nd_network_standalone_switch, nd_network_standalone_switch2] | sort
+          - nd4x_network_first_inventory.current.switches | map(attribute='fabricName') | unique | list == [nd4x_network_fabric]
+          - nd4x_network_first_inventory.current.meta.counts.remaining | default(0) | int == 0
+
+    - name: Record the requested and passive switch IDs
+      ansible.builtin.set_fact:
+        nd4x_network_first_source: >-
+          {{ (nd4x_network_first_inventory.current.switches
+              | selectattr('fabricManagementIp', 'equalto', nd_network_standalone_switch) | first).switchId }}
+        nd4x_network_first_peer: >-
+          {{ (nd4x_network_first_inventory.current.switches
+              | selectattr('fabricManagementIp', 'equalto', nd_network_standalone_switch2) | first).switchId }}
+
+    - name: Read both Network bindings before first attach
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_network_first_path }}"
+        method: post
+        content: "{{ nd4x_network_first_query }}"
+      register: nd4x_network_first_before
+
+    - name: Require an unattached pair with reciprocal peer metadata
+      ansible.builtin.assert:
+        that:
+          - nd4x_network_first_before.current.attachments | map(attribute='switchId') | sort == [nd4x_network_first_source, nd4x_network_first_peer] | sort
+          - nd4x_network_first_before.current.attachments | map(attribute='networkName') | unique | list == [nd_network_harness_vpc_first_target]
+          - nd4x_network_first_before.current.attachments | rejectattr('attach', 'equalto', false) | list == []
+          - nd4x_network_first_before.current.attachments | rejectattr('status', 'equalto', 'notApplicable') | list == []
+          - nd4x_network_first_before.current.meta.counts.remaining | default(0) | int == 0
+          - >-
+            (nd4x_network_first_before.current.attachments | selectattr('switchId', 'equalto', nd4x_network_first_source) | first).peerSwitchId ==
+            nd4x_network_first_peer
+          - >-
+            (nd4x_network_first_before.current.attachments | selectattr('switchId', 'equalto', nd4x_network_first_peer) | first).peerSwitchId ==
+            nd4x_network_first_source
+
+    - name: Preview and apply one explicit first attachment, then repeat
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_networks
+        state: merged
+        common_args: "{{ nd4x_network_common_args }}"
+        config:
+          - network_name: "{{ nd_network_harness_vpc_first_target }}"
+            attach: ["{{ nd4x_network_first_attachment }}"]
+        check_mode_queries:
+          - path: "{{ nd4x_network_first_path }}"
+            method: post
+            content: "{{ nd4x_network_first_query }}"
+            expected_status: 200
+            unordered_paths: ['/attachments']
+        expected: "{{ nd4x_network_expected_change }}"
+      register: nd4x_network_first_result
+
+    - name: Require one source row on apply and no attachment write on repeat
+      vars:
+        nd4x_network_first_writes: >-
+          {{ nd4x_network_first_result.first_run_result.api_payload | reject('none')
+             | selectattr('attachments', 'defined') | map(attribute='attachments') | flatten }}
+      ansible.builtin.assert:
+        that:
+          - nd4x_network_first_result.check_mode_result.check_mode_attachment_payloads | map(attribute='switchId') | list == [nd4x_network_first_source]
+          - nd4x_network_first_writes | map(attribute='switchId') | list == [nd4x_network_first_source]
+          - nd4x_network_first_writes[0].attach is sameas true
+          - nd4x_network_first_result.first_run_result.api_paths | select('search', '/deploy') | list == []
+          - nd4x_network_first_result.second_run_result.api_payload | reject('none') | selectattr('attachments', 'defined') | list == []
+
+    - name: Read both Network bindings after the unchanged repeat
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_network_first_path }}"
+        method: post
+        content: "{{ nd4x_network_first_query }}"
+      register: nd4x_network_first_after
+
+    - name: Require the controller to mirror the binding without copying source-local options
+      vars:
+        nd4x_network_first_after_source: >-
+          {{ nd4x_network_first_after.current.attachments | selectattr('switchId', 'equalto', nd4x_network_first_source) | first }}
+        nd4x_network_first_after_peer: >-
+          {{ nd4x_network_first_after.current.attachments | selectattr('switchId', 'equalto', nd4x_network_first_peer) | first }}
+      ansible.builtin.assert:
+        that:
+          - nd4x_network_first_after.current.attachments | map(attribute='switchId') | sort == [nd4x_network_first_source, nd4x_network_first_peer] | sort
+          - nd4x_network_first_after.current.attachments | rejectattr('attach', 'equalto', true) | list == []
+          - nd4x_network_first_after.current.attachments | rejectattr('status', 'equalto', 'pending') | list == []
+          - nd4x_network_first_after_source.extraConfig == nd4x_network_first_attachment.freeform_config
+          - nd4x_network_first_after_peer.extraConfig | default('', true) == ''
+          - nd4x_network_first_after_peer.instanceValues | default({}, true) == {}
+          - nd4x_network_first_after_source.vlanId | int == nd_network_harness_vpc_first_vlan | int
+          - nd4x_network_first_after_peer.vlanId | int == nd_network_harness_vpc_first_vlan | int

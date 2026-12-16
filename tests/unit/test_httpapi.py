@@ -36,10 +36,17 @@ def test_send_request_preserves_persistent_command_timeout(connected):
 
 
 @pytest.mark.parametrize("response,expected", (({"body": {"buildVersion": "4.3.1.175"}}, "4.3.1.175"), ({"body": {}}, None)))
-def test_nd_version_lookup_is_cached_for_the_persistent_connection(response, expected):
+@pytest.mark.parametrize("legacy_first", [False, True])
+def test_nd_version_lookup_is_cached_independently_of_legacy_version(response, expected, legacy_first):
     httpapi = HttpApi(MagicMock())
     httpapi._send_nd_request = MagicMock(return_value=response)
 
+    if legacy_first:
+        assert httpapi.get_version() == 12
+        httpapi._send_nd_request.assert_not_called()
+
     assert httpapi.get_version("nd") == expected
+    assert httpapi.get_version("ndfc") == 12
     assert httpapi.get_version("nd") == expected
+    assert httpapi.get_version() == 12
     httpapi._send_nd_request.assert_called_once_with("GET", "/api/v1/infra/about", httpapi.headers)

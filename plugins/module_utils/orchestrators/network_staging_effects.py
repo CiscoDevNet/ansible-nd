@@ -31,9 +31,15 @@ class NetworkStagingEffects:
 
     def __init__(self, args: dict, strategy: Any, check_mode: bool, request_sha256: str | None = None):
         self.fabric_name = strategy.fabric_name
-        self.request_sha256 = request_sha256 or network_staging_request_digest(self.fabric_name, "staged", args.get("config"), args.get("config_actions"))
+        scope = args.get("staged_attachment_scope")
+        self.listed = scope == "listed"
+        self.request_sha256 = request_sha256 or network_staging_request_digest(
+            self.fabric_name, "staged", args.get("config"), args.get("config_actions"), staged_attachment_scope=scope
+        )
         self.check_mode = check_mode
         self.unknown: set[str] = set()
+        if self.listed:
+            self.unknown.add("listed_attachment_scope")
         self.switch_ips: dict[str, str] = {}
         self.affected: set[str] = set()
         self.written_keys: set[tuple[str, str]] = set()
@@ -232,7 +238,7 @@ class NetworkStagingEffects:
             changed_models, before_models = [], []
         changed_names = {self._value(row, "network_name", "networkName") for row in changed_models}
         before_names = {self._value(row, "network_name", "networkName") for row in before_models}
-        if not self.definitions_observed or not before_names.issubset(self.attachment_scopes):
+        if not self.definitions_observed or (not self.listed and not before_names.issubset(self.attachment_scopes)):
             self.unknown.add("global_native_snapshot_unproven")
         effect_keys = self.written_keys | self.pending_keys
         touched_names = changed_names | {name for name, _serial in effect_keys}
@@ -268,7 +274,7 @@ class NetworkStagingEffects:
             "request_sha256": self.request_sha256,
             "complete": observed and not self.unknown and self.deployment_attempts == 0,
             "observed": observed,
-            "observed_scope": "all_staged_attachments",
+            "observed_scope": "listed_staged_attachments" if self.listed else "all_staged_attachments",
             "affected_switches": [{"switch_id": serial, "management_ip": self.switch_ips.get(serial)} for serial in sorted(self.affected)],
             "unknown_effects": sorted(self.unknown),
             "deployment_attempts": self.deployment_attempts,

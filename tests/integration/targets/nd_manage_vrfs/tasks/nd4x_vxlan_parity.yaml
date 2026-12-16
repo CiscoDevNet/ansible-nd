@@ -1,0 +1,153 @@
+---
+- name: Require a reserved VRF on a standalone fabric
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - nd4x_vrf_topology == 'standalone'
+      - nd4x_vrf_fabric | length > 0
+      - (nd_vrf_harness_parity_target | default('')) is match('^[A-Za-z0-9_][A-Za-z0-9_.-]*$')
+
+- name: Exercise VRF definition parity without switch deployment
+  vars:
+    nd4x_vrf_parity_path: "{{ nd4x_vrf_api }}/vrfs/{{ nd_vrf_harness_parity_target }}"
+    nd4x_vrf_parity_queries:
+      - {path: "{{ nd4x_vrf_parity_path }}", expected_status: 200}
+    nd4x_vrf_parity_base:
+      vrf_name: "{{ nd_vrf_harness_parity_target }}"
+      redist_direct_rmap: ND4X_VRF_PARITY
+      attach: []
+    nd4x_vrf_parity_management: "{{ nd4x_vrf_parity_inventory.results[0].current.management }}"
+    nd4x_vrf_parity_original: "{{ nd4x_vrf_parity_inventory.results[2].current }}"
+    nd4x_vrf_parity_mcast: "{{ nd4x_vrf_parity_management.l3vniMulticastGroup | default('239.1.1.0', true) }}"
+    nd4x_vrf_parity_families:
+      - option: trm_enable
+        setting: tenantRoutedMulticast
+        flag: ipv4Trm
+        external: v4RpExternal
+        rp: v4RpAddress
+        seed: {trm_enable: true, rp_external: true, rp_address: 192.0.2.254, import_mvpn_rt: ['65000:50981'], export_mvpn_rt: ['65000:50982']}
+      - option: ipv6_trm
+        setting: tenantRoutedMulticastIpv6
+        flag: ipv6Trm
+        external: v6RpExternal
+        rp: v6RpAddress
+        seed: {ipv6_trm: true, v6_rp_external: true, v6_rp_address: '2001:db8::fe'}
+  environment:
+    ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"
+  block:
+    - name: Read the fabric, switch inventory and reserved VRF
+      cisco.nd.nd_rest:
+        path: "{{ item }}"
+        method: get
+      loop: ["{{ nd4x_vrf_api }}", "{{ nd4x_vrf_api }}/switches?max=1&offset=0", "{{ nd4x_vrf_parity_path }}"]
+      register: nd4x_vrf_parity_inventory
+
+    - name: Require a switch-free VXLAN fabric and the named existing definition
+      ansible.builtin.assert:
+        that:
+          - nd4x_vrf_parity_management.type in ['vxlanIbgp', 'vxlanEbgp', 'aimlVxlanIbgp', 'aimlVxlanEbgp']
+          - nd4x_vrf_parity_inventory.results[1].current.switches == []
+          - nd4x_vrf_parity_inventory.results[1].current.meta.counts.remaining | default(0) | int == 0
+          - nd4x_vrf_parity_original.vrfName == nd_vrf_harness_parity_target
+
+    - name: Seed nonempty VPN and EVPN targets and a distinct IPv6 route map
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_vrfs
+        state: staged
+        common_args: "{{ nd4x_vrf_common_args }}"
+        module_args: {staged_attachment_scope: listed}
+        config:
+          - "{{ nd4x_vrf_parity_base | combine(nd4x_vrf_parity_seed) }}"
+        check_mode_queries: "{{ nd4x_vrf_parity_queries }}"
+        nd_queries:
+          - path: "{{ nd4x_vrf_parity_path }}"
+            expected_status: 200
+            expect:
+              - {jsonpath: '$.current.coreData.routeTargetImport', equals: ['65000:51001']}
+              - {jsonpath: '$.current.coreData.routeTargetExport', equals: ['65000:51002']}
+              - {jsonpath: '$.current.coreData.evpnRouteTargetImport', equals: ['65000:51003']}
+              - {jsonpath: '$.current.coreData.evpnRouteTargetExport', equals: ['65000:51004']}
+              - {jsonpath: '$.current.coreData.v6VrfRouteMap', equals: ND4X_VRF_PARITY_V6}
+      vars:
+        nd4x_vrf_parity_seed:
+          import_vpn_rt: ['65000:51001']
+          export_vpn_rt: ['65000:51002']
+          import_evpn_rt: ['65000:51003']
+          export_evpn_rt: ['65000:51004']
+          v6_redist_direct_rmap: ND4X_VRF_PARITY_V6
+          vrf_description: ND4X seeded description
+      register: nd4x_vrf_parity_seed_result
+
+    - name: Clear omitted lists and description, fall back to IPv4 and preserve L3VNI mode
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_vrfs
+        state: staged
+        common_args: "{{ nd4x_vrf_common_args }}"
+        module_args: {staged_attachment_scope: listed}
+        config: "{{ [nd4x_vrf_parity_base] }}"
+        check_mode_queries: "{{ nd4x_vrf_parity_queries }}"
+        nd_queries:
+          - path: "{{ nd4x_vrf_parity_path }}"
+            expected_status: 200
+            expect:
+              - {jsonpath: '$.current.coreData.v6VrfRouteMap', equals: ND4X_VRF_PARITY}
+        expected: "{{ nd4x_vrf_expected_change }}"
+      register: nd4x_vrf_parity_reset
+
+    - name: Require empty saved targets and no definition write on the repeat
+      vars:
+        nd4x_vrf_parity_saved: "{{ nd4x_vrf_parity_reset.nd_query_results[0].result.current }}"
+      ansible.builtin.assert:
+        that:
+          - nd4x_vrf_parity_saved.coreData.routeTargetImport | default([], true) == []
+          - nd4x_vrf_parity_saved.coreData.routeTargetExport | default([], true) == []
+          - nd4x_vrf_parity_saved.coreData.evpnRouteTargetImport | default([], true) == []
+          - nd4x_vrf_parity_saved.coreData.evpnRouteTargetExport | default([], true) == []
+          - nd4x_vrf_parity_saved.coreData.vrfDescription | default('', true) == ''
+          - >-
+            nd4x_vrf_parity_saved.fabricData.l3VniWithoutVlan | default(false) ==
+            nd4x_vrf_parity_original.fabricData.l3VniWithoutVlan | default(false)
+          - nd4x_vrf_parity_seed_result.first_run_result.api_paths | select('search', '/deploy') | list == []
+          - nd4x_vrf_parity_reset.first_run_result.api_paths | select('search', '/deploy') | list == []
+          - nd4x_vrf_parity_reset.second_run_result.api_verbs | intersect(['PUT', 'PATCH', 'DELETE']) | list == []
+
+    - name: Exercise active TRM cleanup only on an enabled fabric
+      ansible.builtin.include_tasks: nd4x_vxlan_trm.yaml
+      loop: "{{ nd4x_vrf_parity_families }}"
+      loop_control:
+        loop_var: nd4x_vrf_parity_family
+        label: "{{ nd4x_vrf_parity_family.flag }}"
+      when: nd4x_vrf_parity_management[nd4x_vrf_parity_family.setting] | default(false) is sameas true
+
+    - name: Exercise NetFlow cleanup only on an enabled fabric with a reserved monitor
+      when:
+        - nd4x_vrf_parity_management.netflowSettings.netflow | default(false) is sameas true
+        - nd_vrf_harness_monitor | default('') | length > 0
+      block:
+        - name: Seed NetFlow then disable it using a sparse merge
+          cisco.nd.nd4x_module_test:
+            module: cisco.nd.nd_manage_vrfs
+            state: merged
+            common_args: "{{ nd4x_vrf_common_args }}"
+            config: "{{ [{'vrf_name': nd_vrf_harness_parity_target} | combine(item)] }}"
+            check_mode_queries: "{{ nd4x_vrf_parity_queries }}"
+            nd_queries:
+              - path: "{{ nd4x_vrf_parity_path }}"
+                expected_status: 200
+                expect:
+                  - {jsonpath: '$.current.fabricData.netflow', equals: "{{ item.netflow_enable }}"}
+            expected: "{{ nd4x_vrf_expected_change }}"
+          loop:
+            - {netflow_enable: true, nf_monitor: "{{ nd_vrf_harness_monitor }}"}
+            - {netflow_enable: false}
+          register: nd4x_vrf_parity_netflow
+
+        - name: Require the monitor to be cleared and the repeat not to write
+          ansible.builtin.assert:
+            that:
+              - nd4x_vrf_parity_netflow.results[1].nd_query_results[0].result.current.fabricData.netflowMonitor | default('', true) == ''
+              - item.first_run_result.api_paths | select('search', '/deploy') | list == []
+              - item.second_run_result.api_verbs | intersect(['PUT', 'PATCH', 'DELETE']) | list == []
+          loop: "{{ nd4x_vrf_parity_netflow.results }}"
+          loop_control:
+            label: "{{ item.item.netflow_enable }}"

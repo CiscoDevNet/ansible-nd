@@ -23,6 +23,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.exception
     VpcPairResourceError,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.common import (
+    _normalize_pair_identity_for_compare,
     get_config_actions,
     get_verify_iterations,
     get_verify_settings,
@@ -30,6 +31,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.common im
 from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.actions import (
     strip_inherited_details_for_blocked_fabric,
     validate_proposed_details_support,
+    validate_proposed_fabric_peering_support,
+    warn_if_virtual_peer_link_ignored,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.utils import issubset
 
@@ -64,6 +67,7 @@ class VpcPairStateMachine(NDStateMachine):
             module: AnsibleModule instance with validated params
         """
         self.fabric_type: str | None = None
+        self.fabric_peering_support: dict[str, dict[str, Any] | None] = {}
         super().__init__(module=module, model_orchestrator=VpcPairOrchestrator)
         self.model_orchestrator.bind_state_machine(self)
 
@@ -117,7 +121,15 @@ class VpcPairStateMachine(NDStateMachine):
         )
 
         formatted = self.output.format()
-        formatted.setdefault("current", formatted.get("after", []))
+        if "current" not in formatted:
+            if self.module.params.get("state") == "gathered":
+                # Shared gathered output leaves ``after`` empty and prunes keys
+                # against playbook names (peer1/peer2_switch_id), dropping the
+                # runtime aliases switch_id/peer_switch_id. Preserve those IDs
+                # from the validated collection for the vPC runner and validator.
+                formatted["current"] = self.existing.to_ansible_config()
+            else:
+                formatted["current"] = formatted.get("after", [])
         formatted.setdefault("response", [])
         formatted.setdefault("result", [])
         class_diff = self._build_class_diff()
@@ -357,6 +369,9 @@ class VpcPairStateMachine(NDStateMachine):
                 # diff/no_diff decision so idempotent requests (values already
                 # matching controller state) are validated too.
                 validate_proposed_details_support(self, proposed_item)
+                # Same raw-intent preflight for use_virtual_peer_link: warn on
+                # unsupported fabric peering in check mode and on no-diff runs too.
+                validate_proposed_fabric_peering_support(self, proposed_item)
 
                 existing_item = self.existing.get(identifier)
                 self.existing_config = existing_item.model_dump(by_alias=True, exclude_none=True) if existing_item else {}
@@ -366,6 +381,7 @@ class VpcPairStateMachine(NDStateMachine):
                 else:
                     existing_diff = existing_item.to_diff_dict()
                     proposed_diff = proposed_item.to_diff_dict(exclude_unset=(state == "merged"))
+                    proposed_diff, existing_diff = _normalize_pair_identity_for_compare(proposed_diff, existing_diff)
 
                     if unwanted_keys:
                         for key in unwanted_keys:
@@ -404,6 +420,10 @@ class VpcPairStateMachine(NDStateMachine):
                 else:
                     response = self.model_orchestrator.create(final_item)
                     operation_status = "created"
+
+                # TODO(4.2.1) TBD: Report, from controller evidence, when ND accepted
+                # the pair but silently dropped an explicitly requested virtual peer link.
+                warn_if_virtual_peer_link_ignored(self, proposed_item)
 
                 self.sent.add(final_item)
                 if not self.module.check_mode:
@@ -595,8 +615,10 @@ class VpcPairResourceService:
                 self.needs_deployment_handler(result, nd_manage_vpc_pair),
             )
             # A deploy that actually pushed config (e.g. deploying a previously
-            # staged pair) or a save with a declarative diff is a change. A bare
-            # configSave remains idempotent.
+            # staged, still out-of-sync pair) must surface as a module-level
+            # change even when the declarative state produced no diff. Idempotent
+            # no-op runs return deploy_result changed=False, so repeated runs stay
+            # unchanged.
             if deploy_result.get("changed"):
                 result["changed"] = True
 

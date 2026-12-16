@@ -70,6 +70,64 @@ detach and one unchanged repeat, and compares the retained and unlisted bindings
 their original rows. The case bypasses the normal harness cleanup and leaves both
 definitions and the resulting pending bindings in place. It does not deploy.
 
+### Disabled fabric feature preflight
+
+Run `nd_manage_vrfs` and/or `nd_manage_networks` with `--tags nd4x_fabric_features`
+and without global `--check`. Use a collection that includes the state-contract fabric
+preflight fixes. Set `ansible_it_fabric` to a standalone AI or Data Center VXLAN
+iBGP/eBGP fabric. Repeat the run on each variant to cover the four-fabric matrix.
+
+Set `nd_vrf_harness_feature_preflight_target` to an existing disposable VRF with
+IPv4 TRM, IPv6 TRM, and NetFlow disabled in both its definition and fabric settings.
+For Networks, set `nd_network_harness_feature_preflight_target` to an existing
+disposable Layer 3 Network with an IPv6 gateway and IPv4 TRM, IPv6 TRM, and NetFlow
+disabled at both levels.
+
+The harness requires the specific local preflight error and `changed: false` in both
+check mode and apply. It compares native reads around check mode and again after
+apply. Use an HTTP request trace to verify the absence of write attempts independently
+of readback. The cases do not seed or clean up definitions, change fabric settings,
+touch attachments, or deploy.
+
+### Standalone VXLAN definition parity
+
+Run `--tags nd4x_vxlan_parity` with `ansible_it_fabric` set to a switch-free
+standalone AI or Data Center VXLAN iBGP/eBGP test fabric. Set
+`nd_vrf_harness_parity_target` or `nd_network_harness_parity_target` to an existing
+disposable definition. Run on each intended fabric type separately.
+
+The VRF case leaves the existing L3VNI mode intact while checking route-target
+clears, staged replay, and fallback from a distinct IPv6 route map to IPv4. It
+exercises IPv4 and IPv6 TRM disable only when the corresponding fabric flag is
+enabled, and NetFlow disable only when the fabric flag is enabled and
+`nd_vrf_harness_monitor` is set. Run against both VLAN-backed and no-VLAN VRFs
+to verify mode preservation in both directions.
+
+The Network case requires an active TRM Layer 3 fixture with an IPv4 gateway.
+It verifies that omission of a saved IGMP 2 is unchanged and an explicit change
+from 3 to 2 applies once. Neither case changes fabric settings or deploys. The
+reserved definitions are left in place with the tested values.
+
+### Additional vPC attachment coverage
+
+Use `--tags nd4x_vpc_first_attach` on a standalone fabric with only the two
+reserved members of a confirmed pair. Set `ansible_switch1` and
+`ansible_switch2` to the source and peer IPs, and provide an existing definition
+unattached on both switches: `nd_vrf_harness_vpc_first_target` or
+`nd_network_harness_vpc_first_target`. For the Network case, set an unused
+`nd_network_harness_vpc_first_vlan`. The test verifies one explicit attachment
+request, both pending bindings by readback, no copied switch-local settings on
+the peer, and an unchanged repeat.
+
+Use `nd_network_harness_vpc_second_port` with `--tags nd4x_staged_vpc` to add
+the two-to-one port shrink case after the all-port clear. It checks that both
+restore rows are validated before detach and the peer's binding and settings
+survive. The simulated peer-only validation failure remains covered by the
+module's zero-write regression. Set `nd_network_harness_vpc_new_vlan` to an
+unused attachment VLAN to exercise the one-member rejection and the matching
+two-member update. The vPC cases do not deploy or clean up the pending test
+bindings.
+
 ## Responsibility split
 
 ### Responsibilities handled by the action plugin

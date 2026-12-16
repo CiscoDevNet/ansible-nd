@@ -25,19 +25,23 @@ from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.controller import ConfigActionsController
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.parser import parse_config_actions
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.policies import RESOURCE_CONFIG_ACTIONS
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.raw_args import get_raw_module_args
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.types import ConfigActions, ConfigActionsContext
 from ansible_collections.cisco.nd.plugins.module_utils.enums import OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.config_models import VrfChildConfigModel, VrfConfigModel
-from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.enums import VrfType, VXLAN_VRF_TYPES
+from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.enums import AI_VXLAN_VRF_TYPES, VrfType, VXLAN_VRF_TYPES
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_data_models import VrfDataModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrfs import NDVrfOrchestrator
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.config_actions.backends.resource import ResourceConfigActionsBackend
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_attachment_manager import (
     VrfAttachmentManager,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_config_utils import (
     configured_vrf_names,
-    deploy_enabled_by_vrf,
-    deploy_type_by_vrf,
     vrf_name_filter,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_dependency_checker import (
@@ -69,6 +73,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
 from ansible_collections.cisco.nd.plugins.module_utils.utils import prune_to_spec
 
+_VXLAN_COMMON_INTENT_TYPES = VXLAN_VRF_TYPES | AI_VXLAN_VRF_TYPES
+
 
 class VrfWorkflowCoordinator:
     """
@@ -87,6 +93,7 @@ class VrfWorkflowCoordinator:
     ):
         self.module = module
         self.strategy = strategy
+        self.config_actions: ConfigActions | None = None
         self._trace_started_at = time.monotonic()
         self._workflow_trace: list[dict[str, Any]] = []
         if initial_workflow_trace:
@@ -120,6 +127,9 @@ class VrfWorkflowCoordinator:
         Returns a result dict suitable for module.exit_json(**result).
         """
         module_args: dict = dict(self.module.params)
+        if module_args.get("staged_attachment_scope") == "listed" and module_args.get("state") != "staged":
+            raise NDStateMachineError("staged_attachment_scope=listed requires state=staged.")
+        self._resolve_config_actions(module_args)
         try:
             if self.strategy is None:
                 self.strategy = self._resolve_strategy(module_args)
@@ -147,6 +157,21 @@ class VrfWorkflowCoordinator:
             self._trace("workflow_error", error=repr(exc), exception=type(exc).__name__)
             raise
 
+        if module_args.get("state") == "staged":
+            staged_result = ConfigActionsController(
+                RESOURCE_CONFIG_ACTIONS,
+                ResourceConfigActionsBackend("vrfNames", lambda _payload: None),
+            ).execute(
+                self.config_actions,
+                ConfigActionsContext(
+                    fabric_names=(module_args["fabric_name"],),
+                    state="staged",
+                    check_mode=self.module.check_mode,
+                    eligible=False,
+                    reason="staged_state",
+                ),
+            )
+            result.setdefault("config_actions", []).append(staged_result.to_result())
         self._trace("workflow_end", changed=result.get("changed"), failed=result.get("failed"))
         return self._attach_workflow_trace(result)
 
@@ -202,6 +227,7 @@ class VrfWorkflowCoordinator:
         *,
         current_attachments: dict | None = None,
         desired_attachments: dict | None = None,
+        attachment_names: set[str] | None = None,
     ) -> None:
         """
         # Summary
@@ -225,7 +251,14 @@ class VrfWorkflowCoordinator:
                     for item in items:
                         sm.model_orchestrator.validate_write_payload(item, updating=updating)
             preflight_workflow_features(
-                self, sm, module_args, strategy, "VRF", current_attachments=current_attachments, desired_attachments=desired_attachments
+                self,
+                sm,
+                module_args,
+                strategy,
+                "VRF",
+                current_attachments=current_attachments,
+                desired_attachments=desired_attachments,
+                attachment_names=attachment_names,
             )
         except ValueError as exc:
             raise NDStateMachineError(str(exc)) from exc
@@ -264,6 +297,22 @@ class VrfWorkflowCoordinator:
         if self._trace_enabled():
             result["workflow_trace"] = list(self._workflow_trace)
         return result
+
+    def _resolve_config_actions(self, module_args: dict) -> ConfigActions:
+        """Parse and validate deploy intent before any workflow mutations."""
+        try:
+            actions = parse_config_actions(
+                params=module_args,
+                raw_args=get_raw_module_args(),
+                policy=RESOURCE_CONFIG_ACTIONS,
+                state=module_args.get("state"),
+            )
+        except ValueError as exc:
+            self.module.fail_json(msg=f"Invalid config_actions: {exc}")
+            raise
+        self.config_actions = actions
+        self._trace("config_actions_resolved", config_actions=actions.to_result())
+        return actions
 
     def _validate_topology_argument_scope(
         self,
@@ -389,7 +438,7 @@ class VrfWorkflowCoordinator:
                     updating=current is not None and sm.existing.get_diff_config(proposed, exclude_unset=state == "merged") == "changed",
                 )
                 continue
-            if proposed.vrf_type not in VXLAN_VRF_TYPES:
+            if proposed.vrf_type not in _VXLAN_COMMON_INTENT_TYPES:
                 continue
 
             self._resolve_l3vni_mode(proposed, current, entry, fabric_default)
@@ -402,13 +451,18 @@ class VrfWorkflowCoordinator:
             ):
                 proposed.vlan_id = current.vlan_id
 
+            if entry.get("l3vni_wo_vlan") is True and set(entry).intersection(
+                {"vlan_id", "vrf_vlan_name", "vrf_intf_desc", "vrf_int_mtu", "ipv6_linklocal_enable"}
+            ):
+                VrfConfigModel.from_config(entry, context={"state": state})
             core = proposed.core_data if isinstance(proposed.core_data, dict) else {}
             current_core = current.core_data if current is not None and isinstance(current.core_data, dict) else {}
             if "redist_direct_rmap" in entry and "v6_redist_direct_rmap" not in entry and (state != "merged" or "v6VrfRouteMap" not in current_core):
                 proposed.core_data = {**core, "v6VrfRouteMap": entry["redist_direct_rmap"]}
 
             if (
-                state != "merged"
+                proposed.vrf_type in VXLAN_VRF_TYPES
+                and state != "merged"
                 and current is not None
                 and "default_security_group_tag" not in entry
                 and proposed.default_security_action in ("enforcedPermit", "enforcedDeny")
@@ -422,17 +476,17 @@ class VrfWorkflowCoordinator:
             else:
                 effective = proposed
             effective_payload = effective.to_payload()
-            if effective_payload.get("fabricData", {}).get("l3VniWithoutVlan") is True and set(entry).intersection(
-                {"vlan_id", "vrf_vlan_name", "vrf_intf_desc", "vrf_int_mtu", "ipv6_linklocal_enable"}
-            ):
-                VrfConfigModel.from_config({**entry, "l3vni_wo_vlan": True}, context={"state": state})
             VrfDataModel.normalize_no_vlan(effective_payload)
             public = VrfDataModel.from_config(effective_payload).to_gathered_config()
             public_fields = set(getattr(VrfConfigModel, "model_fields", {}))
             public = {key: value for key, value in public.items() if key in public_fields}
             if "bgp_password" not in public and "bgp_passwd_encrypt" not in entry:
                 public.pop("bgp_passwd_encrypt", None)
-            VrfConfigModel.from_config(public, context={"state": state})
+            validation_context: dict[str, Any] = {"state": state}
+            if state == "merged" and current is not None and proposed.vrf_type in AI_VXLAN_VRF_TYPES:
+                # Earlier AI writes could leave invalid dependencies in ND; unrelated edits must not trip them.
+                validation_context["dependency_fields"] = set(entry)
+            VrfConfigModel.from_config(public, context=validation_context)
 
     @classmethod
     def _validate_child_vrf_intent(cls, sm: NDStateMachine, entries: list[dict], state: str, strategy: BaseVrfStrategy) -> None:
@@ -452,8 +506,14 @@ class VrfWorkflowCoordinator:
             sm.model_orchestrator.configure_write_models(proposed, current)
             if proposed.vrf_id is None and current is not None and current.vrf_id is not None:
                 proposed.vrf_id = current.vrf_id
-            if proposed.vrf_type in VXLAN_VRF_TYPES:
+            if proposed.vrf_type in _VXLAN_COMMON_INTENT_TYPES:
                 cls._resolve_l3vni_mode(proposed, current, entry, fabric_default)
+            if state != "merged" and current is not None:
+                # Replace child-owned fabric data, not the inherited parent definition.
+                replacement = current.model_copy(deep=True)
+                replacement.fabric_data = proposed.fabric_data
+                proposed = replacement
+                sm.proposed.replace(proposed)
             effective = current.model_copy(deep=True).merge(proposed) if state == "merged" and current is not None else proposed
             public = effective.to_gathered_config()
             child_fields = set(getattr(VrfChildConfigModel, "model_fields", {}))
@@ -572,7 +632,10 @@ class VrfWorkflowCoordinator:
         child_tasks_dict: dict[str, dict] = {}
 
         for vrf in config:
-            child_configs = vrf.get("child_fabric_config") or []
+            child_configs = list(vrf.get("child_fabric_config") or [])
+            if state in ("replaced", "overridden", "staged"):
+                supplied_members = {entry["fabric_name"] for entry in child_configs}
+                child_configs.extend({"fabric_name": member} for member in child_member_names if member not in supplied_members)
 
             if state != "deleted":
                 for child_cfg in child_configs:
@@ -583,7 +646,7 @@ class VrfWorkflowCoordinator:
                                 f"Fabric '{child_fabric_name}' is not a member of " f"parent fabric '{parent_fabric}'. " f"Known members: {child_member_names}"
                             )
                         )
-                    if not self._has_child_vrf_options(child_cfg):
+                    if state == "merged" and not self._has_child_vrf_options(child_cfg):
                         self._trace("child_task_skipped_without_child_options", child_fabric=child_fabric_name, state=state)
                         continue
                     child_tasks_dict = self._accumulate_child_task(
@@ -644,14 +707,19 @@ class VrfWorkflowCoordinator:
             self._trace("parent_deferred_deploys_start", deploy_payload_count=len(deploy_payloads))
             for deploy_payload in deploy_payloads:
                 if deploy_payload:
-                    self._trace("parent_deferred_deploy_start", deploy_payload=deploy_payload)
-                    deploy_trace = self._deploy_vrf_attachments(
-                        parent_module_args,
-                        self.strategy,
-                        deploy_payload,
-                    )
+                    detach_cleanup = deploy_payload.get("_vrf_detach_cleanup", False)
+                    request_payload = {key: value for key, value in deploy_payload.items() if key != "_vrf_detach_cleanup"}
+                    self._trace("parent_deferred_deploy_start", deploy_payload=request_payload)
+                    if detach_cleanup and self.module.check_mode:
+                        deploy_trace = {"changed": True, "failed": False, "check_mode_deploy_payloads": [request_payload]}
+                    elif detach_cleanup:
+                        deploy_trace = self._deploy_vrf_attachments(parent_module_args, self.strategy, request_payload)
+                    else:
+                        deploy_trace = self._run_vrf_config_actions(parent_module_args, self.strategy, request_payload)
                     self._merge_api_trace(parent_result, deploy_trace)
-                    self._trace("parent_deferred_deploy_end", deploy_payload=deploy_payload)
+                    self._trace("parent_deferred_deploy_end", deploy_payload=request_payload)
+                    if parent_result.get("failed", False):
+                        break
 
         # Step 6 — aggregate and structure results
         result = self._build_structured_result(parent_result, child_results, parent_fabric, fabric_type, log_type)
@@ -867,10 +935,8 @@ class VrfWorkflowCoordinator:
         Detach and deploy current VRF attachments before removing the VRF.
 
         ND rejects VRF removal while attached or pending attachment changes are
-        present.  For ``state=deleted`` the requested ``attach`` block and
-        per-VRF ``deploy`` boolean are intentionally ignored; only
-        ``deploy_type`` controls whether the pre-delete deployment is scoped to
-        switches or to the VRF.
+        present. Cleanup targets the affected VRF names and switch IDs,
+        independently of the requested attachment and optional deploy settings.
         """
         return self._vrf_state_machine().run_deleted(module_args, strategy)
 
@@ -954,6 +1020,9 @@ class VrfWorkflowCoordinator:
                     result[key] = payloads + result[key]
                 else:
                     result[key].extend(payloads)
+        config_action_results = trace.get("config_actions") or []
+        if config_action_results:
+            result.setdefault("config_actions", []).extend(config_action_results)
 
         verbosity = self.module._verbosity if hasattr(self.module, "_verbosity") else 0
         if self.module.params.get("output_level") == "debug":
@@ -997,24 +1066,11 @@ class VrfWorkflowCoordinator:
         current_vrf_names: list[str] | None = None,
         current: dict[tuple[str, str], dict[str, Any]] | None = None,
         attachment_details: list[dict[str, Any]] | None = None,
+        *,
+        plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Attach or detach VRFs according to state and phase."""
-        return self.attachments.apply_phase(module_args, strategy, phase, desired, current_vrf_names, current, attachment_details)
-
-    def _attachment_map_after_detach(
-        self,
-        current: dict[tuple[str, str], dict[str, Any]],
-        payloads: list[dict[str, Any]],
-    ) -> dict[tuple[str, str], dict[str, Any]]:
-        """
-        Return the cached attachment map after applying detach payloads.
-
-        Replaced/overridden flows run a pre-detach phase followed by a
-        post-attach phase.  The post phase does not need another ND query when
-        the only intervening attachment operation was the detach payload we
-        just sent.
-        """
-        return self.attachments.attachment_map_after_detach(current, payloads)
+        return self.attachments.apply_phase(module_args, strategy, phase, desired, current_vrf_names, current, attachment_details, plan=plan)
 
     def _apply_deleted_attachment_phase(
         self,
@@ -1047,14 +1103,6 @@ class VrfWorkflowCoordinator:
     def _configured_vrf_names(self, config: list[dict]) -> list[str]:
         """Return configured VRF names in stable order."""
         return configured_vrf_names(config)
-
-    def _deploy_enabled_by_vrf(self, config: list[dict]) -> dict[str, bool]:
-        """Return per-VRF deploy intent; omitted deploy defaults to True."""
-        return deploy_enabled_by_vrf(config)
-
-    def _deploy_type_by_vrf(self, config: list[dict]) -> dict[str, str]:
-        """Return per-VRF deploy scope; omitted deploy_type defaults to switch."""
-        return deploy_type_by_vrf(config)
 
     def _desired_attachment_map(
         self,
@@ -1163,14 +1211,6 @@ class VrfWorkflowCoordinator:
         """Compute detach payloads for deleted/replaced/overridden states."""
         return self.attachments.planned_detach_payloads(state, config, current, desired)
 
-    def _planned_attach_payloads(
-        self,
-        current: dict[tuple[str, str], dict[str, Any]],
-        desired: dict[tuple[str, str], dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        """Compute attach payloads for missing or changed desired attachments."""
-        return self.attachments.planned_attach_payloads(current, desired)
-
     def _expand_desired_attachments_with_vpc_peers(
         self,
         desired: dict[tuple[str, str], dict[str, Any]],
@@ -1221,7 +1261,11 @@ class VrfWorkflowCoordinator:
         *target_maps: dict[str, set[str]],
     ) -> list[dict[str, Any]]:
         """Build deploy requests from one or more VRF/switch maps."""
-        return self.attachments.build_deploy_payloads(config, *target_maps)
+        return self.attachments.build_deploy_payloads(config, *target_maps, actions=getattr(self, "config_actions", None))
+
+    def _build_detach_deploy_payloads(self, deploy_targets: dict[str, set[str]]) -> list[dict[str, Any]]:
+        """Build resource-filtered deploys for mandatory switch-scoped detach work."""
+        return self.attachments.build_detach_deploy_payloads(deploy_targets)
 
     def _build_pending_vrf_deploy_payloads(
         self,
@@ -1232,7 +1276,28 @@ class VrfWorkflowCoordinator:
         existing_names: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Build a deploy request for configured VRFs already pending in ND."""
-        return self.attachments.build_pending_vrf_deploy_payloads(result, config, module_args, strategy, existing_names=existing_names)
+        return self.attachments.build_pending_vrf_deploy_payloads(
+            result,
+            config,
+            module_args,
+            strategy,
+            existing_names=existing_names,
+            actions=getattr(self, "config_actions", None),
+        )
+
+    def _build_pending_vrf_deploy_targets(
+        self,
+        result: dict[str, Any],
+        config: list[dict],
+        module_args: dict,
+        strategy: BaseVrfStrategy,
+        existing_names: set[str] | None = None,
+        changed_names: set[str] | None = None,
+    ) -> dict[str, set[str]]:
+        """Collect changed or pending VRF targets before selecting deploy scope."""
+        return self.attachments.build_pending_vrf_deploy_targets(
+            result, config, module_args, strategy, existing_names, actions=getattr(self, "config_actions", None), changed_names=changed_names
+        )
 
     def _query_current_vrfs(
         self,
@@ -1278,9 +1343,9 @@ class VrfWorkflowCoordinator:
         self,
         module_args: dict,
         strategy: BaseVrfStrategy,
-        vrf_names: list[str] | None = None,
+        vrf_names: list[str],
     ) -> None:
-        """Wait until configured VRFs are absent or in notApplicable state."""
+        """Wait for VRFs with switch-scoped cleanup to become deletable."""
         if self.module.check_mode:
             return
         self.attachments.wait_for_vrfs_delete_ready(module_args, strategy, vrf_names)
@@ -1299,6 +1364,52 @@ class VrfWorkflowCoordinator:
                 "check_mode_deploy_payloads": [deploy_payload],
             }
         return self.attachments.deploy_vrf_attachments(module_args, strategy, deploy_payload)
+
+    def _deploy_vrf_switches(
+        self,
+        module_args: dict,
+        strategy: BaseVrfStrategy,
+        deploy_payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Deploy pending fabric configuration to the selected switches."""
+        if self.module.check_mode:
+            return {"changed": True, "failed": False, "check_mode_deploy_payloads": [deploy_payload]}
+        return self.attachments.deploy_vrf_switches(module_args, strategy, deploy_payload)
+
+    def _run_vrf_config_actions(self, module_args: dict, strategy: BaseVrfStrategy, deploy_payload: dict[str, Any]) -> dict[str, Any]:
+        """Execute or plan one optional VRF deploy through the shared controller."""
+        actions = getattr(self, "config_actions", None) or parse_config_actions(
+            params=module_args, raw_args={}, policy=RESOURCE_CONFIG_ACTIONS, state=module_args.get("state")
+        )
+        resources = tuple(deploy_payload.get("vrfNames") or ())
+        switch_ids = tuple(deploy_payload.get("switchIds") or ())
+        backend = ResourceConfigActionsBackend(
+            "vrfNames",
+            lambda payload: self._deploy_vrf_attachments(module_args, strategy, payload),
+            switch_deploy=lambda payload: self._deploy_vrf_switches(module_args, strategy, payload),
+        )
+        result = ConfigActionsController(RESOURCE_CONFIG_ACTIONS, backend).execute(
+            actions,
+            ConfigActionsContext(
+                fabric_names=(strategy.fabric_name,),
+                state=module_args.get("state"),
+                check_mode=self.module.check_mode,
+                switch_ids=switch_ids,
+                resources=resources,
+            ),
+        )
+        if result.status == "failed":
+            failed = next((step for step in result.actions if step.status == "failed"), None)
+            raise RuntimeError(f"VRF config action deploy failed: {failed.error if failed else result.reason}")
+        trace: dict[str, Any] = {}
+        for step in result.actions:
+            if step.status == "completed" and isinstance(step.response, dict):
+                trace = dict(step.response)
+                break
+        trace["config_actions"] = [result.to_result()]
+        if result.status == "planned":
+            trace.update(changed=True, failed=False, check_mode_deploy_payloads=[deploy_payload])
+        return trace
 
     # ── Child task runner ─────────────────────────────────────────
 
