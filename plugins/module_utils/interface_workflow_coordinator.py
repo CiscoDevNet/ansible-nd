@@ -884,7 +884,20 @@ class InterfaceWorkflowCoordinator:
 
     @classmethod
     def _pending_deployment_targets(cls, plan: InterfaceWorkflowPlan) -> tuple[Target, ...]:
-        """Select explicit no-mutation targets on switches the cached inventory reports out of sync or pending."""
+        """
+        # Summary
+
+        Select the explicit no-mutation targets a deploying workflow still has to deploy: planner-proven staged deletions, requested
+        targets on switches the cached inventory reports out of sync or pending, and physical ports already at their switch-role
+        default whose reset the controller's preview reports as pending (`_pending_role_default_reset_targets`). The last group is
+        never selected on switch-wide sync status.
+
+        ## Raises
+
+        ### InterfaceWorkflowValidationError
+
+        - Propagated from `_pending_role_default_reset_targets`.
+        """
         targets = list(getattr(plan, "staged_delete_targets", ()))
         for resource in plan.resources:
             orchestrator = getattr(resource, "orchestrator", None)
@@ -892,8 +905,9 @@ class InterfaceWorkflowCoordinator:
             if context is None or not hasattr(context, "switch_config_in_sync"):
                 continue
             operation_keys = cls._operation_keys(resource)
+            deploy_only_keys = {cls._target_key(model) for model in getattr(resource, "deploy_only_deletes", ())}
             for desired in resource.proposed:
-                if cls._target_key(desired) in operation_keys:
+                if cls._target_key(desired) in operation_keys or cls._target_key(desired) in deploy_only_keys:
                     continue
                 primary_switch_id = context.get_switch_id(getattr(desired, "switch_ip"))
                 switch_scope = [primary_switch_id]
@@ -903,7 +917,48 @@ class InterfaceWorkflowCoordinator:
                         switch_scope.append(peer_switch_id)
                 if any(context.switch_config_in_sync(switch_id) is False for switch_id in switch_scope):
                     targets.append((getattr(desired, "interface_name"), primary_switch_id))
+        targets.extend(cls._pending_role_default_reset_targets(plan))
         return tuple(dict.fromkeys(targets))
+
+    @classmethod
+    def _pending_role_default_reset_targets(cls, plan: InterfaceWorkflowPlan) -> list[Target]:
+        """
+        # Summary
+
+        Return the requested physical deletes that plan no reset because the port already is its switch-role default
+        (`InterfaceResourcePlan.deploy_only_deletes`) and whose reset is still pending on that exact switch and port (issue #723).
+
+        Switch-wide sync status is not evidence either way: an out-of-sync switch says nothing about one port, and the cached inventory
+        can still read in sync right after an earlier run staged the reset with `config_actions.deploy: false`. The evidence is one
+        read-only `interfaceActions/preview` of exactly these ports, sent for the whole workflow: a port is selected only when its own
+        row reports pending lines. An empty preview means every port is converged, as in `reconcile_absent_deletes`.
+
+        ## Raises
+
+        ### InterfaceWorkflowValidationError
+
+        - If the preview does not answer for exactly the submitted ports, or a row cannot prove whether configuration is pending.
+        """
+        pairs: list[Target] = []
+        orchestrator = None
+        for resource in plan.resources:
+            models = getattr(resource, "deploy_only_deletes", ())
+            if not models:
+                continue
+            orchestrator = orchestrator or resource.orchestrator
+            pairs.extend(cls._model_deployment_target(resource, model) for model in models)
+        pairs = list(dict.fromkeys(pairs))
+        if orchestrator is None or not pairs:
+            return []
+        preview = orchestrator._preview_interfaces({"interfaces": [{"interfaceName": name, "switchId": switch_id} for name, switch_id in pairs]})
+        if isinstance(preview, Mapping) and preview.get("configurationDiffs") == []:
+            return []
+        pending, error = orchestrator._pending_preview_pairs(preview, pairs)
+        if error is not None:
+            raise InterfaceWorkflowValidationError(
+                f"Interface preview cannot determine whether a staged reset is pending for {pairs}: {error}. No interface writes were sent."
+            )
+        return [pair for pair in pairs if orchestrator._normalized_interface_pair(*pair) in pending]
 
     @staticmethod
     def _deployment_preview(targets: tuple[Target, ...]) -> list[dict[str, str]]:
