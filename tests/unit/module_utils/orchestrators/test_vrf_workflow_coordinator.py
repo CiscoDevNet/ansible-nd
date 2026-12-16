@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import Field, ValidationError
+from ansible_collections.cisco.nd.plugins.module_utils.config_actions.types import ConfigActions
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.nd_config_collection import NDConfigCollection
 from ansible_collections.cisco.nd.plugins.module_utils.nd_output import NDOutput
@@ -1376,8 +1377,9 @@ def test_vrf_delete_wait_uses_scoped_vrf_query_and_attachment_gate():
     manager = VrfAttachmentManager(coordinator=coordinator)
 
     manager.wait_for_vrfs_delete_ready(
-        {"config": [{"vrf_name": "BLUE"}]},
+        {},
         _StandaloneStrategy(),
+        ["BLUE"],
     )
 
     assert coordinator.queried_attachments == [["BLUE"]]
@@ -1411,12 +1413,13 @@ def test_vrf_delete_wait_blocks_on_pending_attachment_even_when_vrf_status_is_re
 
     with pytest.raises(RuntimeError, match="last_attachment_blockers"):
         manager.wait_for_vrfs_delete_ready(
-            {"config": [{"vrf_name": "BLUE"}]},
+            {},
             _StandaloneStrategy(),
+            ["BLUE"],
         )
 
 
-def test_vrf_delete_wait_retries_undeploy_for_pending_status():
+def test_vrf_delete_wait_does_not_retry_name_only_without_switch_targets():
     class Module:
         params = {}
 
@@ -1445,11 +1448,12 @@ def test_vrf_delete_wait_retries_undeploy_for_pending_status():
 
     with pytest.raises(RuntimeError, match="Timed out waiting for VRFs"):
         manager.wait_for_vrfs_delete_ready(
-            {"config": [{"vrf_name": "BLUE"}]},
+            {},
             _StandaloneStrategy(),
+            ["BLUE"],
         )
 
-    assert deploy_payloads == [{"vrfNames": ["BLUE"]}]
+    assert deploy_payloads == []
 
 
 @pytest.mark.parametrize(
@@ -1492,14 +1496,13 @@ def test_vrf_delete_wait_retries_and_blocks_failed_or_out_of_sync_status(source,
 
     with pytest.raises(RuntimeError, match="Timed out waiting for VRFs"):
         manager.wait_for_vrfs_delete_ready(
-            {"config": [{"vrf_name": "BLUE"}]},
+            {},
             _StandaloneStrategy(),
+            ["BLUE"],
         )
 
-    expected = {"vrfNames": ["BLUE"]}
-    if source == "attachment" and switch_id:
-        expected["switchIds"] = [switch_id]
-    assert deploy_payloads == [expected]
+    expected = [{"vrfNames": ["BLUE"], "switchIds": [switch_id]}] if switch_id else []
+    assert deploy_payloads == expected
 
 
 @pytest.mark.parametrize(
@@ -1522,8 +1525,9 @@ def test_vrf_switch_resolution_skips_inventory_when_no_attachment_ips_are_reques
     assert manager.resolve_switch_ids({}, _StandaloneStrategy(), [{"vrf_name": "BLUE", "attach": [{}]}]) == {}
 
 
-def test_vrf_delete_wait_observes_pending_then_ready():
+def test_vrf_delete_wait_retries_duplicate_rows_only_once_per_poll():
     polls = []
+    deployments = []
 
     class Coordinator:
         module = _Module({})
@@ -1531,8 +1535,9 @@ def test_vrf_delete_wait_observes_pending_then_ready():
         @staticmethod
         def _current_attachment_details(_module_args, _strategy, _names):
             polls.append("poll")
-            if len(polls) == 1:
-                return [{"vrfName": "BLUE", "switchId": "S1", "attach": False, "status": "pending"}]
+            if len(polls) <= 2:
+                row = {"vrfName": "BLUE", "switchId": "S1", "attach": False, "status": "pending"}
+                return [row, dict(row)]
             return []
 
         @staticmethod
@@ -1540,13 +1545,15 @@ def test_vrf_delete_wait_observes_pending_then_ready():
             return [{"vrfName": "BLUE", "vrfStatus": "notApplicable"}]
 
     manager = VrfAttachmentManager(Coordinator())
-    manager.undeploy_retry_attempts = 0
+    manager.undeploy_retry_attempts = 2
     manager.delete_wait_delay = 0
     manager._delete_wait_deadline = lambda _count: (float("inf"), 1)
+    manager.deploy_vrf_attachments = lambda _args, _strategy, payload: deployments.append(payload)
     with patch("ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_attachment_manager.time.sleep") as sleep:
         manager.wait_for_vrfs_delete_ready({}, _StandaloneStrategy(), ["BLUE"])
-    assert polls == ["poll", "poll"]
-    sleep.assert_called_once_with(0)
+    assert polls == ["poll", "poll", "poll"]
+    assert deployments == [{"vrfNames": ["BLUE"], "switchIds": ["S1"]}] * 2
+    assert sleep.call_count == 2
 
 
 def test_vrf_gathered_output_uses_public_config_shape():
@@ -2332,10 +2339,10 @@ def test_vrf_workflow_coordinator_00020_parent_deploy_deferred_after_child_tasks
         "fabric_name": "msd_p",
         "state": "merged",
         "output_level": "debug",
+        "config_actions": {"type": "switch"},
         "config": [
             {
                 "vrf_name": "ansible-msd-vrf",
-                "deploy": True,
                 "attach": [{"ip_address": "192.168.1.224"}],
                 "child_fabric_config": [
                     {
@@ -2358,7 +2365,6 @@ def test_vrf_workflow_coordinator_00020_parent_deploy_deferred_after_child_tasks
         parent_vrf = args["config"][0]
         assert defer_deploy is True
         assert parent_vrf["attach"] == [{"ip_address": "192.168.1.224"}]
-        assert parent_vrf["deploy"] is True
         assert "child_fabric_config" not in parent_vrf
         return {
             "changed": True,
@@ -2390,15 +2396,12 @@ def test_vrf_workflow_coordinator_00020_parent_deploy_deferred_after_child_tasks
 
     def deploy_parent(_args, _strategy, payload):
         call_order.append("deploy")
-        assert payload == {
-            "vrfNames": ["ansible-msd-vrf"],
-            "switchIds": ["SERIAL1"],
-        }
+        assert payload == {"switchIds": ["SERIAL1"]}
         return {}
 
     object.__setattr__(coordinator, "_run_state_machine_with_attachments", run_parent)
     object.__setattr__(coordinator, "_run_child_task", run_child)
-    object.__setattr__(coordinator, "_deploy_vrf_attachments", deploy_parent)
+    object.__setattr__(coordinator, "_deploy_vrf_switches", deploy_parent)
 
     result = coordinator._handle_parent_workflow(dict(module_args), "multisite_parent")
 
@@ -2475,12 +2478,7 @@ def test_vrf_workflow_coordinator_00030_build_pending_vrf_deploy_payload():
         _ParentStrategy(),
     )
 
-    assert payloads == [
-        {
-            "switchIds": ["SERIAL1"],
-            "vrfNames": ["ansible-msd-vrf"],
-        }
-    ]
+    assert payloads == [{"vrfNames": ["ansible-deployed", "ansible-msd-vrf"]}]
 
 
 def test_vrf_workflow_coordinator_00031_build_pending_vrf_deploy_payload_for_pending_detach():
@@ -2507,12 +2505,7 @@ def test_vrf_workflow_coordinator_00031_build_pending_vrf_deploy_payload_for_pen
         _ParentStrategy(),
     )
 
-    assert payloads == [
-        {
-            "switchIds": ["SERIAL1"],
-            "vrfNames": ["ansible-msd-vrf"],
-        }
-    ]
+    assert payloads == [{"vrfNames": ["ansible-msd-vrf"], "switchIds": ["SERIAL1"]}]
 
 
 def test_vrf_workflow_coordinator_00031a_build_pending_vrf_deploy_payload_for_pending_attach():
@@ -2539,12 +2532,7 @@ def test_vrf_workflow_coordinator_00031a_build_pending_vrf_deploy_payload_for_pe
         _ParentStrategy(),
     )
 
-    assert payloads == [
-        {
-            "switchIds": ["SERIAL1"],
-            "vrfNames": ["ansible-msd-vrf"],
-        }
-    ]
+    assert payloads == [{"vrfNames": ["ansible-msd-vrf"], "switchIds": ["SERIAL1"]}]
 
 
 def test_vrf_workflow_coordinator_00032_pending_detach_deploy_payload_honors_deploy_false():
@@ -2573,18 +2561,18 @@ def test_vrf_workflow_coordinator_00032_pending_detach_deploy_payload_honors_dep
     assert payloads == []
 
 
-def test_vrf_workflow_coordinator_00040_build_vrf_level_deploy_payload():
+def test_vrf_workflow_coordinator_00040_resource_scope_groups_names_by_switch_ids():
     """
     # Summary
 
-    Verify deploy_type=vrf omits switchIds even when attachment changes
-    provide affected switch IDs.
+    Verify resource scope groups VRFs by their exact target switches.
     """
     coordinator = VrfWorkflowCoordinator.__new__(VrfWorkflowCoordinator)
+    coordinator.config_actions = ConfigActions(save=False, deploy=True, type="resource", provided=True)
     payloads = coordinator._build_deploy_payloads(
         [
-            {"vrf_name": "ansible-switch-scope", "deploy_type": "switch"},
-            {"vrf_name": "ansible-vrf-scope", "deploy_type": "vrf"},
+            {"vrf_name": "ansible-switch-scope"},
+            {"vrf_name": "ansible-vrf-scope"},
         ],
         {
             "ansible-switch-scope": {"SERIAL1"},
@@ -2593,30 +2581,51 @@ def test_vrf_workflow_coordinator_00040_build_vrf_level_deploy_payload():
     )
 
     assert payloads == [
-        {
-            "switchIds": ["SERIAL1"],
-            "vrfNames": ["ansible-switch-scope"],
-        },
-        {
-            "vrfNames": ["ansible-vrf-scope"],
-        },
+        {"vrfNames": ["ansible-switch-scope"], "switchIds": ["SERIAL1"]},
+        {"vrfNames": ["ansible-vrf-scope"], "switchIds": ["SERIAL2"]},
     ]
 
 
-def test_vrf_workflow_coordinator_00045_build_switch_level_deploy_payload_batches_by_switch_set():
+def test_vrf_msd_parent_resource_scope_includes_attached_switch_targets():
+    strategy = MultisiteParentVrfStrategy(fabric_name="MSD", fabric_data={"members": []})
+    coordinator = VrfWorkflowCoordinator(
+        module=_Module({"fabric_name": "MSD", "state": "merged", "config": []}),
+        strategy=strategy,
+    )
+    coordinator.config_actions = ConfigActions(save=False, deploy=True, type="resource", provided=False)
+
+    payloads = coordinator._build_deploy_payloads([{"vrf_name": "BLUE"}], {"BLUE": {"SERIAL1", "SERIAL2"}})
+
+    assert payloads == [{"vrfNames": ["BLUE"], "switchIds": ["SERIAL1", "SERIAL2"]}]
+
+
+def test_vrf_msd_parent_resource_scope_without_attachments_keeps_name_scope():
+    strategy = MultisiteParentVrfStrategy(fabric_name="MSD", fabric_data={"members": []})
+    coordinator = VrfWorkflowCoordinator(
+        module=_Module({"fabric_name": "MSD", "state": "merged", "config": []}),
+        strategy=strategy,
+    )
+    coordinator.config_actions = ConfigActions(save=False, deploy=True, type="resource", provided=False)
+
+    payloads = coordinator._build_deploy_payloads([{"vrf_name": "BLUE"}], {"BLUE": set()})
+
+    assert payloads == [{"vrfNames": ["BLUE"]}]
+
+
+def test_vrf_workflow_coordinator_00045_build_switch_scope_deploy_payload_unions_switch_ids():
     """
     # Summary
 
-    Verify switch-level deploy payloads batch VRFs that share the same switch
-    set instead of emitting one deploy request per VRF.
+    Verify switch-level deploy payloads target the union of affected switches.
     """
     coordinator = VrfWorkflowCoordinator.__new__(VrfWorkflowCoordinator)
+    coordinator.config_actions = ConfigActions(save=False, deploy=True, type="switch", provided=True)
     payloads = coordinator._build_deploy_payloads(
         [
-            {"vrf_name": "ansible-vrf-a", "deploy_type": "switch"},
-            {"vrf_name": "ansible-vrf-b", "deploy_type": "switch"},
-            {"vrf_name": "ansible-vrf-c", "deploy_type": "switch"},
-            {"vrf_name": "ansible-vrf-d", "deploy_type": "vrf"},
+            {"vrf_name": "ansible-vrf-a"},
+            {"vrf_name": "ansible-vrf-b"},
+            {"vrf_name": "ansible-vrf-c"},
+            {"vrf_name": "ansible-vrf-d"},
         ],
         {
             "ansible-vrf-a": {"SERIAL1", "SERIAL2"},
@@ -2626,19 +2635,7 @@ def test_vrf_workflow_coordinator_00045_build_switch_level_deploy_payload_batche
         },
     )
 
-    assert payloads == [
-        {
-            "switchIds": ["SERIAL1", "SERIAL2"],
-            "vrfNames": ["ansible-vrf-a", "ansible-vrf-b"],
-        },
-        {
-            "switchIds": ["SERIAL3"],
-            "vrfNames": ["ansible-vrf-c"],
-        },
-        {
-            "vrfNames": ["ansible-vrf-d"],
-        },
-    ]
+    assert payloads == [{"switchIds": ["SERIAL1", "SERIAL2", "SERIAL3", "SERIAL4"]}]
 
 
 def test_vrf_workflow_coordinator_00050_deleted_ignores_child_fabric_config():
@@ -2795,7 +2792,6 @@ def test_vrf_workflow_coordinator_00070_deleted_deploys_before_delete():
             {
                 "vrf_name": "ansible-msd-vrf",
                 "deploy": False,
-                "deploy_type": "vrf",
             }
         ],
     }
@@ -2812,12 +2808,12 @@ def test_vrf_workflow_coordinator_00070_deleted_deploys_before_delete():
 
     def deploy(_args, _strategy, payload):
         call_order.append("deploy")
-        assert payload == {"vrfNames": ["ansible-msd-vrf"]}
+        assert payload == {"vrfNames": ["ansible-msd-vrf"], "switchIds": ["SERIAL1"]}
         return {}
 
-    def wait(_args, _strategy, vrf_names=None):
+    def wait(_args, _strategy, vrf_names):
         call_order.append("wait")
-        assert vrf_names is None
+        assert vrf_names == ["ansible-msd-vrf"]
 
     def delete(_args, strategy=None):
         call_order.append("delete")
@@ -2947,8 +2943,8 @@ def test_vrf_workflow_coordinator_00075_deleted_empty_config_deletes_state_machi
     def detach(args, _strategy, vrf_names=None):
         call_order.append("detach")
         assert args["config"] == [
-            {"vrf_name": "ansible-msd-a", "deploy_type": "vrf"},
-            {"vrf_name": "ansible-msd-b", "deploy_type": "vrf"},
+            {"vrf_name": "ansible-msd-a"},
+            {"vrf_name": "ansible-msd-b"},
         ]
         assert module_args["config"] == []
         assert vrf_names == ["ansible-msd-a", "ansible-msd-b"]
@@ -3076,6 +3072,7 @@ def test_vrf_workflow_coordinator_00080_overridden_deploys_omitted_detach_before
         call_order.append("deploy")
         assert payload == {
             "vrfNames": ["ansible-delete-vrf"],
+            "switchIds": ["SERIAL1"],
         }
         return {}
 
@@ -3187,12 +3184,7 @@ def test_vrf_workflow_coordinator_overridden_omitted_delete_keeps_switch_scope_o
         ],
     )
 
-    assert deploy_payloads == [
-        {
-            "switchIds": ["SERIAL1"],
-            "vrfNames": ["ansible-delete-vrf"],
-        }
-    ]
+    assert deploy_payloads == [{"vrfNames": ["ansible-delete-vrf"], "switchIds": ["SERIAL1"]}]
     assert traces == [{"deploy_targets": {"ansible-delete-vrf": {"SERIAL1"}}}, {}]
 
 
@@ -3204,7 +3196,6 @@ def test_vrf_workflow_coordinator_check_mode_deleted_skips_deploy_and_wait():
         "config": [
             {
                 "vrf_name": "ansible-msd-vrf",
-                "deploy_type": "vrf",
             }
         ],
     }
@@ -3253,71 +3244,7 @@ def test_vrf_workflow_coordinator_check_mode_deleted_skips_deploy_and_wait():
 
     assert call_order == ["detach", "delete"]
     assert result["changed"] is True
-    assert result["check_mode_deploy_payloads"] == [{"vrfNames": ["ansible-msd-vrf"]}]
-
-
-def test_vrf_workflow_coordinator_deleted_deploys_pending_vrfs_before_delete():
-    module_args = {
-        "fabric_name": "MCFG_C",
-        "state": "deleted",
-        "config": [],
-        "timeout": 30,
-    }
-    coordinator = VrfWorkflowCoordinator(
-        module=_Module(dict(module_args)),
-        strategy=_McfgParentStrategy(),
-    )
-    call_order = []
-
-    class FakeVrf:
-        def to_config(self):
-            return {
-                "vrf_name": "ansible-nd-vrf-mcfg-merged",
-                "vrf_status": "pending",
-            }
-
-    def deploy(args, strategy, payload):
-        call_order.append("deploy")
-        assert args == module_args
-        assert strategy.fabric_name == "MCFG_C"
-        assert payload == {"vrfNames": ["ansible-nd-vrf-mcfg-merged"]}
-        return {"changed": True, "failed": False}
-
-    def wait(args, strategy, vrf_names):
-        call_order.append("wait")
-        assert args == module_args
-        assert strategy.fabric_name == "MCFG_C"
-        assert vrf_names == ["ansible-nd-vrf-mcfg-merged"]
-
-    object.__setattr__(coordinator, "_deploy_vrf_attachments", deploy)
-    object.__setattr__(coordinator, "_wait_for_vrfs_delete_ready", wait)
-
-    traces = coordinator._vrf_state_machine()._deploy_pending_vrfs_before_delete(
-        module_args,
-        _McfgParentStrategy(),
-        [FakeVrf()],
-        ["ansible-nd-vrf-mcfg-merged"],
-    )
-
-    assert call_order == ["deploy", "wait"]
-    assert traces == [{"changed": True, "failed": False}]
-
-
-def test_vrf_workflow_coordinator_delete_all_parent_cleanup_uses_vrf_deploy_scope():
-    coordinator = VrfWorkflowCoordinator(
-        module=_Module({"fabric_name": "MCFG_C", "state": "deleted", "config": []}),
-        strategy=_McfgParentStrategy(),
-    )
-
-    config = coordinator._vrf_state_machine()._delete_all_generated_config(
-        "ansible-nd-vrf-mcfg-merged",
-        _McfgParentStrategy(),
-    )
-
-    assert config == {
-        "vrf_name": "ansible-nd-vrf-mcfg-merged",
-        "deploy_type": "vrf",
-    }
+    assert result["check_mode_deploy_payloads"] == [{"vrfNames": ["ansible-msd-vrf"], "switchIds": ["SERIAL1"]}]
 
 
 def test_vrf_workflow_coordinator_mcfg_parent_uses_manage_deploy_endpoint():
@@ -3328,6 +3255,69 @@ def test_vrf_workflow_coordinator_mcfg_parent_uses_manage_deploy_endpoint():
     endpoint = strategy.vrf_actions_deploy_post_cls()(fabric_name="MCFG_C")
 
     assert endpoint.path == "/api/v1/oneManage/manage/fabrics/MCFG_C/vrfActions/deploy"
+
+
+@pytest.mark.parametrize(
+    "strategy,expected_path",
+    [
+        (
+            StandaloneVrfStrategy(fabric_name="AK-VXLAN", fabric_data={"managementType": "vxlanIbgp"}),
+            "/api/v1/manage/fabrics/AK-VXLAN/switchActions/deploy?forceShowRun=false",
+        ),
+        (
+            MultisiteParentVrfStrategy(fabric_name="MSD_FAB", fabric_data={"managementType": "vxlanIbgp"}),
+            "/api/v1/manage/fabrics/MSD_FAB/switchActions/deploy?forceShowRun=false",
+        ),
+        (
+            MulticlusterParentVrfStrategy(fabric_name="MCFG_FAB", fabric_data={"managementType": "vxlanIbgp"}),
+            "/api/v1/oneManage/manage/fabrics/MCFG_FAB/switchActions/deploy?forceShowRun=false",
+        ),
+    ],
+)
+def test_vrf_switch_scope_uses_switch_actions_endpoint(strategy, expected_path):
+    class Coordinator:
+        def __init__(self):
+            self.requests = []
+
+        def _new_vrf_orchestrator(self, _module_args, _strategy):
+            coordinator = self
+
+            class FakeOrchestrator:
+                def _make_endpoint(self, endpoint_cls):
+                    endpoint = endpoint_cls()
+                    endpoint.fabric_name = strategy.fabric_name
+                    strategy.configure_endpoint(endpoint)
+                    return endpoint
+
+                def _request(self, **kwargs):
+                    coordinator.requests.append(kwargs)
+                    return {"status": "accepted"}
+
+            return FakeOrchestrator(), object()
+
+        def _finalize_api_trace(self, _results):
+            return {"changed": True, "failed": False}
+
+        def _trace(self, _event, **_details):
+            pass
+
+    coordinator = Coordinator()
+    manager = VrfAttachmentManager(coordinator)
+
+    manager.deploy_vrf_switches(
+        {"config": []},
+        strategy,
+        {"switchIds": ["983U3ECVGVA", "96TF3333WAO"]},
+    )
+
+    assert coordinator.requests == [
+        {
+            "path": expected_path,
+            "verb": HttpVerbEnum.POST,
+            "data": {"switchIds": ["983U3ECVGVA", "96TF3333WAO"]},
+            "operation_type": OperationType.UPDATE,
+        }
+    ]
 
 
 def test_vrf_workflow_coordinator_check_mode_attachment_phase_returns_planned_payload():
