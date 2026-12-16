@@ -41,6 +41,9 @@
     - name: Pre-test setup (capture initial modes, restore to normal)
       ansible.builtin.include_tasks: setup.yaml
 
+    - name: Run nd_maintenance_mode gathered state tests
+      ansible.builtin.include_tasks: gathered.yaml
+
     - name: Run nd_maintenance_mode merged state tests
       ansible.builtin.include_tasks: merged.yaml
   always:

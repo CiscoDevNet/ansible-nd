@@ -265,11 +265,15 @@ def test_maintenance_mode_model_00090() -> None:
     """
     spec = MaintenanceModeModel.get_argument_spec()
     assert spec["fabric_name"] == {"type": "str", "required": True}
-    assert spec["state"] == {"type": "str", "default": "merged", "choices": ["merged"]}
+    assert spec["state"] == {
+        "type": "str",
+        "default": "merged",
+        "choices": ["merged", "gathered"],
+    }
 
     config = spec["config"]
     assert config["type"] == "dict"
-    assert config["required"] is True
+    assert config["required"] is False
 
     opts = config["options"]
     assert opts["mode"] == {"type": "str", "required": True, "choices": ["maintenance", "normal"]}
@@ -337,3 +341,35 @@ def test_maintenance_mode_switch_model_00010() -> None:
         from_alias = MaintenanceModeSwitchModel.model_validate({"switchIp": "192.168.12.131"})
     assert from_field.switch_ip == "192.168.12.131"
     assert from_alias.switch_ip == "192.168.12.131"
+
+
+@pytest.mark.parametrize(
+    ("switch_modes", "expected"),
+    [
+        (
+            {
+                "192.0.2.20": "normal",
+                "192.0.2.11": "maintenance",
+                "192.0.2.10": "normal",
+                "192.0.2.12": "unsupported",
+            },
+            [
+                {
+                    "mode": "normal",
+                    "switches": [
+                        {"switch_ip": "192.0.2.10"},
+                        {"switch_ip": "192.0.2.20"},
+                    ],
+                },
+                {"mode": "maintenance", "switches": [{"switch_ip": "192.0.2.11"}]},
+            ],
+        ),
+        ({}, []),
+    ],
+    ids=["mixed-modes", "empty-snapshot"],
+)
+def test_maintenance_mode_model_00120(switch_modes: dict, expected: list) -> None:
+    """Export one batch per supported intended mode."""
+    snapshot = MaintenanceModeModel.from_response({"switch_modes": switch_modes})
+
+    assert snapshot.to_gathered_batches() == expected
