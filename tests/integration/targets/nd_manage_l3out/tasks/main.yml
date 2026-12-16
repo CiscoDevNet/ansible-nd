@@ -42,13 +42,22 @@
 - name: Run L3Out test blocks
   block:
     - name: Run merged state tests
-      ansible.builtin.include_tasks: merged_latest_modular.yaml
+      ansible.builtin.include_tasks:
+        file: merged_latest_modular.yaml
+        apply:
+          tags: merged
       tags: merged
 
     - name: Run replaced state tests
-      ansible.builtin.include_tasks: replaced_latest_modular.yaml
+      ansible.builtin.include_tasks:
+        file: replaced_latest_modular.yaml
+        apply:
+          tags: replaced
       tags: replaced
 
     - name: Run deleted state tests
-      ansible.builtin.include_tasks: deleted_latest_modular.yaml
+      ansible.builtin.include_tasks:
+        file: deleted_latest_modular.yaml
+        apply:
+          tags: deleted
       tags: deleted
