@@ -527,9 +527,7 @@ def test_ethernet_role_reset_target_00260(monkeypatch, orchestrator_class, with_
     if fabric_type:
         context = orchestrator.fabric_context
         context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "fabricMtu": 9216}}
-        context._switch_records_by_id[SWITCH_ID].update(
-            {"fabricName": "fabric_1", "fabricType": fabric_type, "additionalData": {"platformType": "nx-os"}}
-        )
+        context._switch_records_by_id[SWITCH_ID].update({"fabricName": "fabric_1", "fabricType": fabric_type, "additionalData": {"platformType": "nx-os"}})
         policy = {"adminState": True, "mtu": 9216, "netflow": False, "policyType": "routedHost", "speed": "auto"}
     _existing(orchestrator, "routed", policy)
     _existing(orchestrator, "routed", NX_ROUTED_431, name="Ethernet1/600")

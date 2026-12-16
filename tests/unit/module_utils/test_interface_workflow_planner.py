@@ -1728,7 +1728,9 @@ def test_deleted_absent_or_default_ethernet_is_idempotent_without_summary(invent
 )
 @pytest.mark.parametrize("fabric_type", ["aimlVxlanEbgp", "aimlVxlanIbgp"])
 @pytest.mark.parametrize(("sync_status", "pending_lines"), [("outOfSync", 0), ("inSync", 3)])
-def test_deleted_ai_vxlan_default_uses_verified_role_and_plans_preview_replay(monkeypatch, fabric_type, role, mode, policy, sync_status, pending_lines) -> None:
+def test_deleted_ai_vxlan_default_uses_verified_role_and_plans_preview_replay(
+    monkeypatch, fabric_type, role, mode, policy, sync_status, pending_lines
+) -> None:
     """An exact AI default requires replay proof without planning a repeat write."""
     interface = {
         "interfaceName": "Ethernet1/1",
