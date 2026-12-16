@@ -2337,6 +2337,10 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         The reset target depends on the switch role, so the switch must be known. ``switch_id`` is the switch the caller
         resolved from the task and read ``existing_data`` from; it is used when the record omits ``switchId``, which the
         interface response schema permits. A record that names a different switch is never replayed.
+
+        A reset echo with a child subinterface still listed under it is refused (``RuntimeError``) instead of replayed: the
+        replay would deploy the parent's pending configuration underneath a configured child (PR #726 review). The cached
+        switch inventory answers this, so no request is added.
         """
         if existing_data is None:
             return False
@@ -2346,6 +2350,12 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         elif record_switch_id not in (None, switch_id):
             return False
         eligible = self._is_absent_delete_reset_target(existing_data, self._reset_mode(switch_id))
+        parent_name = existing_data.get("interfaceName")
+        if eligible and isinstance(parent_name, str) and parent_name and switch_id and self._has_blocking_child_subinterfaces(parent_name, switch_id):
+            raise RuntimeError(
+                f"Interface {parent_name} on switch {switch_id} is already at its reset default, but child subinterfaces still exist under it. "
+                "Refusing to deploy its pending configuration; remove the child subinterfaces first."
+            )
         if eligible and has_retained_reset_auto_negotiation(existing_data.get("configData") or {}):
             # Standalone Ethernet modules use this entry point rather than the
             # workflow planner for an accepted reset whose deploy is pending.
