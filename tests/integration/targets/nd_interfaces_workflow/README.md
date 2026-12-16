@@ -48,7 +48,8 @@ The target treats request counts as part of the module contract:
   every vPC resource group, so access and trunk groups do not repeat per-primary peer-lookup GETs.
 - Equal vPC names on different pairs remain independent pair-scoped resources; reciprocal peer echoes must agree.
 - A real cross-policy transition uses one destination-family PUT per interface because Nexus Dashboard does not expose a bulk transition API.
-- Unconfigured default `trunkHost` ports continue through the established bulk-create path, so ordinary access-port provisioning remains
+- Unconfigured ports at their switch-role default (`trunkHost` on a leaf or ToR, `routedHost` on a spine or border switch) continue
+  through the established bulk-create path, so ordinary access-port provisioning remains
   one bulk request per switch rather than one PUT per interface.
 - Compatible physical resets, logical removals, and deployments remain consolidated. The live Ethernet delete scenario asserts that two
   opposite-family deletes on one switch share one logical normalize group and send no deployment when deployment is disabled. ND 4.3.1
@@ -101,8 +102,8 @@ Resource snapshot scope remains state-aware:
   targets.
 - Target records include `policy_type`. Cross-policy transitions and policy-independent deletes therefore show the actual source policy
   in `before` and the destination or normalized policy in `after`.
-- Logical deletion removes the requested identity from `after`. Physical NX-OS Ethernet deletion keeps the requested identity in
-  `after` with the normalized default `trunkHost` policy; IOS-XE routed deletion keeps it with defaults-only `iosXeRoutedHost` intent.
+- Logical deletion removes the requested identity from `after`. Physical Ethernet deletion keeps the requested identity in
+  `after` with the defaults-only policy for its switch role: `trunkHost` or `routedHost` on NX-OS, `iosXeTrunkHost` or `iosXeRoutedHost` on IOS-XE.
 - Port-channel and vPC members remain nested in their requested aggregate-interface policy; unrelated Ethernet-family records are not
   added.
 - Full-family debug projection and compact operation deltas are derived in memory and require no additional controller GETs.
@@ -269,7 +270,7 @@ declared IOS-XE test inventory.
 
 Configured `ethernet_routed` cases use the standalone module's outer network-OS discriminator. The checked-in live matrix covers NX-OS
 `routedHost`, including derived `policy_type`, all controller-object-independent policy fields, guarded optional NetFlow/QoS/PFC fields,
-and reset to the default `trunkHost` policy. IOS-XE `iosXeRoutedHost` needs a separately declared IOS-XE switch and free interface and is
+and reset to the default policy for the switch role. IOS-XE `iosXeRoutedHost` needs a separately declared IOS-XE switch and free interface and is
 not inferred from the NX-OS fabric mappings.
 
 Configured `ethernet_dot1q_tunnel_host` cases are NX-OS-only (`network_os_type: nx-os`, `policy_type: dot1qTunnelHost`).
@@ -280,7 +281,7 @@ and cross-class mixed units as rejection cases. Each variant cleans its exact re
 Link-up debounce, FEC off, and referenced NetFlow/QoS/PFC fields retain the explicit optional prerequisites documented
 above (`linkup_debounce_supported`, `fec_off_supported`, `l2_netflow_monitor_exists`, `netflow_sampler_supported`,
 `qos_policy_exists`, `queuing_policy_exists`, `pfc_supported`); they are not enabled for live use by adding this family.
-Physical deletion is verified as reset to the default `trunkHost` policy. This definition does not claim live qualification
+Physical deletion is verified as reset to the default policy for the switch role. This definition does not claim live qualification
 on a particular controller release or switch platform; the separate standalone dot1q target remains available.
 
 Configured `port_channel_dot1q_tunnel_host` and `vpc_dot1q_tunnel` cases are also NX-OS-only. Their parent policies are
