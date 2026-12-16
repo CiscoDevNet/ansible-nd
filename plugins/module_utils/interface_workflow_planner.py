@@ -2219,6 +2219,17 @@ class InterfaceWorkflowPlanner:
         for item in resource.operations.deletes:
             yield "delete", item
 
+    @classmethod
+    def _iter_declared_operations(cls, resource: InterfaceResourcePlan) -> Iterable[tuple[str, NDBaseModel]]:
+        """Yield every operation plus each requested delete that is already at its role default.
+
+        A deploy-only delete sends no reset write, so it is absent from the mutation schedule, but it is still a declared delete of
+        that port. Conflict detection must see it, or the same task could reset-deploy a port and give it a child or a new owner.
+        """
+        yield from cls._iter_operations(resource)
+        for item in resource.deploy_only_deletes:
+            yield "delete", item
+
     def _split_member_preparations(self, resources: list[InterfaceResourcePlan]) -> list[InterfaceResourcePlan]:
         """Split standalone conversion from the final caller member update.
 
@@ -2661,7 +2672,7 @@ class InterfaceWorkflowPlanner:
 
         actions: dict[InterfaceIdentity, list[tuple[InterfaceResourcePlan, str]]] = defaultdict(list)
         for resource in resources:
-            for action, item in self._iter_operations(resource):
+            for action, item in self._iter_declared_operations(resource):
                 actions[self._identity(resource.adapter, item)].append((resource, action))
 
         for identity, entries in actions.items():
@@ -2707,14 +2718,21 @@ class InterfaceWorkflowPlanner:
     def _planned_parent_operations(
         self,
         resources: Iterable[InterfaceResourcePlan],
+        *,
+        include_deploy_only: bool = False,
     ) -> dict[InterfaceIdentity, list[tuple[InterfaceResourcePlan, str, NDBaseModel]]]:
-        """Index mutations of physical and port-channel subinterface parents."""
+        """Index mutations of physical and port-channel subinterface parents.
+
+        `include_deploy_only` adds requested deletes already at their role default. Conflict detection wants them; ordering does not,
+        because they have no scheduled operation.
+        """
 
         parent_writes: dict[InterfaceIdentity, list[tuple[InterfaceResourcePlan, str, NDBaseModel]]] = defaultdict(list)
+        iter_operations = self._iter_declared_operations if include_deploy_only else self._iter_operations
         for resource in resources:
             if not resource.adapter.safety.guards_child_subinterfaces:
                 continue
-            for action, item in self._iter_operations(resource):
+            for action, item in iter_operations(resource):
                 switch_id = self.fabric_context.get_switch_id(getattr(item, "switch_ip"))
                 parent_identity = InterfaceIdentity("switch", (switch_id,), getattr(item, "interface_name").lower())
                 parent_writes[parent_identity].append((resource, action, item))
@@ -2758,7 +2776,7 @@ class InterfaceWorkflowPlanner:
     ) -> None:
         """Require every written subinterface to have a compatible current or planned routed parent."""
         inventory = self._inventory()
-        planned_parents = self._planned_parent_operations(resources)
+        planned_parents = self._planned_parent_operations(resources, include_deploy_only=True)
         for resource in resources:
             if resource.adapter.ownership_domain != "subinterface":
                 continue
@@ -3196,7 +3214,7 @@ class InterfaceWorkflowPlanner:
         inventory = self._inventory()
         for resource in resources:
             if resource.adapter.ownership_domain == "ethernet":
-                for action, item in self._iter_operations(resource):
+                for action, item in self._iter_declared_operations(resource):
                     ethernet_actions[self._identity(resource.adapter, item)].append((resource, action, item))
         for resource in resources:
             for claim in self._aggregate_member_claims(resource):

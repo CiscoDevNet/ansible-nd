@@ -283,7 +283,8 @@ notes:
   (V(routedHost) on NX-OS or V(iosXeRoutedHost) on IOS-XE). AI fabric defaults are described below.
 - A port that already has its role default needs no reset. With O(config_actions.deploy=true), the workflow deploys it only when the
   controller's preview for that exact port reports pending configuration. The fabric-link, port-channel membership, and child-subinterface
-  checks still apply.
+  checks still apply. As with standalone Ethernet modules, this deploy applies all configuration pending on the named port, including
+  a description update staged there by another task or operator. The deploy scope is limited to that port.
 - An unconfigured physical interface at its switch-role default retains the ordinary bulk-create path and is never converted into a
   per-interface transition, preserving the workflow's scale advantage.
 - Interface inventory and safety data must be complete and internally consistent before planning or mutation; incomplete or

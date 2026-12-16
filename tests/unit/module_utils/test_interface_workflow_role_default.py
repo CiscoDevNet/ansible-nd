@@ -24,6 +24,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset i
 from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters import InterfaceWorkflowValidationError
 from ansible_collections.cisco.nd.plugins.module_utils.interface_observed_satisfaction import observed_satisfaction
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_coordinator import InterfaceWorkflowCoordinator
+from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_planner import InterfaceWorkflowConflictError
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_base import EthernetBaseOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.tests.unit.module_utils.test_ethernet_role_reset_target import NX_ROUTED_421, NX_ROUTED_431
@@ -542,3 +543,104 @@ def test_ai_ibgp_reset_rejects_unverified_custom_defaults(role, overrides, messa
         ai_ebgp_reset_target(context, SWITCH_ID)
 
     assert not recorder.calls
+
+
+def _default_parent_plan(extra_resource: dict):
+    """Plan a delete of `Ethernet1/60`, a defaults-only routed port on a spine, together with `extra_resource`."""
+    parent = _row("routed", NX_ROUTED_431)
+    parent["operData"] = {"mode": "routed"}
+    planner, recorder, resources = _routed_plan([parent], [NAME])
+    return planner, recorder, [*resources, extra_resource]
+
+
+def test_interface_workflow_role_default_00220() -> None:
+    """
+    # Summary
+
+    Verify a task cannot finish the reset of a routed parent already at its role default and create a subinterface on that parent
+    (PR #726 review).
+
+    ## Test
+
+    - `Ethernet1/60` is a defaults-only routed port on a spine
+    - One task deletes the parent and merges `Ethernet1/60.110`
+    - Planning fails with `subinterface_parent_prerequisite` naming both resources; only the inventory GET was sent
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    - InterfaceWorkflowPlanner._find_subinterface_parent_prerequisite_conflicts
+    """
+    child = {"switch_ip": SWITCH_IP, "interface_name": f"{NAME}.110", "config_data": {"network_os": {"policy": {"vlan_id": 110}}}}
+    planner, recorder, resources = _default_parent_plan({"type": "subinterface_managed", "state": "merged", "config": [child]})
+
+    with pytest.raises(InterfaceWorkflowConflictError) as exc_info:
+        planner.plan(resources)
+
+    conflicts = [conflict for conflict in exc_info.value.conflicts if conflict.code == "subinterface_parent_prerequisite"]
+    assert len(conflicts) == 1
+    assert conflicts[0].resource_indices == (0, 1)
+    assert "the same workflow deletes the parent" in conflicts[0].message
+    assert len(recorder.calls) == 1
+
+
+def test_interface_workflow_role_default_00230() -> None:
+    """
+    # Summary
+
+    Verify a task cannot finish the reset of a port already at its role default and claim that port for a new routed port-channel
+    (PR #726 review).
+
+    ## Test
+
+    - `Ethernet1/60` is a defaults-only routed port on a spine
+    - One task deletes the port and merges a routed `port-channel10` whose only member is that port
+    - Planning fails with `ethernet_member_collision` naming both resources; only the inventory GET was sent
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    - InterfaceWorkflowPlanner._find_member_conflicts
+    """
+    port_channel = {
+        "switch_ip": SWITCH_IP,
+        "interface_name": "port-channel10",
+        "config_data": {"network_os": {"network_os_type": "nx-os", "policy": {"policy_type": "l3Po", "ports": [NAME], "port_channel_mode": "active"}}},
+    }
+    planner, recorder, resources = _default_parent_plan({"type": "port_channel_routed", "state": "merged", "config": [port_channel]})
+
+    with pytest.raises(InterfaceWorkflowConflictError) as exc_info:
+        planner.plan(resources)
+
+    conflicts = [conflict for conflict in exc_info.value.conflicts if conflict.code == "ethernet_member_collision"]
+    assert len(conflicts) == 1
+    assert conflicts[0].resource_indices == (0, 1)
+    assert len(recorder.calls) == 1
+
+
+def test_interface_workflow_role_default_00240() -> None:
+    """
+    # Summary
+
+    Verify the conflict checks leave an isolated replay alone: an unrelated subinterface in the same task does not turn a deploy-only
+    delete into a conflict or a scheduled mutation.
+
+    ## Test
+
+    - `Ethernet1/60` and `Ethernet1/61` are defaults-only routed ports on a spine
+    - One task deletes `Ethernet1/60` and merges `Ethernet1/61.110`
+    - Planning succeeds; the only mutation is the child create and `Ethernet1/60` stays a deploy-only delete
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    """
+    other = _named_row("Ethernet1/61", "routed", NX_ROUTED_431)
+    other["operData"] = {"mode": "routed"}
+    child = {"switch_ip": SWITCH_IP, "interface_name": "Ethernet1/61.110", "config_data": {"network_os": {"policy": {"vlan_id": 110}}}}
+    planner, _recorder, resources = _routed_plan([_row("routed", NX_ROUTED_431), other], [NAME])
+
+    plan = planner.plan([*resources, {"type": "subinterface_managed", "state": "merged", "config": [child]}])
+
+    assert plan.mutation_count == 1
+    assert [model.interface_name for model in plan.resources[0].deploy_only_deletes] == [NAME]

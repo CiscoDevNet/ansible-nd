@@ -187,12 +187,32 @@
       }}.
   when: nd_iw_raw_verify_mode == 'present'
 
+- name: Resolve the reset default of every fabric switch
+  ansible.builtin.include_tasks: "{{ role_path }}/tests/common/resolve_switch_roles.yaml"
+  when: nd_iw_raw_verify_mode == 'absent'
+
 - name: Verify raw controller inventory no longer contains deleted managed intent
   vars:
-    # Physical trunk interfaces remain in inventory as normalized trunkHost
-    # records. Their test description fingerprint must disappear instead.
+    # A deleted physical Ethernet interface stays in inventory at the default policy for its switch role (issue #723): a routed host
+    # on a routed-default role, a trunk host elsewhere. A key carrying that default cannot disappear, so only the other policy keys
+    # are required to be absent. The test description fingerprint must disappear in every case.
+    nd_iw_raw_routed_switch_key: >-
+      ^({{ nd_iw_reset_routed_switch_ids | map('regex_escape') | join('|') }})\|
     nd_iw_raw_absence_policy_keys: >-
-      {{ nd_iw_raw_expected_policy_keys | reject('search', '\\|trunkHost$') | list }}
+      {{
+        (
+          nd_iw_raw_expected_policy_keys
+          | select('match', nd_iw_raw_routed_switch_key)
+          | reject('search', '\|(routedHost|iosXeRoutedHost)$')
+          | list
+        )
+        + (
+          nd_iw_raw_expected_policy_keys
+          | reject('match', nd_iw_raw_routed_switch_key)
+          | reject('search', '\|(trunkHost|iosXeTrunkHost)$')
+          | list
+        )
+      }}
   ansible.builtin.assert:
     that:
       - nd_iw_raw_absence_policy_keys | intersect(nd_iw_raw_observed_policy_keys) | length == 0
