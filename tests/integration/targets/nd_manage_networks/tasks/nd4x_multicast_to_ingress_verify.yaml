@@ -1,0 +1,94 @@
+---
+- name: Predict, apply and repeat the Network update without deployment
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_networks
+    state: "{{ nd4x_transition_state }}"
+    common_args: "{{ nd4x_network_common_args }}"
+    config: "{{ lookup('ansible.builtin.template', 'nd_network_conf.j2', template_vars={'network_conf': nd4x_transition_updates}) | from_yaml }}"
+    check_mode_queries: "{{ nd4x_network_snapshots }}"
+    expected: "{{ nd4x_network_expected_change }}"
+  register: nd4x_transition_result
+
+- name: Initialize the apply request ledger
+  ansible.builtin.set_fact:
+    nd4x_transition_writes: []
+
+- name: Collect the apply writes from every scope
+  ansible.builtin.set_fact:
+    nd4x_transition_writes: >-
+      {{ nd4x_transition_writes + (item.api_verbs | zip(item.api_paths, item.api_payload, item.api_response)
+                                   | rejectattr('0', 'equalto', 'GET') | list) }}
+  vars:
+    nd4x_transition_apply: "{{ nd4x_transition_result.first_run_result }}"
+  loop: "{{ [nd4x_transition_apply.parent_fabric | default(nd4x_transition_apply)] + (nd4x_transition_apply.child_fabrics | default([])) }}"
+  loop_control:
+    label: "{{ item.fabric_name | default(nd4x_network_fabric) }}"
+
+- name: Require exactly one Network PUT at each expected path
+  ansible.builtin.assert:
+    that:
+      - nd4x_transition_writes | map(attribute='1') | sort == nd4x_transition_rows | map(attribute='path') | sort
+      - nd4x_transition_writes | map(attribute='0') | unique | list == ['PUT']
+
+- name: Check each PUT for correct ownership and multicast omission or retention
+  ansible.builtin.assert:
+    that:
+      - item[3].RETURN_CODE | int == 204
+      - item[1] == '/api/v1/manage/fabrics/' ~ (item[2].fabricName | urlencode) ~ '/networks/' ~ item[2].networkName
+      - item[2].networkName == nd4x_transition_expected.name
+      - "'enableIr' not in nd4x_transition_typed"
+      - "'enableIR' not in nd4x_transition_template"
+      - (nd4x_transition_group_key in nd4x_transition_wire_group) == (nd4x_transition_expected.group is defined)
+      - nd4x_transition_wire_group.get(nd4x_transition_group_key) == (nd4x_transition_expected.group | default(None))
+  vars:
+    nd4x_transition_expected: "{{ nd4x_transition_rows | selectattr('path', 'equalto', item[1]) | first }}"
+    nd4x_transition_typed: "{{ item[2].l2Data.fabricData | default({}) }}"
+    nd4x_transition_template: "{{ item[2].networkTemplateConfig | default({}) }}"
+    nd4x_transition_wire_group: "{{ nd4x_transition_template if nd4x_transition_expected.role is defined else nd4x_transition_typed }}"
+    nd4x_transition_group_key: "{{ 'mcastGroup' if nd4x_transition_expected.role is defined else 'multicastGroup' }}"
+  loop: "{{ nd4x_transition_writes }}"
+  loop_control:
+    label: "{{ item[1] }}"
+
+- name: Require zero PUTs or other writes in the unchanged repeat
+  ansible.builtin.assert:
+    that:
+      - nd4x_transition_repeat.changed is sameas false
+      - item.api_verbs | default([]) | difference(['GET']) | length == 0
+  vars:
+    nd4x_transition_repeat: "{{ nd4x_transition_result.second_run_result }}"
+  loop: "{{ [nd4x_transition_repeat.parent_fabric | default(nd4x_transition_repeat)] + (nd4x_transition_repeat.child_fabrics | default([])) }}"
+  loop_control:
+    label: "{{ item.fabric_name | default(nd4x_network_fabric) }}"
+
+- name: Read back each expected result after the repeat
+  cisco.nd.nd_rest:
+    path: "{{ item.path }}"
+    method: get
+  loop: "{{ nd4x_transition_readback_rows | default(nd4x_transition_rows) }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: nd4x_transition_after
+
+- name: Verify saved updates, replication mode, multicast group and primary association
+  ansible.builtin.assert:
+    that:
+      - item.status | int == 200
+      - item.current.networkName == item.item.name
+      - item.item.role is not defined or item.current.vlanNetworkType == item.item.role
+      - item.item.role is not defined or item.current.primaryNetworkId | int == nd4x_network_pvlan_primary.network_id | int
+      - item.item.vlan_name is not defined or nd4x_transition_vlan_name == item.item.vlan_name
+      - item.item.gateway is not defined or item.current.l3Data.fabricData.gatewayOnBorder is sameas item.item.gateway
+      - item.item.mode == 'parent' or nd4x_transition_flag | string | lower == ('true' if item.item.mode == 'ingress' else 'false')
+      - (nd4x_transition_group_key in nd4x_transition_readback_group) == (item.item.group is defined)
+      - nd4x_transition_readback_group.get(nd4x_transition_group_key) == (item.item.group | default(None))
+  vars:
+    nd4x_transition_vlan_name: "{{ item.current.networkTemplateConfig.vlanName if item.item.role is defined else item.current.l2Data.vlanName }}"
+    nd4x_transition_flag: >-
+      {{ item.current.networkTemplateConfig.enableIR if item.item.role is defined else item.current.l2Data.fabricData.enableIr | default(None) }}
+    nd4x_transition_readback_group: >-
+      {{ item.current.networkTemplateConfig if item.item.role is defined else item.current.l2Data.fabricData | default({}) }}
+    nd4x_transition_group_key: "{{ 'mcastGroup' if item.item.role is defined else 'multicastGroup' }}"
+  loop: "{{ nd4x_transition_after.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"

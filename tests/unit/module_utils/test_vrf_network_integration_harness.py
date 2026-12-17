@@ -440,6 +440,7 @@ def test_tag_selection_keeps_state_includes_isolated_and_cleanup_selected(resour
         ("vrf", "nd4x_fabric_features"),
         ("network", "nd4x_vxlan_parity"),
         ("network", "nd4x_enable_ir"),
+        ("network", "nd4x_multicast_to_ingress"),
         ("vrf", "nd4x_vxlan_parity"),
         ("network", "nd4x_vpc_first_attach"),
         ("vrf", "nd4x_vpc_first_attach"),
@@ -498,6 +499,7 @@ def test_fabric_feature_cases_use_valid_sparse_config_without_deploying(resource
         ("network", "vxlan_parity"),
         ("network", "enable_ir_pvlan"),
         ("network", "enable_ir_reject"),
+        ("network", "multicast_to_ingress_verify"),
         ("vrf", "vxlan_parity"),
         ("vrf", "vxlan_trm"),
         ("network", "vpc_first_attach"),
@@ -518,7 +520,10 @@ def test_parity_harness_tasks_use_nondeploying_scoped_actions(resource, case):
             action_tasks.append(task)
             assert task.args["module"] == f"cisco.nd.nd_manage_{resource}s"
             assert task.args["common_args"] == "{{ nd4x_" + resource + "_common_args }}"
-            assert task.args["state"] in {"merged", "replaced", "staged"}
+            if case == "multicast_to_ingress_verify":
+                assert task.args["state"] == "{{ nd4x_transition_state }}"
+            else:
+                assert task.args["state"] in {"merged", "replaced", "staged"}
             assert "check_mode_queries" in task.args
             assert task.args.get("module_args", {}) == ({"staged_attachment_scope": "listed"} if task.args["state"] == "staged" else {})
         elif task.action == "cisco.nd.nd_rest":
@@ -618,6 +623,72 @@ def test_enable_ir_regular_harness_requires_wire_omission_and_keeps_multicast_gr
     }
     variables.update(item=item, nd4x_ir_modes={"UNIT_CHILD": mode}, nd4x_ir_multicast_group="239.1.1.37", **test["vars"])
     assert assert_conditions(test["ansible.builtin.assert"]["that"], variables) is accepted
+
+
+@pytest.mark.parametrize(
+    ("role", "mode", "fields", "accepted"),
+    [
+        (None, "ingress", {}, True),
+        (None, "ingress", {"multicastGroup": "239.1.1.37"}, False),
+        (None, "multicast", {"multicastGroup": "239.1.1.38"}, True),
+        (None, "multicast", {"multicastGroup": "239.1.1.37"}, False),
+        ("privateSecondaryCommunity", "ingress", {}, True),
+        ("privateSecondaryCommunity", "ingress", {"mcastGroup": "239.1.1.37"}, False),
+        ("privateSecondaryIsolated", "ingress", {}, True),
+        ("privateSecondaryIsolated", "ingress", {"enableIR": "true"}, False),
+    ],
+)
+def test_multicast_transition_harness_checks_the_group_and_flag_in_each_put(role, mode, fields, accepted):
+    target, _variables, _templar = fixture_context("network", "standalone", "4.3.1")
+    tasks = load_fixture_yaml(target / "tasks/nd4x_multicast_to_ingress_verify.yaml")
+    task = next(task for task in tasks if task["name"].startswith("Check each PUT"))
+    path = "/api/v1/manage/fabrics/FAB/networks/NET"
+    expected = {"name": "NET", "path": path, "mode": mode}
+    payload = {"fabricName": "FAB", "networkName": "NET"}
+    if role:
+        expected["role"] = role
+        payload["networkTemplateConfig"] = fields
+    else:
+        payload["l2Data"] = {"fabricData": fields}
+    if mode == "multicast":
+        expected["group"] = "239.1.1.38"
+    variables = {"item": ["PUT", path, payload, {"RETURN_CODE": 204}], "nd4x_transition_rows": [expected], **task["vars"]}
+    assert assert_conditions(task["ansible.builtin.assert"]["that"], variables) is accepted
+
+
+@pytest.mark.parametrize(("verbs", "changed", "accepted"), [(["GET"], False, True), (["GET", "PUT"], False, False), (["GET"], True, False)])
+def test_multicast_transition_harness_requires_no_writes_on_repeat(verbs, changed, accepted):
+    target, _variables, _templar = fixture_context("network", "standalone", "4.3.1")
+    tasks = load_fixture_yaml(target / "tasks/nd4x_multicast_to_ingress_verify.yaml")
+    task = next(task for task in tasks if task["name"].startswith("Require zero PUTs"))
+    variables = {"item": {"api_verbs": verbs}, "nd4x_transition_result": {"second_run_result": {"changed": changed}}, **task["vars"]}
+    assert assert_conditions(task["ansible.builtin.assert"]["that"], variables) is accepted
+
+
+@pytest.mark.parametrize("role", [None, "privateSecondaryIsolated"])
+@pytest.mark.parametrize(("saved_fields", "accepted"), [({}, True), ({"group": None}, False), ({"group": "239.1.1.37"}, False)])
+def test_multicast_transition_harness_requires_group_key_absent_in_ingress_readback(role, saved_fields, accepted):
+    target, _variables, _templar = fixture_context("network", "standalone", "4.3.1")
+    tasks = load_fixture_yaml(target / "tasks/nd4x_multicast_to_ingress_verify.yaml")
+    task = next(task for task in tasks if task["name"].startswith("Verify saved updates"))
+    expected = {"name": "NET", "mode": "ingress"}
+    current = {"networkName": "NET"}
+    if role:
+        expected["role"] = role
+        current.update(vlanNetworkType=role, primaryNetworkId=30101, networkTemplateConfig={"enableIR": "true"})
+        if "group" in saved_fields:
+            current["networkTemplateConfig"]["mcastGroup"] = saved_fields["group"]
+    else:
+        fabric = {"enableIr": True}
+        if "group" in saved_fields:
+            fabric["multicastGroup"] = saved_fields["group"]
+        current["l2Data"] = {"fabricData": fabric}
+    variables = {
+        "item": {"item": expected, "current": current, "status": 200},
+        "nd4x_network_pvlan_primary": {"network_id": 30101},
+        **task["vars"],
+    }
+    assert assert_conditions(task["ansible.builtin.assert"]["that"], variables) is accepted
 
 
 @pytest.mark.parametrize("resource", RESOURCES)

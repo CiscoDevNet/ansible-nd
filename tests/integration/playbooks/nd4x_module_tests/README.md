@@ -133,6 +133,28 @@ multicast pool if the default `239.1.1.37` isn't suitable. The harness does not 
 fabric settings, attach resources, or deploy. It deletes only its reserved
 definitions and verifies the original inventory afterward.
 
+### Network multicast-to-ingress transition
+
+Run `nd_manage_networks` with `--tags nd4x_multicast_to_ingress` on ND 4.3.1
+or later, with the Network PUT fix from `cebf0db8` installed. Use the same
+topology, fabric, and ID variables as above. Set
+`nd_network_harness_transition_disposable_fabrics` to the exact list of fabric
+names in scope, including the parent and both members for `msd`. All fabrics
+must have no switches, Networks, or VRFs. Start each receiving fabric in
+multicast mode; enable PVLAN on the standalone fabric.
+
+Standalone runs `merged` and `replaced` for a regular Layer 2 Network and
+community and isolated PVLANs. In `msd`, the selected child
+(`ansible_msd_child_fabric`) switches to ingress; the other member stays
+multicast. Set `nd_network_harness_transition_peer_group` if the second
+member's pool does not allow the default `239.1.1.38`.
+
+The harness verifies that the old group remains in readback after the fabric
+flip, then checks that the Network PUT omits it only on the ingress fabric.
+It verifies the saved settings, PVLAN associations, and zero PUTs on each
+unchanged repeat. It restores the original fabric settings and removes its
+fixtures without attaching resources or deploying.
+
 ### Additional vPC attachment coverage
 
 Use `--tags nd4x_vpc_first_attach` on a standalone fabric with only the two

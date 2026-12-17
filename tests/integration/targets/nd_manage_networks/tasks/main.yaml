@@ -2,7 +2,7 @@
 - name: Select the tag-driven ND 4.x harness without running the legacy suite
   ansible.builtin.set_fact:
     nd4x_network_harness_only: >-
-      {{ ansible_run_tags | default(['all']) | intersect(["nd4x","nd4x_preflight","nd4x_merged","nd4x_replaced","nd4x_gathered","nd4x_deleted","nd4x_overridden","nd4x_staged","nd4x_staged_vpc","nd4x_staged_listed","nd4x_attachments","nd4x_properties","nd4x_negative","nd4x_fabric_features","nd4x_vxlan_parity","nd4x_vpc_first_attach","nd4x_pvlan","nd4x_enable_ir"]) | length > 0 }}
+      {{ ansible_run_tags | default(['all']) | intersect(["nd4x","nd4x_preflight","nd4x_merged","nd4x_replaced","nd4x_gathered","nd4x_deleted","nd4x_overridden","nd4x_staged","nd4x_staged_vpc","nd4x_staged_listed","nd4x_attachments","nd4x_properties","nd4x_negative","nd4x_fabric_features","nd4x_vxlan_parity","nd4x_vpc_first_attach","nd4x_pvlan","nd4x_enable_ir","nd4x_multicast_to_ingress"]) | length > 0 }}
     nd4x_network_run_cases: "{{ ansible_run_tags | default(['all']) | difference(['nd4x_preflight']) | select('match', '^nd4x($|_)') | list | length > 0 }}"
     nd4x_network_run_id: "{{ nd_network_harness_run_id | default(lookup('ansible.builtin.password', '/dev/null', length=8, chars=['ascii_lowercase', 'digits'])) }}"
   tags: [always]
@@ -77,6 +77,7 @@
     - "'nd4x_staged_vpc' not in ansible_run_tags"
     - "'nd4x_staged_listed' not in ansible_run_tags"
     - "'nd4x_enable_ir' not in ansible_run_tags"
+    - "'nd4x_multicast_to_ingress' not in ansible_run_tags"
 
 - name: Run the isolated staged vPC port-clear regression
   ansible.builtin.include_tasks:
@@ -118,6 +119,14 @@
   tags: [never, nd4x_enable_ir]
   when: "'nd4x_enable_ir' in ansible_run_tags"
 
+- name: Run the isolated Network multicast-to-ingress regression
+  ansible.builtin.include_tasks:
+    file: nd4x_multicast_to_ingress.yaml
+    apply:
+      tags: [nd4x_multicast_to_ingress]
+  tags: [never, nd4x_multicast_to_ingress]
+  when: "'nd4x_multicast_to_ingress' in ansible_run_tags"
+
 - name: Run the isolated Network vPC first attachment regression
   ansible.builtin.include_tasks:
     file: nd4x_vpc_first_attach.yaml
@@ -137,6 +146,7 @@
     - "'nd4x_staged_listed' not in ansible_run_tags"
     - "'nd4x_staged_vpc' not in ansible_run_tags"
     - "'nd4x_enable_ir' not in ansible_run_tags"
+    - "'nd4x_multicast_to_ingress' not in ansible_run_tags"
   tags: [never]
   environment:
     ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"
