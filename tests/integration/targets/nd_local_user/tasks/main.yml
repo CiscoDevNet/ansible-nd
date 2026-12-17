@@ -1,1118 +1,325 @@
 # Test code for the ND modules
 # Copyright: (c) 2026, Gaspard Micol (@gmicol) <gmicol@cisco.com>
-
+#
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+---
 
-- name: Test that we have a Nexus Dashboard host, username and password
-  ansible.builtin.fail:
-    msg: 'Please define the following variables: ansible_host, ansible_user and ansible_password.'
-  when: ansible_host is not defined or ansible_user is not defined or ansible_password is not defined
+- name: Verify the Nexus Dashboard inventory is configured
+  ansible.builtin.assert:
+    that:
+      - ansible_host is defined
+      - ansible_user is defined
+      - ansible_password is defined
 
-- name: Set vars
+- name: Allocate a local-user fixture namespace for this run
   ansible.builtin.set_fact:
-    nd_info: &nd_info
-      output_level: '{{ api_key_output_level | default("debug") }}'
+    nd_user_suffix: "{{ lookup('ansible.builtin.password', '/dev/null', length=12, chars=['ascii_lowercase', 'digits']) }}"
+  no_log: true
 
-- name: Ensure local users do not exist before test starts
-  cisco.nd.nd_local_user: &clean_all_local_users
-    <<: *nd_info
-    config:
-      - login_id: ansible_local_user
-      - login_id: ansible_local_user_2
-      - login_id: ansible_local_user_3
-    state: deleted
+- name: Define fixture identities and expected values
+  ansible.builtin.set_fact:
+    nd_user_primary_id: "ansible_{{ nd_user_suffix }}_a"
+    nd_user_update_id: "ansible_{{ nd_user_suffix }}_b"
+    nd_user_replace_id: "ansible_{{ nd_user_suffix }}_c"
+    nd_user_override_id: "ansible_{{ nd_user_suffix }}_d"
+    nd_user_primary_email: "local-{{ nd_user_suffix }}@example.com"
+    nd_user_updated_email: "updated-{{ nd_user_suffix }}@example.com"
 
+- name: Define the accounts owned by this run
+  ansible.builtin.set_fact:
+    nd_user_fixture_ids: "{{ [nd_user_primary_id, nd_user_update_id, nd_user_replace_id, nd_user_override_id] }}"
 
-# --- MERGED STATE TESTS ---
-
-# MERGED STATE TESTS: CREATE
-- name: Create local users with full and minimum configuration (merged state - check mode)
-  cisco.nd.nd_local_user: &create_local_user_merged_state
-    <<: *nd_info
-    config:
-      - email: ansibleuser@example.com
-        login_id: ansible_local_user
-        first_name: Ansible first name
-        last_name: Ansible last name
-        user_password: ansibleLocalUserPassword1%Test
-        reuse_limitation: 20
-        time_interval_limitation: 10
-        security_domains:
-          - name: all
-            roles:
-              - observer
-              - support_engineer
-        remote_id_claim: ansible_remote_user
-        remote_user_authorization: true
-      - login_id: ansible_local_user_2
-        user_password: ansibleLocalUser2Password1%Test
-        security_domains:
-          - name: all
-    state: merged
-  check_mode: true
-  register: cm_merged_create_local_users
-
-- name: Create local users with full and minimum configuration (merged state - normal mode)
+- name: Gather the roster before allocating fixture accounts
   cisco.nd.nd_local_user:
-    <<: *create_local_user_merged_state
-  register: nm_merged_create_local_users
+    state: gathered
+  register: nd_user_baseline
 
-- name: Asserts for local users merged state creation tasks
+- name: Require unused fixture identities before any write or cleanup
   ansible.builtin.assert:
     that:
-      - cm_merged_create_local_users is changed
-      - cm_merged_create_local_users.after | length == 3
-      - cm_merged_create_local_users.after.0.login_id == "admin"
-      - cm_merged_create_local_users.after.0.first_name == "admin"
-      - cm_merged_create_local_users.after.0.remote_user_authorization == false
-      - cm_merged_create_local_users.after.0.reuse_limitation == 0
-      - cm_merged_create_local_users.after.0.security_domains | length == 1
-      - cm_merged_create_local_users.after.0.security_domains.0.name == "all"
-      - cm_merged_create_local_users.after.0.security_domains.0.roles | length == 1
-      - cm_merged_create_local_users.after.0.security_domains.0.roles.0 == "super_admin"
-      - cm_merged_create_local_users.after.0.time_interval_limitation == 0
-      - cm_merged_create_local_users.after.1.email == "ansibleuser@example.com"
-      - cm_merged_create_local_users.after.1.first_name == "Ansible first name"
-      - cm_merged_create_local_users.after.1.last_name == "Ansible last name"
-      - cm_merged_create_local_users.after.1.login_id == "ansible_local_user"
-      - cm_merged_create_local_users.after.1.remote_id_claim == "ansible_remote_user"
-      - cm_merged_create_local_users.after.1.remote_user_authorization == true
-      - cm_merged_create_local_users.after.1.reuse_limitation == 20
-      - cm_merged_create_local_users.after.1.security_domains | length == 1
-      - cm_merged_create_local_users.after.1.security_domains.0.name == "all"
-      - cm_merged_create_local_users.after.1.security_domains.0.roles | length == 2
-      - cm_merged_create_local_users.after.1.security_domains.0.roles.0 == "observer"
-      - cm_merged_create_local_users.after.1.security_domains.0.roles.1 == "support_engineer"
-      - cm_merged_create_local_users.after.1.time_interval_limitation == 10
-      - cm_merged_create_local_users.after.2.login_id == "ansible_local_user_2"
-      - cm_merged_create_local_users.after.2.security_domains | length == 1
-      - cm_merged_create_local_users.after.2.security_domains.0.name == "all"
-      - cm_merged_create_local_users.before | length == 1
-      - cm_merged_create_local_users.before.0.login_id == "admin"
-      - cm_merged_create_local_users.before.0.first_name == "admin"
-      - cm_merged_create_local_users.before.0.remote_user_authorization == false
-      - cm_merged_create_local_users.before.0.reuse_limitation == 0
-      - cm_merged_create_local_users.before.0.security_domains | length == 1
-      - cm_merged_create_local_users.before.0.security_domains.0.name == "all"
-      - cm_merged_create_local_users.before.0.security_domains.0.roles | length == 1
-      - cm_merged_create_local_users.before.0.security_domains.0.roles.0 == "super_admin"
-      - cm_merged_create_local_users.before.0.time_interval_limitation == 0
-      - cm_merged_create_local_users.proposed.0.email == "ansibleuser@example.com"
-      - cm_merged_create_local_users.proposed.0.first_name == "Ansible first name"
-      - cm_merged_create_local_users.proposed.0.last_name == "Ansible last name"
-      - cm_merged_create_local_users.proposed.0.login_id == "ansible_local_user"
-      - cm_merged_create_local_users.proposed.0.remote_id_claim == "ansible_remote_user"
-      - cm_merged_create_local_users.proposed.0.remote_user_authorization == true
-      - cm_merged_create_local_users.proposed.0.reuse_limitation == 20
-      - cm_merged_create_local_users.proposed.0.security_domains | length == 1
-      - cm_merged_create_local_users.proposed.0.security_domains.0.name == "all"
-      - cm_merged_create_local_users.proposed.0.security_domains.0.roles | length == 2
-      - cm_merged_create_local_users.proposed.0.security_domains.0.roles.0 == "observer"
-      - cm_merged_create_local_users.proposed.0.security_domains.0.roles.1 == "support_engineer"
-      - cm_merged_create_local_users.proposed.0.time_interval_limitation == 10
-      - cm_merged_create_local_users.proposed.1.login_id == "ansible_local_user_2"
-      - cm_merged_create_local_users.proposed.1.security_domains | length == 1
-      - cm_merged_create_local_users.proposed.1.security_domains.0.name == "all"
-      - nm_merged_create_local_users is changed
-      - nm_merged_create_local_users.after.0.first_name == "admin"
-      - nm_merged_create_local_users.after.0.remote_user_authorization == false
-      - nm_merged_create_local_users.after.0.reuse_limitation == 0
-      - nm_merged_create_local_users.after.0.security_domains | length == 1
-      - nm_merged_create_local_users.after.0.security_domains.0.name == "all"
-      - nm_merged_create_local_users.after.0.security_domains.0.roles | length == 1
-      - nm_merged_create_local_users.after.0.security_domains.0.roles.0 == "super_admin"
-      - nm_merged_create_local_users.after.0.time_interval_limitation == 0
-      - nm_merged_create_local_users.after.1.email == "ansibleuser@example.com"
-      - nm_merged_create_local_users.after.1.first_name == "Ansible first name"
-      - nm_merged_create_local_users.after.1.last_name == "Ansible last name"
-      - nm_merged_create_local_users.after.1.login_id == "ansible_local_user"
-      - nm_merged_create_local_users.after.1.remote_id_claim == "ansible_remote_user"
-      - nm_merged_create_local_users.after.1.remote_user_authorization == true
-      - nm_merged_create_local_users.after.1.reuse_limitation == 20
-      - nm_merged_create_local_users.after.1.security_domains | length == 1
-      - nm_merged_create_local_users.after.1.security_domains.0.name == "all"
-      - nm_merged_create_local_users.after.1.security_domains.0.roles | length == 2
-      - nm_merged_create_local_users.after.1.security_domains.0.roles.0 == "observer"
-      - nm_merged_create_local_users.after.1.security_domains.0.roles.1 == "support_engineer"
-      - nm_merged_create_local_users.after.1.time_interval_limitation == 10
-      - nm_merged_create_local_users.after.2.login_id == "ansible_local_user_2"
-      - nm_merged_create_local_users.after.2.security_domains | length == 1
-      - nm_merged_create_local_users.after.2.security_domains.0.name == "all"
-      - nm_merged_create_local_users.before | length == 1
-      - nm_merged_create_local_users.before.0.login_id == "admin"
-      - nm_merged_create_local_users.before.0.first_name == "admin"
-      - nm_merged_create_local_users.before.0.remote_user_authorization == false
-      - nm_merged_create_local_users.before.0.reuse_limitation == 0
-      - nm_merged_create_local_users.before.0.security_domains | length == 1
-      - nm_merged_create_local_users.before.0.security_domains.0.name == "all"
-      - nm_merged_create_local_users.before.0.security_domains.0.roles | length == 1
-      - nm_merged_create_local_users.before.0.security_domains.0.roles.0 == "super_admin"
-      - nm_merged_create_local_users.before.0.time_interval_limitation == 0
-      - nm_merged_create_local_users.proposed.0.email == "ansibleuser@example.com"
-      - nm_merged_create_local_users.proposed.0.first_name == "Ansible first name"
-      - nm_merged_create_local_users.proposed.0.last_name == "Ansible last name"
-      - nm_merged_create_local_users.proposed.0.login_id == "ansible_local_user"
-      - nm_merged_create_local_users.proposed.0.remote_id_claim == "ansible_remote_user"
-      - nm_merged_create_local_users.proposed.0.remote_user_authorization == true
-      - nm_merged_create_local_users.proposed.0.reuse_limitation == 20
-      - nm_merged_create_local_users.proposed.0.security_domains | length == 1
-      - nm_merged_create_local_users.proposed.0.security_domains.0.name == "all"
-      - nm_merged_create_local_users.proposed.0.security_domains.0.roles | length == 2
-      - nm_merged_create_local_users.proposed.0.security_domains.0.roles.0 == "observer"
-      - nm_merged_create_local_users.proposed.0.security_domains.0.roles.1 == "support_engineer"
-      - nm_merged_create_local_users.proposed.0.time_interval_limitation == 10
-      - nm_merged_create_local_users.proposed.1.login_id == "ansible_local_user_2"
-      - nm_merged_create_local_users.proposed.1.security_domains | length == 1
-      - nm_merged_create_local_users.proposed.1.security_domains.0.name == "all"
+      - nd_user_baseline.gathered | map(attribute='login_id') | intersect(nd_user_fixture_ids) | length == 0
+    fail_msg: A local-user fixture ID already exists. Stop before modifying accounts.
 
-- name: Run nd_local_user gathered state tests
-  ansible.builtin.include_tasks: gathered.yml
+- name: Generate independent fixture passwords
+  ansible.builtin.set_fact:
+    nd_user_primary_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) ~ 'A7!' }}"
+    nd_user_update_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) ~ 'B7!' }}"
+    nd_user_replace_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) ~ 'C7!' }}"
+    nd_user_override_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) ~ 'D7!' }}"
+  no_log: true
 
-# MERGED STATE TESTS: UPDATE
-- name: Update all ansible_local_user_2's attributes except password (merge state - check mode)
-  cisco.nd.nd_local_user: &update_second_local_user_merged_state
-    <<: *nd_info
-    config:
-      - email: secondansibleuser@example.com
-        login_id: ansible_local_user_2
-        first_name: Second Ansible first name
-        last_name: Second Ansible last name
-        reuse_limitation: 20
-        time_interval_limitation: 10
-        security_domains:
-          - name: all
-            roles: fabric_admin
-        remote_id_claim: ansible_remote_user_2
-        remote_user_authorization: true
-    state: merged
-  check_mode: true
-  register: cm_merged_update_local_user_2
+- name: Exercise local-user states using only allocated fixtures
+  block:
+    - name: Preview full and minimum local-user creation
+      cisco.nd.nd_local_user: &nd_user_create
+        output_level: info
+        state: merged
+        config:
+          - login_id: "{{ nd_user_primary_id }}"
+            email: "{{ nd_user_primary_email }}"
+            first_name: Ansible first name
+            last_name: Ansible last name
+            user_password: "{{ nd_user_primary_password }}"
+            reuse_limitation: 20
+            time_interval_limitation: 10
+            security_domains:
+              - name: all
+                roles: [observer, support_engineer]
+            remote_id_claim: "nd-remote-{{ nd_user_suffix }}"
+            remote_user_authorization: true
+          - login_id: "{{ nd_user_update_id }}"
+            user_password: "{{ nd_user_update_password }}"
+            security_domains:
+              - name: all
+      check_mode: true
+      register: nd_user_create_preview
+      no_log: true
 
-- name: Update all ansible_local_user_2's attributes except password (merge state - normal mode)
-  cisco.nd.nd_local_user:
-    <<: *update_second_local_user_merged_state
-  register: nm_merged_update_local_user_2
+    - name: Verify creation preview by identity
+      ansible.builtin.assert:
+        that:
+          - nd_user_create_preview is changed
+          - nd_user_create_preview.before | map(attribute='login_id') | intersect(nd_user_fixture_ids) | length == 0
+          - primary | length == 1
+          - minimum | length == 1
+          - primary[0].email == nd_user_primary_email
+          - primary[0].first_name == 'Ansible first name'
+          - primary[0].last_name == 'Ansible last name'
+          - primary[0].remote_id_claim == 'nd-remote-' ~ nd_user_suffix
+          - primary[0].remote_user_authorization
+          - primary[0].reuse_limitation == 20
+          - primary[0].time_interval_limitation == 10
+          - primary[0].security_domains | map(attribute='name') | list == ['all']
+          - primary[0].security_domains[0].roles | sort == ['observer', 'support_engineer']
+          - minimum[0].email is not defined
+          - "minimum[0].security_domains == [{'name': 'all'}]"
+      vars:
+        primary: "{{ nd_user_create_preview.after | selectattr('login_id', 'eq', nd_user_primary_id) | list }}"
+        minimum: "{{ nd_user_create_preview.after | selectattr('login_id', 'eq', nd_user_update_id) | list }}"
 
-- name: Update all ansible_local_user_2's attributes except password again (merge state - idempotency)
-  cisco.nd.nd_local_user:
-    <<: *update_second_local_user_merged_state
-  register: nm_merged_update_local_user_2_again
+    - name: Create the full and minimum local-user fixtures
+      cisco.nd.nd_local_user: *nd_user_create
+      register: nd_user_create
+      no_log: true
 
-- name: Asserts for local users update tasks
-  ansible.builtin.assert:
-    that:
-      - cm_merged_update_local_user_2 is changed
-      - cm_merged_update_local_user_2.after | length == 3
-      - cm_merged_update_local_user_2.after.0.email == "secondansibleuser@example.com"
-      - cm_merged_update_local_user_2.after.0.first_name == "Second Ansible first name"
-      - cm_merged_update_local_user_2.after.0.last_name == "Second Ansible last name"
-      - cm_merged_update_local_user_2.after.0.login_id == "ansible_local_user_2"
-      - cm_merged_update_local_user_2.after.0.remote_id_claim == "ansible_remote_user_2"
-      - cm_merged_update_local_user_2.after.0.remote_user_authorization == true
-      - cm_merged_update_local_user_2.after.0.reuse_limitation == 20
-      - cm_merged_update_local_user_2.after.0.security_domains | length == 1
-      - cm_merged_update_local_user_2.after.0.security_domains.0.name == "all"
-      - cm_merged_update_local_user_2.after.0.security_domains.0.roles | length == 1
-      - cm_merged_update_local_user_2.after.0.security_domains.0.roles.0 == "fabric_admin"
-      - cm_merged_update_local_user_2.after.0.time_interval_limitation == 10
-      - cm_merged_update_local_user_2.after.1.email == "updatedansibleuser@example.com"
-      - cm_merged_update_local_user_2.after.1.first_name == "Updated Ansible first name"
-      - cm_merged_update_local_user_2.after.1.last_name == "Updated Ansible last name"
-      - cm_merged_update_local_user_2.after.1.login_id == "ansible_local_user"
-      - cm_merged_update_local_user_2.after.1.remote_user_authorization == false
-      - cm_merged_update_local_user_2.after.1.reuse_limitation == 25
-      - cm_merged_update_local_user_2.after.1.security_domains | length == 1
-      - cm_merged_update_local_user_2.after.1.security_domains.0.name == "all"
-      - cm_merged_update_local_user_2.after.1.security_domains.0.roles | length == 1
-      - cm_merged_update_local_user_2.after.1.security_domains.0.roles.0 == "super_admin"
-      - cm_merged_update_local_user_2.after.1.time_interval_limitation == 15
-      - cm_merged_update_local_user_2.after.2.login_id == "admin"
-      - cm_merged_update_local_user_2.after.2.first_name == "admin"
-      - cm_merged_update_local_user_2.after.2.remote_user_authorization == false
-      - cm_merged_update_local_user_2.after.2.reuse_limitation == 0
-      - cm_merged_update_local_user_2.after.2.security_domains | length == 1
-      - cm_merged_update_local_user_2.after.2.security_domains.0.name == "all"
-      - cm_merged_update_local_user_2.after.2.security_domains.0.roles | length == 1
-      - cm_merged_update_local_user_2.after.2.security_domains.0.roles.0 == "super_admin"
-      - cm_merged_update_local_user_2.after.2.time_interval_limitation == 0
-      - cm_merged_update_local_user_2.before | length == 3
-      - cm_merged_update_local_user_2.before.2.first_name == "admin"
-      - cm_merged_update_local_user_2.before.2.remote_user_authorization == false
-      - cm_merged_update_local_user_2.before.2.reuse_limitation == 0
-      - cm_merged_update_local_user_2.before.2.security_domains | length == 1
-      - cm_merged_update_local_user_2.before.2.security_domains.0.name == "all"
-      - cm_merged_update_local_user_2.before.2.security_domains.0.roles | length == 1
-      - cm_merged_update_local_user_2.before.2.security_domains.0.roles.0 == "super_admin"
-      - cm_merged_update_local_user_2.before.2.time_interval_limitation == 0
-      - cm_merged_update_local_user_2.before.1.email == "ansibleuser@example.com"
-      - cm_merged_update_local_user_2.before.1.first_name == "Ansible first name"
-      - cm_merged_update_local_user_2.before.1.last_name == "Ansible last name"
-      - cm_merged_update_local_user_2.before.1.login_id == "ansible_local_user"
-      - cm_merged_update_local_user_2.before.1.remote_id_claim == "ansible_remote_user"
-      - cm_merged_update_local_user_2.before.1.remote_user_authorization == true
-      - cm_merged_update_local_user_2.before.1.reuse_limitation == 20
-      - cm_merged_update_local_user_2.before.1.security_domains | length == 1
-      - cm_merged_update_local_user_2.before.1.security_domains.0.name == "all"
-      - cm_merged_update_local_user_2.before.1.security_domains.0.roles | length == 2
-      - cm_merged_update_local_user_2.before.1.security_domains.0.roles.0 == "observer"
-      - cm_merged_update_local_user_2.before.1.security_domains.0.roles.0 == "support-engineer"
-      - cm_merged_update_local_user_2.before.1.time_interval_limitation == 10
-      - cm_merged_update_local_user_2.before.0.login_id == "ansible_local_user_2"
-      - cm_merged_update_local_user_2.before.0.security_domains | length == 1
-      - cm_merged_update_local_user_2.before.0.security_domains.0.name == "all"
-      - cm_merged_update_local_user_2.proposed.0.email == "secondansibleuser@example.com"
-      - cm_merged_update_local_user_2.proposed.0.first_name == "Second Ansible first name"
-      - cm_merged_update_local_user_2.proposed.0.last_name == "Second Ansible last name"
-      - cm_merged_update_local_user_2.proposed.0.login_id == "ansible_local_user_2"
-      - cm_merged_update_local_user_2.proposed.0.remote_id_claim == "ansible_remote_user_2"
-      - cm_merged_update_local_user_2.proposed.0.remote_user_authorization == true
-      - cm_merged_update_local_user_2.proposed.0.reuse_limitation == 20
-      - cm_merged_update_local_user_2.proposed.0.security_domains | length == 1
-      - cm_merged_update_local_user_2.proposed.0.security_domains.0.name == "all"
-      - cm_merged_update_local_user_2.proposed.0.security_domains.0.roles | length == 1
-      - cm_merged_update_local_user_2.proposed.0.security_domains.0.roles.0 == "fabric_admin"
-      - cm_merged_update_local_user_2.proposed.0.time_interval_limitation == 10
-      - nm_merged_update_local_user_2 is changed
-      - nm_merged_update_local_user_2.after | length == 3
-      - nm_merged_update_local_user_2.after.0.email == "secondansibleuser@example.com"
-      - nm_merged_update_local_user_2.after.0.first_name == "Second Ansible first name"
-      - nm_merged_update_local_user_2.after.0.last_name == "Second Ansible last name"
-      - nm_merged_update_local_user_2.after.0.login_id == "ansible_local_user_2"
-      - nm_merged_update_local_user_2.after.0.remote_id_claim == "ansible_remote_user_2"
-      - nm_merged_update_local_user_2.after.0.remote_user_authorization == true
-      - nm_merged_update_local_user_2.after.0.reuse_limitation == 20
-      - nm_merged_update_local_user_2.after.0.security_domains | length == 1
-      - nm_merged_update_local_user_2.after.0.security_domains.0.name == "all"
-      - nm_merged_update_local_user_2.after.0.security_domains.0.roles | length == 1
-      - nm_merged_update_local_user_2.after.0.security_domains.0.roles.0 == "fabric_admin"
-      - nm_merged_update_local_user_2.after.0.time_interval_limitation == 10
-      - nm_merged_update_local_user_2.after.1.email == "updatedansibleuser@example.com"
-      - nm_merged_update_local_user_2.after.1.first_name == "Updated Ansible first name"
-      - nm_merged_update_local_user_2.after.1.last_name == "Updated Ansible last name"
-      - nm_merged_update_local_user_2.after.1.login_id == "ansible_local_user"
-      - nm_merged_update_local_user_2.after.1.remote_user_authorization == false
-      - nm_merged_update_local_user_2.after.1.reuse_limitation == 25
-      - nm_merged_update_local_user_2.after.1.security_domains | length == 1
-      - nm_merged_update_local_user_2.after.1.security_domains.0.name == "all"
-      - nm_merged_update_local_user_2.after.1.security_domains.0.roles | length == 1
-      - nm_merged_update_local_user_2.after.1.security_domains.0.roles.0 == "super_admin"
-      - nm_merged_update_local_user_2.after.1.time_interval_limitation == 15
-      - nm_merged_update_local_user_2.after.2.login_id == "admin"
-      - nm_merged_update_local_user_2.after.2.first_name == "admin"
-      - nm_merged_update_local_user_2.after.2.remote_user_authorization == false
-      - nm_merged_update_local_user_2.after.2.reuse_limitation == 0
-      - nm_merged_update_local_user_2.after.2.security_domains | length == 1
-      - nm_merged_update_local_user_2.after.2.security_domains.0.name == "all"
-      - nm_merged_update_local_user_2.after.2.security_domains.0.roles | length == 1
-      - nm_merged_update_local_user_2.after.2.security_domains.0.roles.0 == "super_admin"
-      - nm_merged_update_local_user_2.after.2.time_interval_limitation == 0
-      - nm_merged_update_local_user_2.before | length == 3
-      - nm_merged_update_local_user_2.before.2.first_name == "admin"
-      - nm_merged_update_local_user_2.before.2.remote_user_authorization == false
-      - nm_merged_update_local_user_2.before.2.reuse_limitation == 0
-      - nm_merged_update_local_user_2.before.2.security_domains | length == 1
-      - nm_merged_update_local_user_2.before.2.security_domains.0.name == "all"
-      - nm_merged_update_local_user_2.before.2.security_domains.0.roles | length == 1
-      - nm_merged_update_local_user_2.before.2.security_domains.0.roles.0 == "super_admin"
-      - nm_merged_update_local_user_2.before.2.time_interval_limitation == 0
-      - nm_merged_update_local_user_2.before.1.email == "ansibleuser@example.com"
-      - nm_merged_update_local_user_2.before.1.first_name == "Ansible first name"
-      - nm_merged_update_local_user_2.before.1.last_name == "Ansible last name"
-      - nm_merged_update_local_user_2.before.1.login_id == "ansible_local_user"
-      - nm_merged_update_local_user_2.before.1.remote_id_claim == "ansible_remote_user"
-      - nm_merged_update_local_user_2.before.1.remote_user_authorization == true
-      - nm_merged_update_local_user_2.before.1.reuse_limitation == 20
-      - nm_merged_update_local_user_2.before.1.security_domains | length == 1
-      - nm_merged_update_local_user_2.before.1.security_domains.0.name == "all"
-      - nm_merged_update_local_user_2.before.1.security_domains.0.roles | length == 2
-      - nm_merged_update_local_user_2.before.1.security_domains.0.roles.0 == "observer"
-      - nm_merged_update_local_user_2.before.1.security_domains.0.roles.0 == "support-engineer"
-      - nm_merged_update_local_user_2.before.1.time_interval_limitation == 10
-      - nm_merged_update_local_user_2.before.0.login_id == "ansible_local_user_2"
-      - nm_merged_update_local_user_2.before.0.security_domains | length == 1
-      - nm_merged_update_local_user_2.before.0.security_domains.0.name == "all"
-      - nm_merged_update_local_user_2.proposed.0.email == "secondansibleuser@example.com"
-      - nm_merged_update_local_user_2.proposed.0.first_name == "Second Ansible first name"
-      - nm_merged_update_local_user_2.proposed.0.last_name == "Second Ansible last name"
-      - nm_merged_update_local_user_2.proposed.0.login_id == "ansible_local_user_2"
-      - nm_merged_update_local_user_2.proposed.0.remote_id_claim == "ansible_remote_user_2"
-      - nm_merged_update_local_user_2.proposed.0.remote_user_authorization == true
-      - nm_merged_update_local_user_2.proposed.0.reuse_limitation == 20
-      - nm_merged_update_local_user_2.proposed.0.security_domains | length == 1
-      - nm_merged_update_local_user_2.proposed.0.security_domains.0.name == "all"
-      - nm_merged_update_local_user_2.proposed.0.security_domains.0.roles | length == 1
-      - nm_merged_update_local_user_2.proposed.0.security_domains.0.roles.0 == "fabric_admin"
-      - nm_merged_update_local_user_2.proposed.0.time_interval_limitation == 10
-      - nm_merged_update_local_user_2_again is not changed
-      - nm_merged_update_local_user_2_again.after == nm_merged_update_local_user_2.after
-      - nm_merged_update_local_user_2_again.proposed == nm_merged_update_local_user_2.proposed
+    - name: Verify both accounts were reported as created
+      ansible.builtin.assert:
+        that:
+          - nd_user_create is changed
+          - nd_user_create.after | map(attribute='login_id') | intersect(nd_user_fixture_ids) | sort == [nd_user_primary_id, nd_user_update_id]
 
-- name: Ensure local users do not exist for next tests
-  cisco.nd.nd_local_user:
-    <<: *clean_all_local_users
+    - name: Run local-user gathered state tests
+      ansible.builtin.include_tasks: gathered.yml
 
-# --- REPLACED STATE TESTS ---
+    - name: Preview a merged update of the minimum local-user fixture
+      cisco.nd.nd_local_user: &nd_user_merge
+        state: merged
+        config:
+          - login_id: "{{ nd_user_update_id }}"
+            email: "{{ nd_user_updated_email }}"
+            first_name: Updated Ansible first name
+            last_name: Updated Ansible last name
+            security_domains:
+              - name: all
+                roles: [fabric_admin]
+            remote_id_claim: "nd-updated-{{ nd_user_suffix }}"
+            remote_user_authorization: true
+      check_mode: true
+      register: nd_user_merge_preview
 
-# REPLACED STATE TESTS: CREATE
-- name: Create local users with full and minimum configuration (replaced state - check mode)
-  cisco.nd.nd_local_user: &create_local_user_replaced_state
-    <<: *nd_info
-    config:
-      - email: ansibleuser@example.com
-        login_id: ansible_local_user
-        first_name: Ansible first name
-        last_name: Ansible last name
-        user_password: ansibleLocalUserPassword1%Test
-        reuse_limitation: 20
-        time_interval_limitation: 10
-        security_domains:
-          - name: all
-            roles:
-              - observer
-              - support_engineer
-        remote_id_claim: ansible_remote_user
-        remote_user_authorization: true
-      - login_id: ansible_local_user_2
-        user_password: ansibleLocalUser2Password1%Test
-        security_domains:
-          - name: all
-    state: replaced
-  check_mode: true
-  register: cm_replaced_create_local_users
+    - name: Verify the check-mode projection
+      ansible.builtin.include_tasks: assert_merged_update.yml
+      vars:
+        nd_user_merge_result: "{{ nd_user_merge_preview }}"
 
-- name: Create local users with full and minimum configuration (replaced state - normal mode)
-  cisco.nd.nd_local_user:
-    <<: *create_local_user_replaced_state
-  register: nm_replaced_create_local_users
+    - name: Read the fixtures again after check mode
+      cisco.nd.nd_local_user: &nd_user_read_pair
+        state: gathered
+        config:
+          - login_id: "{{ nd_user_primary_id }}"
+          - login_id: "{{ nd_user_update_id }}"
+      register: nd_user_after_preview
 
-- name: Asserts for local users replaced state creation tasks
-  ansible.builtin.assert:
-    that:
-      - cm_replaced_create_local_users is changed
-      - cm_replaced_create_local_users.after | length == 3
-      - cm_replaced_create_local_users.after.0.login_id == "admin"
-      - cm_replaced_create_local_users.after.0.first_name == "admin"
-      - cm_replaced_create_local_users.after.0.remote_user_authorization == false
-      - cm_replaced_create_local_users.after.0.reuse_limitation == 0
-      - cm_replaced_create_local_users.after.0.security_domains | length == 1
-      - cm_replaced_create_local_users.after.0.security_domains.0.name == "all"
-      - cm_replaced_create_local_users.after.0.security_domains.0.roles | length == 1
-      - cm_replaced_create_local_users.after.0.security_domains.0.roles.0 == "super_admin"
-      - cm_replaced_create_local_users.after.0.time_interval_limitation == 0
-      - cm_replaced_create_local_users.after.1.email == "ansibleuser@example.com"
-      - cm_replaced_create_local_users.after.1.first_name == "Ansible first name"
-      - cm_replaced_create_local_users.after.1.last_name == "Ansible last name"
-      - cm_replaced_create_local_users.after.1.login_id == "ansible_local_user"
-      - cm_replaced_create_local_users.after.1.remote_id_claim == "ansible_remote_user"
-      - cm_replaced_create_local_users.after.1.remote_user_authorization == true
-      - cm_replaced_create_local_users.after.1.reuse_limitation == 20
-      - cm_replaced_create_local_users.after.1.security_domains | length == 1
-      - cm_replaced_create_local_users.after.1.security_domains.0.name == "all"
-      - cm_replaced_create_local_users.after.1.security_domains.0.roles | length == 2
-      - cm_replaced_create_local_users.after.1.security_domains.0.roles.0 == "observer"
-      - cm_replaced_create_local_users.after.1.security_domains.0.roles.1 == "support_engineer"
-      - cm_replaced_create_local_users.after.1.time_interval_limitation == 10
-      - cm_replaced_create_local_users.after.2.login_id == "ansible_local_user_2"
-      - cm_replaced_create_local_users.after.2.security_domains | length == 1
-      - cm_replaced_create_local_users.after.2.security_domains.0.name == "all"
-      - cm_replaced_create_local_users.before | length == 1
-      - cm_replaced_create_local_users.before.0.login_id == "admin"
-      - cm_replaced_create_local_users.before.0.first_name == "admin"
-      - cm_replaced_create_local_users.before.0.remote_user_authorization == false
-      - cm_replaced_create_local_users.before.0.reuse_limitation == 0
-      - cm_replaced_create_local_users.before.0.security_domains | length == 1
-      - cm_replaced_create_local_users.before.0.security_domains.0.name == "all"
-      - cm_replaced_create_local_users.before.0.security_domains.0.roles | length == 1
-      - cm_replaced_create_local_users.before.0.security_domains.0.roles.0 == "super_admin"
-      - cm_replaced_create_local_users.before.0.time_interval_limitation == 0
-      - cm_replaced_create_local_users.proposed.0.email == "ansibleuser@example.com"
-      - cm_replaced_create_local_users.proposed.0.first_name == "Ansible first name"
-      - cm_replaced_create_local_users.proposed.0.last_name == "Ansible last name"
-      - cm_replaced_create_local_users.proposed.0.login_id == "ansible_local_user"
-      - cm_replaced_create_local_users.proposed.0.remote_id_claim == "ansible_remote_user"
-      - cm_replaced_create_local_users.proposed.0.remote_user_authorization == true
-      - cm_replaced_create_local_users.proposed.0.reuse_limitation == 20
-      - cm_replaced_create_local_users.proposed.0.security_domains | length == 1
-      - cm_replaced_create_local_users.proposed.0.security_domains.0.name == "all"
-      - cm_replaced_create_local_users.proposed.0.security_domains.0.roles | length == 2
-      - cm_replaced_create_local_users.proposed.0.security_domains.0.roles.0 == "observer"
-      - cm_replaced_create_local_users.proposed.0.security_domains.0.roles.1 == "support_engineer"
-      - cm_replaced_create_local_users.proposed.0.time_interval_limitation == 10
-      - cm_replaced_create_local_users.proposed.1.login_id == "ansible_local_user_2"
-      - cm_replaced_create_local_users.proposed.1.security_domains | length == 1
-      - cm_replaced_create_local_users.proposed.1.security_domains.0.name == "all"
-      - nm_replaced_create_local_users is changed
-      - nm_replaced_create_local_users.after.0.first_name == "admin"
-      - nm_replaced_create_local_users.after.0.remote_user_authorization == false
-      - nm_replaced_create_local_users.after.0.reuse_limitation == 0
-      - nm_replaced_create_local_users.after.0.security_domains | length == 1
-      - nm_replaced_create_local_users.after.0.security_domains.0.name == "all"
-      - nm_replaced_create_local_users.after.0.security_domains.0.roles | length == 1
-      - nm_replaced_create_local_users.after.0.security_domains.0.roles.0 == "super_admin"
-      - nm_replaced_create_local_users.after.0.time_interval_limitation == 0
-      - nm_replaced_create_local_users.after.1.email == "ansibleuser@example.com"
-      - nm_replaced_create_local_users.after.1.first_name == "Ansible first name"
-      - nm_replaced_create_local_users.after.1.last_name == "Ansible last name"
-      - nm_replaced_create_local_users.after.1.login_id == "ansible_local_user"
-      - nm_replaced_create_local_users.after.1.remote_id_claim == "ansible_remote_user"
-      - nm_replaced_create_local_users.after.1.remote_user_authorization == true
-      - nm_replaced_create_local_users.after.1.reuse_limitation == 20
-      - nm_replaced_create_local_users.after.1.security_domains | length == 1
-      - nm_replaced_create_local_users.after.1.security_domains.0.name == "all"
-      - nm_replaced_create_local_users.after.1.security_domains.0.roles | length == 2
-      - nm_replaced_create_local_users.after.1.security_domains.0.roles.0 == "observer"
-      - nm_replaced_create_local_users.after.1.security_domains.0.roles.1 == "support_engineer"
-      - nm_replaced_create_local_users.after.1.time_interval_limitation == 10
-      - nm_replaced_create_local_users.after.2.login_id == "ansible_local_user_2"
-      - nm_replaced_create_local_users.after.2.security_domains | length == 1
-      - nm_replaced_create_local_users.after.2.security_domains.0.name == "all"
-      - nm_replaced_create_local_users.before | length == 1
-      - nm_replaced_create_local_users.before.0.login_id == "admin"
-      - nm_replaced_create_local_users.before.0.first_name == "admin"
-      - nm_replaced_create_local_users.before.0.remote_user_authorization == false
-      - nm_replaced_create_local_users.before.0.reuse_limitation == 0
-      - nm_replaced_create_local_users.before.0.security_domains | length == 1
-      - nm_replaced_create_local_users.before.0.security_domains.0.name == "all"
-      - nm_replaced_create_local_users.before.0.security_domains.0.roles | length == 1
-      - nm_replaced_create_local_users.before.0.security_domains.0.roles.0 == "super_admin"
-      - nm_replaced_create_local_users.before.0.time_interval_limitation == 0
-      - nm_replaced_create_local_users.proposed.0.email == "ansibleuser@example.com"
-      - nm_replaced_create_local_users.proposed.0.first_name == "Ansible first name"
-      - nm_replaced_create_local_users.proposed.0.last_name == "Ansible last name"
-      - nm_replaced_create_local_users.proposed.0.login_id == "ansible_local_user"
-      - nm_replaced_create_local_users.proposed.0.remote_id_claim == "ansible_remote_user"
-      - nm_replaced_create_local_users.proposed.0.remote_user_authorization == true
-      - nm_replaced_create_local_users.proposed.0.reuse_limitation == 20
-      - nm_replaced_create_local_users.proposed.0.security_domains | length == 1
-      - nm_replaced_create_local_users.proposed.0.security_domains.0.name == "all"
-      - nm_replaced_create_local_users.proposed.0.security_domains.0.roles | length == 2
-      - nm_replaced_create_local_users.proposed.0.security_domains.0.roles.0 == "observer"
-      - nm_replaced_create_local_users.proposed.0.security_domains.0.roles.1 == "support_engineer"
-      - nm_replaced_create_local_users.proposed.0.time_interval_limitation == 10
-      - nm_replaced_create_local_users.proposed.1.login_id == "ansible_local_user_2"
-      - nm_replaced_create_local_users.proposed.1.security_domains | length == 1
-      - nm_replaced_create_local_users.proposed.1.security_domains.0.name == "all"
+    - name: Verify check mode did not change either fixture
+      ansible.builtin.include_tasks: compare_snapshots.yml
+      vars:
+        nd_user_expected_snapshot: "{{ nm_gathered_or_local_users.gathered }}"
+        nd_user_observed_snapshot: "{{ nd_user_after_preview.gathered }}"
 
-# REPLACED STATE TESTS: UPDATE
-- name: Replace all ansible_local_user's attributes (replaced state - check mode)
-  cisco.nd.nd_local_user: &update_first_local_user_replaced_state
-    <<: *nd_info
-    config:
-      - email: updatedansibleuser@example.com
-        login_id: ansible_local_user
-        first_name: Updated Ansible first name
-        last_name: Updated Ansible last name
-        user_password: updatedAnsibleLocalUserPassword1%
-        reuse_limitation: 25
-        time_interval_limitation: 15
-        security_domains:
-          - name: all
-            roles: super_admin
-        remote_id_claim: ""
-        remote_user_authorization: false
-    state: replaced
-  check_mode: true
-  register: cm_replace_local_user
+    - name: Apply the merged update
+      cisco.nd.nd_local_user: *nd_user_merge
+      register: nd_user_merge_write
 
-- name: Replace all ansible_local_user's attributes (replaced - normal mode)
-  cisco.nd.nd_local_user:
-    <<: *update_first_local_user_replaced_state
-  register: nm_replace_local_user
+    - name: Verify the normal-mode result
+      ansible.builtin.include_tasks: assert_merged_update.yml
+      vars:
+        nd_user_merge_result: "{{ nd_user_merge_write }}"
 
-- name: Asserts for local users replaced state update tasks
-  ansible.builtin.assert:
-    that:
-      - cm_replace_local_user is changed
-      - cm_replace_local_user.after | length == 3
-      - cm_replace_local_user.after.0.login_id == "ansible_local_user_2"
-      - cm_replace_local_user.after.0.security_domains | length == 1
-      - cm_replace_local_user.after.0.security_domains.0.name == "all"
-      - cm_replace_local_user.after.1.email == "updatedansibleuser@example.com"
-      - cm_replace_local_user.after.1.first_name == "Updated Ansible first name"
-      - cm_replace_local_user.after.1.last_name == "Updated Ansible last name"
-      - cm_replace_local_user.after.1.login_id == "ansible_local_user"
-      - cm_replace_local_user.after.1.remote_id_claim == ""
-      - cm_replace_local_user.after.1.remote_user_authorization == false
-      - cm_replace_local_user.after.1.reuse_limitation == 25
-      - cm_replace_local_user.after.1.security_domains | length == 1
-      - cm_replace_local_user.after.1.security_domains.0.name == "all"
-      - cm_replace_local_user.after.1.security_domains.0.roles | length == 1
-      - cm_replace_local_user.after.1.security_domains.0.roles.0 == "super_admin"
-      - cm_replace_local_user.after.1.time_interval_limitation == 15
-      - cm_replace_local_user.after.2.login_id == "admin"
-      - cm_replace_local_user.after.2.first_name == "admin"
-      - cm_replace_local_user.after.2.remote_user_authorization == false
-      - cm_replace_local_user.after.2.reuse_limitation == 0
-      - cm_replace_local_user.after.2.security_domains | length == 1
-      - cm_replace_local_user.after.2.security_domains.0.name == "all"
-      - cm_replace_local_user.after.2.security_domains.0.roles | length == 1
-      - cm_replace_local_user.after.2.security_domains.0.roles.0 == "super_admin"
-      - cm_replace_local_user.after.2.time_interval_limitation == 0
-      - cm_replace_local_user.before | length == 3
-      - cm_replace_local_user.before.2.first_name == "admin"
-      - cm_replace_local_user.before.2.remote_user_authorization == false
-      - cm_replace_local_user.before.2.reuse_limitation == 0
-      - cm_replace_local_user.before.2.security_domains | length == 1
-      - cm_replace_local_user.before.2.security_domains.0.name == "all"
-      - cm_replace_local_user.before.2.security_domains.0.roles | length == 1
-      - cm_replace_local_user.before.2.security_domains.0.roles.0 == "super_admin"
-      - cm_replace_local_user.before.2.time_interval_limitation == 0
-      - cm_replace_local_user.before.1.email == "ansibleuser@example.com"
-      - cm_replace_local_user.before.1.first_name == "Ansible first name"
-      - cm_replace_local_user.before.1.last_name == "Ansible last name"
-      - cm_replace_local_user.before.1.login_id == "ansible_local_user"
-      - cm_replace_local_user.before.1.remote_id_claim == "ansible_remote_user"
-      - cm_replace_local_user.before.1.remote_user_authorization == true
-      - cm_replace_local_user.before.1.reuse_limitation == 20
-      - cm_replace_local_user.before.1.security_domains | length == 1
-      - cm_replace_local_user.before.1.security_domains.0.name == "all"
-      - cm_replace_local_user.before.1.security_domains.0.roles | length == 2
-      - cm_replace_local_user.before.1.security_domains.0.roles.0 == "observer"
-      - cm_replace_local_user.before.1.security_domains.0.roles.1 == "support_engineer"
-      - cm_replace_local_user.before.1.time_interval_limitation == 10
-      - cm_replace_local_user.before.0.login_id == "ansible_local_user_2"
-      - cm_replace_local_user.before.0.security_domains | length == 1
-      - cm_replace_local_user.before.0.security_domains.0.name == "all"
-      - cm_replace_local_user.proposed.0.email == "updatedansibleuser@example.com"
-      - cm_replace_local_user.proposed.0.first_name == "Updated Ansible first name"
-      - cm_replace_local_user.proposed.0.last_name == "Updated Ansible last name"
-      - cm_replace_local_user.proposed.0.login_id == "ansible_local_user"
-      - cm_replace_local_user.proposed.0.remote_id_claim == ""
-      - cm_replace_local_user.proposed.0.remote_user_authorization == false
-      - cm_replace_local_user.proposed.0.reuse_limitation == 25
-      - cm_replace_local_user.proposed.0.security_domains | length == 1
-      - cm_replace_local_user.proposed.0.security_domains.0.name == "all"
-      - cm_replace_local_user.proposed.0.security_domains.0.roles | length == 1
-      - cm_replace_local_user.proposed.0.security_domains.0.roles.0 == "super_admin"
-      - cm_replace_local_user.proposed.0.time_interval_limitation == 15
-      - nm_replace_local_user is changed
-      - nm_replace_local_user.after | length == 3
-      - nm_replace_local_user.after.0.login_id == "ansible_local_user_2"
-      - nm_replace_local_user.after.0.security_domains | length == 1
-      - nm_replace_local_user.after.0.security_domains.0.name == "all"
-      - nm_replace_local_user.after.1.email == "updatedansibleuser@example.com"
-      - nm_replace_local_user.after.1.first_name == "Updated Ansible first name"
-      - nm_replace_local_user.after.1.last_name == "Updated Ansible last name"
-      - nm_replace_local_user.after.1.login_id == "ansible_local_user"
-      - nm_replace_local_user.after.1.remote_id_claim == ""
-      - nm_replace_local_user.after.1.remote_user_authorization == false
-      - nm_replace_local_user.after.1.reuse_limitation == 25
-      - nm_replace_local_user.after.1.security_domains | length == 1
-      - nm_replace_local_user.after.1.security_domains.0.name == "all"
-      - nm_replace_local_user.after.1.security_domains.0.roles | length == 1
-      - nm_replace_local_user.after.1.security_domains.0.roles.0 == "super_admin"
-      - nm_replace_local_user.after.1.time_interval_limitation == 15
-      - nm_replace_local_user.after.2.login_id == "admin"
-      - nm_replace_local_user.after.2.first_name == "admin"
-      - nm_replace_local_user.after.2.remote_user_authorization == false
-      - nm_replace_local_user.after.2.reuse_limitation == 0
-      - nm_replace_local_user.after.2.security_domains | length == 1
-      - nm_replace_local_user.after.2.security_domains.0.name == "all"
-      - nm_replace_local_user.after.2.security_domains.0.roles | length == 1
-      - nm_replace_local_user.after.2.security_domains.0.roles.0 == "super_admin"
-      - nm_replace_local_user.after.2.time_interval_limitation == 0
-      - nm_replace_local_user.before | length == 3
-      - nm_replace_local_user.before.2.first_name == "admin"
-      - nm_replace_local_user.before.2.remote_user_authorization == false
-      - nm_replace_local_user.before.2.reuse_limitation == 0
-      - nm_replace_local_user.before.2.security_domains | length == 1
-      - nm_replace_local_user.before.2.security_domains.0.name == "all"
-      - nm_replace_local_user.before.2.security_domains.0.roles | length == 1
-      - nm_replace_local_user.before.2.security_domains.0.roles.0 == "super_admin"
-      - nm_replace_local_user.before.2.time_interval_limitation == 0
-      - nm_replace_local_user.before.1.email == "ansibleuser@example.com"
-      - nm_replace_local_user.before.1.first_name == "Ansible first name"
-      - nm_replace_local_user.before.1.last_name == "Ansible last name"
-      - nm_replace_local_user.before.1.login_id == "ansible_local_user"
-      - nm_replace_local_user.before.1.remote_id_claim == "ansible_remote_user"
-      - nm_replace_local_user.before.1.remote_user_authorization == true
-      - nm_replace_local_user.before.1.reuse_limitation == 20
-      - nm_replace_local_user.before.1.security_domains | length == 1
-      - nm_replace_local_user.before.1.security_domains.0.name == "all"
-      - nm_replace_local_user.before.1.security_domains.0.roles | length == 2
-      - nm_replace_local_user.before.1.security_domains.0.roles.0 == "observer"
-      - nm_replace_local_user.before.1.security_domains.0.roles.1 == "support_engineer"
-      - nm_replace_local_user.before.1.time_interval_limitation == 10
-      - nm_replace_local_user.before.0.login_id == "ansible_local_user_2"
-      - nm_replace_local_user.before.0.security_domains | length == 1
-      - nm_replace_local_user.before.0.security_domains.0.name == "all"
-      - nm_replace_local_user.proposed.0.email == "updatedansibleuser@example.com"
-      - nm_replace_local_user.proposed.0.first_name == "Updated Ansible first name"
-      - nm_replace_local_user.proposed.0.last_name == "Updated Ansible last name"
-      - nm_replace_local_user.proposed.0.login_id == "ansible_local_user"
-      - nm_replace_local_user.proposed.0.remote_id_claim == ""
-      - nm_replace_local_user.proposed.0.remote_user_authorization == false
-      - nm_replace_local_user.proposed.0.reuse_limitation == 25
-      - nm_replace_local_user.proposed.0.security_domains | length == 1
-      - nm_replace_local_user.proposed.0.security_domains.0.name == "all"
-      - nm_replace_local_user.proposed.0.security_domains.0.roles | length == 1
-      - nm_replace_local_user.proposed.0.security_domains.0.roles.0 == "super_admin"
-      - nm_replace_local_user.proposed.0.time_interval_limitation == 15
+    - name: Read both fixtures independently after the merged update
+      cisco.nd.nd_local_user: *nd_user_read_pair
+      register: nd_user_merge_readback
 
-- name: Ensure local users do not exist for next tests
-  cisco.nd.nd_local_user:
-    <<: *clean_all_local_users
+    - name: Verify the requested update persisted
+      ansible.builtin.assert:
+        that:
+          - nd_user_merge_readback.gathered | length == 2
+          - updated | length == 1
+          - updated[0].email is defined
+          - updated[0].email == nd_user_updated_email
+          - updated[0].first_name == 'Updated Ansible first name'
+          - updated[0].last_name == 'Updated Ansible last name'
+          - updated[0].remote_id_claim == 'nd-updated-' ~ nd_user_suffix
+          - updated[0].remote_user_authorization
+          - "updated[0].security_domains == [{'name': 'all', 'roles': ['fabric_admin']}]"
+      vars:
+        updated: "{{ nd_user_merge_readback.gathered | selectattr('login_id', 'eq', nd_user_update_id) | list }}"
 
-# --- OVERRIDDEN STATE TESTS ---
+    - name: Verify the other fixture stayed unchanged
+      ansible.builtin.include_tasks: compare_snapshots.yml
+      vars:
+        nd_user_expected_snapshot: "{{ nm_gathered_exact_local_user.gathered }}"
+        nd_user_observed_snapshot: "{{ nd_user_merge_readback.gathered | selectattr('login_id', 'eq', nd_user_primary_id) | list }}"
 
-# OVERRIDDEN STATE TESTS: CREATE
-- name: Create local users with full and minimum configuration (overridden state - check mode)
-  cisco.nd.nd_local_user: &create_local_user_overridden_state
-    <<: *nd_info
-    config:
-      - login_id: admin
-        first_name: admin
-        remote_user_authorization: false
-        reuse_limitation: 0
-        time_interval_limitation: 0
-        security_domains:
-          - name: all
-            roles:
-              - super_admin
-      - email: ansibleuser@example.com
-        login_id: ansible_local_user
-        first_name: Ansible first name
-        last_name: Ansible last name
-        user_password: ansibleLocalUserPassword1%Test
-        reuse_limitation: 20
-        time_interval_limitation: 10
-        security_domains:
-          - name: all
-            roles:
-              - observer
-              - support_engineer
-        remote_id_claim: ansible_remote_user
-        remote_user_authorization: true
-      - login_id: ansible_local_user_2
-        user_password: ansibleLocalUser2Password1%Test
-        security_domains:
-          - name: all
-    state: merged
-  check_mode: true
-  register: cm_overridden_create_local_users
+    - name: Repeat the merged update
+      cisco.nd.nd_local_user: *nd_user_merge
+      register: nd_user_merge_repeat
 
-- name: Create local users with full and minimum configuration (overridden state - normal mode)
-  cisco.nd.nd_local_user:
-    <<: *create_local_user_overridden_state
-  register: nm_overridden_create_local_users
+    - name: Verify the repeated merged update is a no-op
+      ansible.builtin.assert:
+        that:
+          - nd_user_merge_repeat is not changed
 
-- name: Asserts for local users overridden state creation tasks
-  ansible.builtin.assert:
-    that:
-      - cm_overridden_create_local_users is changed
-      - cm_overridden_create_local_users.after | length == 3
-      - cm_overridden_create_local_users.after.0.login_id == "admin"
-      - cm_overridden_create_local_users.after.0.first_name == "admin"
-      - cm_overridden_create_local_users.after.0.remote_user_authorization == false
-      - cm_overridden_create_local_users.after.0.reuse_limitation == 0
-      - cm_overridden_create_local_users.after.0.security_domains | length == 1
-      - cm_overridden_create_local_users.after.0.security_domains.0.name == "all"
-      - cm_overridden_create_local_users.after.0.security_domains.0.roles | length == 1
-      - cm_overridden_create_local_users.after.0.security_domains.0.roles.0 == "super_admin"
-      - cm_overridden_create_local_users.after.0.time_interval_limitation == 0
-      - cm_overridden_create_local_users.after.1.email == "ansibleuser@example.com"
-      - cm_overridden_create_local_users.after.1.first_name == "Ansible first name"
-      - cm_overridden_create_local_users.after.1.last_name == "Ansible last name"
-      - cm_overridden_create_local_users.after.1.login_id == "ansible_local_user"
-      - cm_overridden_create_local_users.after.1.remote_id_claim == "ansible_remote_user"
-      - cm_overridden_create_local_users.after.1.remote_user_authorization == true
-      - cm_overridden_create_local_users.after.1.reuse_limitation == 20
-      - cm_overridden_create_local_users.after.1.security_domains | length == 1
-      - cm_overridden_create_local_users.after.1.security_domains.0.name == "all"
-      - cm_overridden_create_local_users.after.1.security_domains.0.roles | length == 2
-      - cm_overridden_create_local_users.after.1.security_domains.0.roles.0 == "observer"
-      - cm_overridden_create_local_users.after.1.security_domains.0.roles.1 == "support_engineer"
-      - cm_overridden_create_local_users.after.1.time_interval_limitation == 10
-      - cm_overridden_create_local_users.after.2.login_id == "ansible_local_user_2"
-      - cm_overridden_create_local_users.after.2.security_domains | length == 1
-      - cm_overridden_create_local_users.after.2.security_domains.0.name == "all"
-      - cm_overridden_create_local_users.before | length == 1
-      - cm_overridden_create_local_users.before.0.login_id == "admin"
-      - cm_overridden_create_local_users.before.0.first_name == "admin"
-      - cm_overridden_create_local_users.before.0.remote_user_authorization == false
-      - cm_overridden_create_local_users.before.0.reuse_limitation == 0
-      - cm_overridden_create_local_users.before.0.security_domains | length == 1
-      - cm_overridden_create_local_users.before.0.security_domains.0.name == "all"
-      - cm_overridden_create_local_users.before.0.security_domains.0.roles | length == 1
-      - cm_overridden_create_local_users.before.0.security_domains.0.roles.0 == "super_admin"
-      - cm_overridden_create_local_users.before.0.time_interval_limitation == 0
-      - cm_overridden_create_local_users.proposed.0.email == "ansibleuser@example.com"
-      - cm_overridden_create_local_users.proposed.0.first_name == "Ansible first name"
-      - cm_overridden_create_local_users.proposed.0.last_name == "Ansible last name"
-      - cm_overridden_create_local_users.proposed.0.login_id == "ansible_local_user"
-      - cm_overridden_create_local_users.proposed.0.remote_id_claim == "ansible_remote_user"
-      - cm_overridden_create_local_users.proposed.0.remote_user_authorization == true
-      - cm_overridden_create_local_users.proposed.0.reuse_limitation == 20
-      - cm_overridden_create_local_users.proposed.0.security_domains | length == 1
-      - cm_overridden_create_local_users.proposed.0.security_domains.0.name == "all"
-      - cm_overridden_create_local_users.proposed.0.security_domains.0.roles | length == 2
-      - cm_overridden_create_local_users.proposed.0.security_domains.0.roles.0 == "observer"
-      - cm_overridden_create_local_users.proposed.0.security_domains.0.roles.1 == "support_engineer"
-      - cm_overridden_create_local_users.proposed.0.time_interval_limitation == 10
-      - cm_overridden_create_local_users.proposed.1.login_id == "ansible_local_user_2"
-      - cm_overridden_create_local_users.proposed.1.security_domains | length == 1
-      - cm_overridden_create_local_users.proposed.1.security_domains.0.name == "all"
-      - nm_overridden_create_local_users is changed
-      - nm_overridden_create_local_users.after.0.first_name == "admin"
-      - nm_overridden_create_local_users.after.0.remote_user_authorization == false
-      - nm_overridden_create_local_users.after.0.reuse_limitation == 0
-      - nm_overridden_create_local_users.after.0.security_domains | length == 1
-      - nm_overridden_create_local_users.after.0.security_domains.0.name == "all"
-      - nm_overridden_create_local_users.after.0.security_domains.0.roles | length == 1
-      - nm_overridden_create_local_users.after.0.security_domains.0.roles.0 == "super_admin"
-      - nm_overridden_create_local_users.after.0.time_interval_limitation == 0
-      - nm_overridden_create_local_users.after.1.email == "ansibleuser@example.com"
-      - nm_overridden_create_local_users.after.1.first_name == "Ansible first name"
-      - nm_overridden_create_local_users.after.1.last_name == "Ansible last name"
-      - nm_overridden_create_local_users.after.1.login_id == "ansible_local_user"
-      - nm_overridden_create_local_users.after.1.remote_id_claim == "ansible_remote_user"
-      - nm_overridden_create_local_users.after.1.remote_user_authorization == true
-      - nm_overridden_create_local_users.after.1.reuse_limitation == 20
-      - nm_overridden_create_local_users.after.1.security_domains | length == 1
-      - nm_overridden_create_local_users.after.1.security_domains.0.name == "all"
-      - nm_overridden_create_local_users.after.1.security_domains.0.roles | length == 2
-      - nm_overridden_create_local_users.after.1.security_domains.0.roles.0 == "observer"
-      - nm_overridden_create_local_users.after.1.security_domains.0.roles.1 == "support_engineer"
-      - nm_overridden_create_local_users.after.1.time_interval_limitation == 10
-      - nm_overridden_create_local_users.after.2.login_id == "ansible_local_user_2"
-      - nm_overridden_create_local_users.after.2.security_domains | length == 1
-      - nm_overridden_create_local_users.after.2.security_domains.0.name == "all"
-      - nm_overridden_create_local_users.before | length == 1
-      - nm_overridden_create_local_users.before.0.login_id == "admin"
-      - nm_overridden_create_local_users.before.0.first_name == "admin"
-      - nm_overridden_create_local_users.before.0.remote_user_authorization == false
-      - nm_overridden_create_local_users.before.0.reuse_limitation == 0
-      - nm_overridden_create_local_users.before.0.security_domains | length == 1
-      - nm_overridden_create_local_users.before.0.security_domains.0.name == "all"
-      - nm_overridden_create_local_users.before.0.security_domains.0.roles | length == 1
-      - nm_overridden_create_local_users.before.0.security_domains.0.roles.0 == "super_admin"
-      - nm_overridden_create_local_users.before.0.time_interval_limitation == 0
-      - nm_overridden_create_local_users.proposed.0.email == "ansibleuser@example.com"
-      - nm_overridden_create_local_users.proposed.0.first_name == "Ansible first name"
-      - nm_overridden_create_local_users.proposed.0.last_name == "Ansible last name"
-      - nm_overridden_create_local_users.proposed.0.login_id == "ansible_local_user"
-      - nm_overridden_create_local_users.proposed.0.remote_id_claim == "ansible_remote_user"
-      - nm_overridden_create_local_users.proposed.0.remote_user_authorization == true
-      - nm_overridden_create_local_users.proposed.0.reuse_limitation == 20
-      - nm_overridden_create_local_users.proposed.0.security_domains | length == 1
-      - nm_overridden_create_local_users.proposed.0.security_domains.0.name == "all"
-      - nm_overridden_create_local_users.proposed.0.security_domains.0.roles | length == 2
-      - nm_overridden_create_local_users.proposed.0.security_domains.0.roles.0 == "observer"
-      - nm_overridden_create_local_users.proposed.0.security_domains.0.roles.1 == "support_engineer"
-      - nm_overridden_create_local_users.proposed.0.time_interval_limitation == 10
-      - nm_overridden_create_local_users.proposed.1.login_id == "ansible_local_user_2"
-      - nm_overridden_create_local_users.proposed.1.security_domains | length == 1
-      - nm_overridden_create_local_users.proposed.1.security_domains.0.name == "all"
+    - name: Verify the repeated update reports the independently observed configuration
+      ansible.builtin.include_tasks: compare_snapshots.yml
+      vars:
+        nd_user_expected_snapshot: "{{ nd_user_merge_readback.gathered }}"
+        nd_user_observed_snapshot: "{{ nd_user_merge_repeat.after | selectattr('login_id', 'in', nd_user_fixture_ids) | list }}"
 
-# OVERRIDDEN STATE TESTS: UPDATE
-- name: Override local users with minimum configuration (overridden state - check mode)
-  cisco.nd.nd_local_user: &update_all_local_users_overridden_state
-    <<: *nd_info
-    config:
-      - email: overrideansibleuser@example.com
-        login_id: ansible_local_user
-        first_name: Overridden Ansible first name
-        last_name: Overridden Ansible last name
-        user_password: overideansibleLocalUserPassword1%
-        reuse_limitation: 15
-        time_interval_limitation: 5
-        security_domains:
-          - name: all
-            roles:
-              - observer
-        remote_id_claim: ansible_remote_user
-        remote_user_authorization: true
-      - login_id: admin
-        first_name: admin
-        remote_user_authorization: false
-        reuse_limitation: 0
-        time_interval_limitation: 0
-        security_domains:
-          - name: all
-            roles:
-              - super_admin
-      - login_id: ansible_local_user_3
-        user_password: ansibleLocalUser3Password1%Test
-        security_domains:
-          - name: all
-    state: overridden
-  check_mode: true
-  register: cm_override_local_users
+    - name: Preview replacing one account and creating another
+      cisco.nd.nd_local_user: &nd_user_replace
+        state: replaced
+        config:
+          - login_id: "{{ nd_user_primary_id }}"
+            email: "replacement-{{ nd_user_suffix }}@example.com"
+            first_name: Replacement name
+            last_name: Ansible last name
+            security_domains:
+              - name: all
+                roles: [observer]
+            remote_id_claim: ""
+            remote_user_authorization: false
+          - login_id: "{{ nd_user_replace_id }}"
+            user_password: "{{ nd_user_replace_password }}"
+            security_domains:
+              - name: all
+      check_mode: true
+      register: nd_user_replace_preview
+      no_log: true
 
-- name: Override local users with minimum configuration (overridden state - normal mode)
-  cisco.nd.nd_local_user:
-    <<: *update_all_local_users_overridden_state
-  register: nm_override_local_users
+    - name: Verify the replacement preview preserves the other fixture
+      ansible.builtin.assert:
+        that:
+          - nd_user_replace_preview is changed
+          - replacement | length == 1
+          - replacement[0].email == 'replacement-' ~ nd_user_suffix ~ '@example.com'
+          - replacement[0].remote_id_claim == ''
+          - "replacement[0].security_domains == [{'name': 'all', 'roles': ['observer']}]"
+          - nd_user_replace_preview.before | selectattr('login_id', 'eq', nd_user_replace_id) | list | length == 0
+          - nd_user_replace_preview.after | selectattr('login_id', 'eq', nd_user_replace_id) | list | length == 1
+          - nd_user_replace_preview.after | selectattr('login_id', 'eq', nd_user_update_id) | list
+            == nd_user_replace_preview.before | selectattr('login_id', 'eq', nd_user_update_id) | list
+      vars:
+        replacement: "{{ nd_user_replace_preview.after | selectattr('login_id', 'eq', nd_user_primary_id) | list }}"
 
-- name: Asserts for local users overridden state update tasks
-  ansible.builtin.assert:
-    that:
-      - cm_override_local_users is changed
-      - cm_override_local_users.after | length == 3
-      - cm_override_local_users.after.0.email == "overrideansibleuser@example.com"
-      - cm_override_local_users.after.0.first_name == "Overridden Ansible first name"
-      - cm_override_local_users.after.0.last_name == "Overridden Ansible last name"
-      - cm_override_local_users.after.0.login_id == "ansible_local_user"
-      - cm_override_local_users.after.0.remote_id_claim == "ansible_remote_user"
-      - cm_override_local_users.after.0.remote_user_authorization == true
-      - cm_override_local_users.after.0.reuse_limitation == 15
-      - cm_override_local_users.after.0.security_domains | length == 1
-      - cm_override_local_users.after.0.security_domains.0.name == "all"
-      - cm_override_local_users.after.0.security_domains.0.roles | length == 1
-      - cm_override_local_users.after.0.security_domains.0.roles.0 == "observer"
-      - cm_override_local_users.after.0.time_interval_limitation == 5
-      - cm_override_local_users.after.1.login_id == "admin"
-      - cm_override_local_users.after.1.first_name == "admin"
-      - cm_override_local_users.after.1.remote_user_authorization == false
-      - cm_override_local_users.after.1.reuse_limitation == 0
-      - cm_override_local_users.after.1.security_domains | length == 1
-      - cm_override_local_users.after.1.security_domains.0.name == "all"
-      - cm_override_local_users.after.1.security_domains.0.roles | length == 1
-      - cm_override_local_users.after.1.security_domains.0.roles.0 == "super_admin"
-      - cm_override_local_users.after.1.time_interval_limitation == 0
-      - cm_override_local_users.after.2.login_id == "ansible_local_user_3"
-      - cm_override_local_users.after.2.security_domains.0.name == "all"
-      - cm_override_local_users.before | length == 3
-      - cm_override_local_users.before.2.first_name == "admin"
-      - cm_override_local_users.before.2.remote_user_authorization == false
-      - cm_override_local_users.before.2.reuse_limitation == 0
-      - cm_override_local_users.before.2.security_domains | length == 1
-      - cm_override_local_users.before.2.security_domains.0.name == "all"
-      - cm_override_local_users.before.2.security_domains.0.roles | length == 1
-      - cm_override_local_users.before.2.security_domains.0.roles.0 == "super_admin"
-      - cm_override_local_users.before.2.time_interval_limitation == 0
-      - cm_override_local_users.before.1.email == "updatedansibleuser@example.com"
-      - cm_override_local_users.before.1.first_name == "Updated Ansible first name"
-      - cm_override_local_users.before.1.last_name == "Updated Ansible last name"
-      - cm_override_local_users.before.1.login_id == "ansible_local_user"
-      - cm_override_local_users.before.1.remote_user_authorization == false
-      - cm_override_local_users.before.1.reuse_limitation == 25
-      - cm_override_local_users.before.1.security_domains | length == 1
-      - cm_override_local_users.before.1.security_domains.0.name == "all"
-      - cm_override_local_users.before.1.security_domains.0.roles | length == 1
-      - cm_override_local_users.before.1.security_domains.0.roles.0 == "super_admin"
-      - cm_override_local_users.before.1.time_interval_limitation == 15
-      - cm_override_local_users.before.0.email == "secondansibleuser@example.com"
-      - cm_override_local_users.before.0.first_name == "Second Ansible first name"
-      - cm_override_local_users.before.0.last_name == "Second Ansible last name"
-      - cm_override_local_users.before.0.login_id == "ansible_local_user_2"
-      - cm_override_local_users.before.0.remote_id_claim == "ansible_remote_user_2"
-      - cm_override_local_users.before.0.remote_user_authorization == true
-      - cm_override_local_users.before.0.reuse_limitation == 20
-      - cm_override_local_users.before.0.security_domains | length == 1
-      - cm_override_local_users.before.0.security_domains.0.name == "all"
-      - cm_override_local_users.before.0.security_domains.0.roles | length == 1
-      - cm_override_local_users.before.0.security_domains.0.roles.0 == "fabric_admin"
-      - cm_override_local_users.before.0.time_interval_limitation == 10
-      - cm_override_local_users.proposed.0.email == "overrideansibleuser@example.com"
-      - cm_override_local_users.proposed.0.first_name == "Overridden Ansible first name"
-      - cm_override_local_users.proposed.0.last_name == "Overridden Ansible last name"
-      - cm_override_local_users.proposed.0.login_id == "ansible_local_user"
-      - cm_override_local_users.proposed.0.remote_id_claim == "ansible_remote_user"
-      - cm_override_local_users.proposed.0.remote_user_authorization == true
-      - cm_override_local_users.proposed.0.reuse_limitation == 15
-      - cm_override_local_users.proposed.0.security_domains | length == 1
-      - cm_override_local_users.proposed.0.security_domains.0.name == "all"
-      - cm_override_local_users.proposed.0.security_domains.0.roles | length == 1
-      - cm_override_local_users.proposed.0.security_domains.0.roles.0 == "observer"
-      - cm_override_local_users.proposed.0.time_interval_limitation == 5
-      - cm_override_local_users.proposed.1.login_id == "admin"
-      - cm_override_local_users.proposed.1.first_name == "admin"
-      - cm_override_local_users.proposed.1.remote_user_authorization == false
-      - cm_override_local_users.proposed.1.reuse_limitation == 0
-      - cm_override_local_users.proposed.1.security_domains | length == 1
-      - cm_override_local_users.proposed.1.security_domains.0.name == "all"
-      - cm_override_local_users.proposed.1.security_domains.0.roles | length == 1
-      - cm_override_local_users.proposed.1.security_domains.0.roles.0 == "super_admin"
-      - cm_override_local_users.proposed.1.time_interval_limitation == 0
-      - cm_override_local_users.proposed.2.login_id == "ansible_local_user_3"
-      - cm_override_local_users.proposed.2.security_domains.0.name == "all"
-      - cm_override_local_users is changed
-      - cm_override_local_users.after | length == 3
-      - cm_override_local_users.after.0.email == "overrideansibleuser@example.com"
-      - cm_override_local_users.after.0.first_name == "Overridden Ansible first name"
-      - cm_override_local_users.after.0.last_name == "Overridden Ansible last name"
-      - cm_override_local_users.after.0.login_id == "ansible_local_user"
-      - cm_override_local_users.after.0.remote_id_claim == "ansible_remote_user"
-      - cm_override_local_users.after.0.remote_user_authorization == true
-      - cm_override_local_users.after.0.reuse_limitation == 15
-      - cm_override_local_users.after.0.security_domains | length == 1
-      - cm_override_local_users.after.0.security_domains.0.name == "all"
-      - cm_override_local_users.after.0.security_domains.0.roles | length == 1
-      - cm_override_local_users.after.0.security_domains.0.roles.0 == "observer"
-      - cm_override_local_users.after.0.time_interval_limitation == 5
-      - cm_override_local_users.after.1.login_id == "admin"
-      - cm_override_local_users.after.1.first_name == "admin"
-      - cm_override_local_users.after.1.remote_user_authorization == false
-      - cm_override_local_users.after.1.reuse_limitation == 0
-      - cm_override_local_users.after.1.security_domains | length == 1
-      - cm_override_local_users.after.1.security_domains.0.name == "all"
-      - cm_override_local_users.after.1.security_domains.0.roles | length == 1
-      - cm_override_local_users.after.1.security_domains.0.roles.0 == "super_admin"
-      - cm_override_local_users.after.1.time_interval_limitation == 0
-      - cm_override_local_users.after.2.login_id == "ansible_local_user_3"
-      - cm_override_local_users.after.2.security_domains.0.name == "all"
-      - cm_override_local_users.before | length == 3
-      - cm_override_local_users.before.2.first_name == "admin"
-      - cm_override_local_users.before.2.remote_user_authorization == false
-      - cm_override_local_users.before.2.reuse_limitation == 0
-      - cm_override_local_users.before.2.security_domains | length == 1
-      - cm_override_local_users.before.2.security_domains.0.name == "all"
-      - cm_override_local_users.before.2.security_domains.0.roles | length == 1
-      - cm_override_local_users.before.2.security_domains.0.roles.0 == "super_admin"
-      - cm_override_local_users.before.2.time_interval_limitation == 0
-      - cm_override_local_users.before.1.email == "updatedansibleuser@example.com"
-      - cm_override_local_users.before.1.first_name == "Updated Ansible first name"
-      - cm_override_local_users.before.1.last_name == "Updated Ansible last name"
-      - cm_override_local_users.before.1.login_id == "ansible_local_user"
-      - cm_override_local_users.before.1.remote_user_authorization == false
-      - cm_override_local_users.before.1.reuse_limitation == 25
-      - cm_override_local_users.before.1.security_domains | length == 1
-      - cm_override_local_users.before.1.security_domains.0.name == "all"
-      - cm_override_local_users.before.1.security_domains.0.roles | length == 1
-      - cm_override_local_users.before.1.security_domains.0.roles.0 == "super_admin"
-      - cm_override_local_users.before.1.time_interval_limitation == 15
-      - cm_override_local_users.before.0.email == "secondansibleuser@example.com"
-      - cm_override_local_users.before.0.first_name == "Second Ansible first name"
-      - cm_override_local_users.before.0.last_name == "Second Ansible last name"
-      - cm_override_local_users.before.0.login_id == "ansible_local_user_2"
-      - cm_override_local_users.before.0.remote_id_claim == "ansible_remote_user_2"
-      - cm_override_local_users.before.0.remote_user_authorization == true
-      - cm_override_local_users.before.0.reuse_limitation == 20
-      - cm_override_local_users.before.0.security_domains | length == 1
-      - cm_override_local_users.before.0.security_domains.0.name == "all"
-      - cm_override_local_users.before.0.security_domains.0.roles | length == 1
-      - cm_override_local_users.before.0.security_domains.0.roles.0 == "fabric_admin"
-      - cm_override_local_users.before.0.time_interval_limitation == 10
-      - cm_override_local_users.proposed.0.email == "overrideansibleuser@example.com"
-      - cm_override_local_users.proposed.0.first_name == "Overridden Ansible first name"
-      - cm_override_local_users.proposed.0.last_name == "Overridden Ansible last name"
-      - cm_override_local_users.proposed.0.login_id == "ansible_local_user"
-      - cm_override_local_users.proposed.0.remote_id_claim == "ansible_remote_user"
-      - cm_override_local_users.proposed.0.remote_user_authorization == true
-      - cm_override_local_users.proposed.0.reuse_limitation == 15
-      - cm_override_local_users.proposed.0.security_domains | length == 1
-      - cm_override_local_users.proposed.0.security_domains.0.name == "all"
-      - cm_override_local_users.proposed.0.security_domains.0.roles | length == 1
-      - cm_override_local_users.proposed.0.security_domains.0.roles.0 == "observer"
-      - cm_override_local_users.proposed.0.time_interval_limitation == 5
-      - cm_override_local_users.proposed.1.login_id == "admin"
-      - cm_override_local_users.proposed.1.first_name == "admin"
-      - cm_override_local_users.proposed.1.remote_user_authorization == false
-      - cm_override_local_users.proposed.1.reuse_limitation == 0
-      - cm_override_local_users.proposed.1.security_domains | length == 1
-      - cm_override_local_users.proposed.1.security_domains.0.name == "all"
-      - cm_override_local_users.proposed.1.security_domains.0.roles | length == 1
-      - cm_override_local_users.proposed.1.security_domains.0.roles.0 == "super_admin"
-      - cm_override_local_users.proposed.1.time_interval_limitation == 0
-      - cm_override_local_users.proposed.2.login_id == "ansible_local_user_3"
-      - cm_override_local_users.proposed.2.security_domains.0.name == "all"
+    - name: Apply the replacement
+      cisco.nd.nd_local_user: *nd_user_replace
+      register: nd_user_replace_write
+      no_log: true
 
-# --- DELETED STATE TESTS ---
+    - name: Read the fixtures independently after replacement
+      cisco.nd.nd_local_user:
+        state: gathered
+        config:
+          - login_id: "{{ nd_user_primary_id }}"
+          - login_id: "{{ nd_user_update_id }}"
+          - login_id: "{{ nd_user_replace_id }}"
+      register: nd_user_replace_readback
 
-- name: Delete local user (check mode)
-  cisco.nd.nd_local_user: &delete_local_user
-    <<: *nd_info
-    config:
-      - login_id: ansible_local_user
-    state: deleted
-  check_mode: true
-  register: cm_delete_local_user
+    - name: Verify replacement and creation by identity
+      ansible.builtin.assert:
+        that:
+          - nd_user_replace_write is changed
+          - nd_user_replace_readback.gathered | length == 3
+          - replacement | length == 1
+          - replacement[0].email == 'replacement-' ~ nd_user_suffix ~ '@example.com'
+          - replacement[0].first_name == 'Replacement name'
+          - replacement[0].remote_id_claim | default('') == ''
+          - "replacement[0].security_domains == [{'name': 'all', 'roles': ['observer']}]"
+          - nd_user_replace_readback.gathered | selectattr('login_id', 'eq', nd_user_replace_id) | list | length == 1
+      vars:
+        replacement: "{{ nd_user_replace_readback.gathered | selectattr('login_id', 'eq', nd_user_primary_id) | list }}"
 
-- name: Delete local user (normal mode)
-  cisco.nd.nd_local_user:
-    <<: *delete_local_user
-  register: nm_delete_local_user
+    - name: Verify replacement left the other existing fixture unchanged
+      ansible.builtin.include_tasks: compare_snapshots.yml
+      vars:
+        nd_user_expected_snapshot: "{{ nd_user_merge_readback.gathered | selectattr('login_id', 'eq', nd_user_update_id) | list }}"
+        nd_user_observed_snapshot: "{{ nd_user_replace_readback.gathered | selectattr('login_id', 'eq', nd_user_update_id) | list }}"
 
-- name: Delete local user again (idempotency test)
-  cisco.nd.nd_local_user:
-    <<: *delete_local_user
-  register: nm_delete_local_user_again
+    - name: Run the override scenario on an explicitly owned lab
+      ansible.builtin.include_tasks: overridden.yml
+      when: nd_local_user_allow_overridden | default(false) | bool
 
-- name: Asserts for local users deletion tasks
-  ansible.builtin.assert:
-    that:
-      - cm_delete_local_user is changed
-      - cm_delete_local_user.after | length == 2
-      - cm_delete_local_user.after.0.login_id == "ansible_local_user_3"
-      - cm_delete_local_user.after.0.security_domains.0.name == "all"
-      - cm_delete_local_user.after.1.login_id == "admin"
-      - cm_delete_local_user.after.1.first_name == "admin"
-      - cm_delete_local_user.after.1.remote_user_authorization == false
-      - cm_delete_local_user.after.1.reuse_limitation == 0
-      - cm_delete_local_user.after.1.security_domains | length == 1
-      - cm_delete_local_user.after.1.security_domains.0.name == "all"
-      - cm_delete_local_user.after.1.security_domains.0.roles | length == 1
-      - cm_delete_local_user.after.1.security_domains.0.roles.0 == "super_admin"
-      - cm_delete_local_user.after.1.time_interval_limitation == 0
-      - cm_delete_local_user.before | length == 3
-      - cm_delete_local_user.before.0.email == "overrideansibleuser@example.com"
-      - cm_delete_local_user.before.0.first_name == "Overridden Ansible first name"
-      - cm_delete_local_user.before.0.last_name == "Overridden Ansible last name"
-      - cm_delete_local_user.before.0.login_id == "ansible_local_user"
-      - cm_delete_local_user.before.0.remote_id_claim == "ansible_remote_user"
-      - cm_delete_local_user.before.0.remote_user_authorization == true
-      - cm_delete_local_user.before.0.reuse_limitation == 15
-      - cm_delete_local_user.before.0.security_domains | length == 1
-      - cm_delete_local_user.before.0.security_domains.0.name == "all"
-      - cm_delete_local_user.before.0.security_domains.0.roles | length == 1
-      - cm_delete_local_user.before.0.security_domains.0.roles.0 == "observer"
-      - cm_delete_local_user.before.0.time_interval_limitation == 5
-      - cm_delete_local_user.before.1.login_id == "ansible_local_user_3"
-      - cm_delete_local_user.before.1.security_domains.0.name == "all"
-      - cm_delete_local_user.before.2.first_name == "admin"
-      - cm_delete_local_user.before.2.remote_user_authorization == false
-      - cm_delete_local_user.before.2.reuse_limitation == 0
-      - cm_delete_local_user.before.2.security_domains | length == 1
-      - cm_delete_local_user.before.2.security_domains.0.name == "all"
-      - cm_delete_local_user.before.2.security_domains.0.roles | length == 1
-      - cm_delete_local_user.before.2.security_domains.0.roles.0 == "super_admin"
-      - cm_delete_local_user.before.2.time_interval_limitation == 0
-      - cm_delete_local_user.proposed.0.login_id == "ansible_local_user"
-      - nm_delete_local_user is changed
-      - nm_delete_local_user.after | length == 2
-      - nm_delete_local_user.after.0.login_id == "ansible_local_user_3"
-      - nm_delete_local_user.after.0.security_domains.0.name == "all"
-      - nm_delete_local_user.after.1.login_id == "admin"
-      - nm_delete_local_user.after.1.first_name == "admin"
-      - nm_delete_local_user.after.1.remote_user_authorization == false
-      - nm_delete_local_user.after.1.reuse_limitation == 0
-      - nm_delete_local_user.after.1.security_domains | length == 1
-      - nm_delete_local_user.after.1.security_domains.0.name == "all"
-      - nm_delete_local_user.after.1.security_domains.0.roles | length == 1
-      - nm_delete_local_user.after.1.security_domains.0.roles.0 == "super_admin"
-      - nm_delete_local_user.after.1.time_interval_limitation == 0
-      - nm_delete_local_user.before | length == 3
-      - nm_delete_local_user.before.0.email == "overrideansibleuser@example.com"
-      - nm_delete_local_user.before.0.first_name == "Overridden Ansible first name"
-      - nm_delete_local_user.before.0.last_name == "Overridden Ansible last name"
-      - nm_delete_local_user.before.0.login_id == "ansible_local_user"
-      - nm_delete_local_user.before.0.remote_id_claim == "ansible_remote_user"
-      - nm_delete_local_user.before.0.remote_user_authorization == true
-      - nm_delete_local_user.before.0.reuse_limitation == 15
-      - nm_delete_local_user.before.0.security_domains | length == 1
-      - nm_delete_local_user.before.0.security_domains.0.name == "all"
-      - nm_delete_local_user.before.0.security_domains.0.roles | length == 1
-      - nm_delete_local_user.before.0.security_domains.0.roles.0 == "observer"
-      - nm_delete_local_user.before.0.time_interval_limitation == 5
-      - nm_delete_local_user.before.1.login_id == "ansible_local_user_3"
-      - nm_delete_local_user.before.1.security_domains.0.name == "all"
-      - nm_delete_local_user.before.2.first_name == "admin"
-      - nm_delete_local_user.before.2.remote_user_authorization == false
-      - nm_delete_local_user.before.2.reuse_limitation == 0
-      - nm_delete_local_user.before.2.security_domains | length == 1
-      - nm_delete_local_user.before.2.security_domains.0.name == "all"
-      - nm_delete_local_user.before.2.security_domains.0.roles | length == 1
-      - nm_delete_local_user.before.2.security_domains.0.roles.0 == "super_admin"
-      - nm_delete_local_user.before.2.time_interval_limitation == 0
-      - nm_delete_local_user.proposed.0.login_id == "ansible_local_user"
-      - nm_delete_local_user_again is not changed
-      - nm_delete_local_user_again.after == nm_delete_local_user.after
-      - nm_delete_local_user_again.before == nm_delete_local_user.after
-      - nm_delete_local_user_again.proposed == nm_delete_local_user.proposed
+    - name: Preview deleting an existing local user
+      cisco.nd.nd_local_user: &nd_user_delete
+        state: deleted
+        config:
+          - login_id: "{{ nd_user_primary_id }}"
+      check_mode: true
+      register: nd_user_delete_preview
 
-# --- CLEAN UP ---
+    - name: Verify the deletion preview by identity
+      ansible.builtin.assert:
+        that:
+          - nd_user_delete_preview is changed
+          - nd_user_delete_preview.before | selectattr('login_id', 'eq', nd_user_primary_id) | list | length == 1
+          - nd_user_delete_preview.after | selectattr('login_id', 'eq', nd_user_primary_id) | list | length == 0
 
-- name: Ensure local users do not exist
-  cisco.nd.nd_local_user:
-    <<: *clean_all_local_users
+    - name: Delete the local user
+      cisco.nd.nd_local_user: *nd_user_delete
+      register: nd_user_delete_write
+
+    - name: Repeat the deletion after the account was removed
+      cisco.nd.nd_local_user: *nd_user_delete
+      register: nd_user_delete_repeat
+
+    - name: Verify deletion and repeat-run idempotency
+      ansible.builtin.assert:
+        that:
+          - nd_user_delete_write is changed
+          - nd_user_delete_repeat is not changed
+          - nd_user_delete_repeat.before | selectattr('login_id', 'eq', nd_user_primary_id) | list | length == 0
+
+  always:
+    - name: Remove only the fixture identities allocated for this run
+      cisco.nd.nd_local_user:
+        state: deleted
+        config:
+          - login_id: "{{ nd_user_primary_id }}"
+          - login_id: "{{ nd_user_update_id }}"
+          - login_id: "{{ nd_user_replace_id }}"
+          - login_id: "{{ nd_user_override_id }}"
+
+    - name: Read the four fixture identities after cleanup
+      cisco.nd.nd_local_user:
+        state: gathered
+        config:
+          - login_id: "{{ nd_user_primary_id }}"
+          - login_id: "{{ nd_user_update_id }}"
+          - login_id: "{{ nd_user_replace_id }}"
+          - login_id: "{{ nd_user_override_id }}"
+      register: nd_user_cleanup
+
+    - name: Verify this run's fixture accounts are absent
+      ansible.builtin.assert:
+        that:
+          - nd_user_cleanup.gathered == []

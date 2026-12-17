@@ -1,10 +1,9 @@
 ---
 # Gathered-state tests run after the initial merged-state creation. At this
-# point ansible_local_user and ansible_local_user_2 have deterministic values.
+# point the two fixture IDs have deterministic values.
 
 - name: "GATHERED: Read all local users"
   cisco.nd.nd_local_user:
-    output_level: "{{ nd_info.output_level }}"
     state: gathered
   register: nm_gathered_all_local_users
 
@@ -14,8 +13,8 @@
       - nm_gathered_all_local_users is not changed
       - nm_gathered_all_local_users.gathered is defined
       - nm_gathered_all_local_users.gathered | type_debug == "list"
-      - nm_gathered_all_local_users.gathered | selectattr('login_id', 'equalto', 'ansible_local_user') | list | length == 1
-      - nm_gathered_all_local_users.gathered | selectattr('login_id', 'equalto', 'ansible_local_user_2') | list | length == 1
+      - nm_gathered_all_local_users.gathered | selectattr('login_id', 'equalto', nd_user_primary_id) | list | length == 1
+      - nm_gathered_all_local_users.gathered | selectattr('login_id', 'equalto', nd_user_update_id) | list | length == 1
       - nm_gathered_all_local_users.gathered | selectattr('user_password', 'defined') | list | length == 0
       - nm_gathered_all_local_users.before == []
       - nm_gathered_all_local_users.after == []
@@ -24,10 +23,9 @@
 
 - name: "GATHERED: Filter by exact login ID"
   cisco.nd.nd_local_user:
-    output_level: "{{ nd_info.output_level }}"
     state: gathered
     config:
-      - login_id: ansible_local_user
+      - login_id: "{{ nd_user_primary_id }}"
   register: nm_gathered_exact_local_user
 
 - name: "GATHERED: Verify exact login-ID filter"
@@ -35,15 +33,15 @@
     that:
       - nm_gathered_exact_local_user is not changed
       - nm_gathered_exact_local_user.gathered | length == 1
-      - nm_gathered_exact_local_user.gathered.0.login_id == "ansible_local_user"
-      - nm_gathered_exact_local_user.gathered.0.email == "ansibleuser@example.com"
+      - nm_gathered_exact_local_user.gathered.0.login_id == nd_user_primary_id
+      - nm_gathered_exact_local_user.gathered.0.email == nd_user_primary_email
       - nm_gathered_exact_local_user.gathered.0.first_name == "Ansible first name"
       - nm_gathered_exact_local_user.gathered.0.user_password is not defined
 
 - name: "GATHERED: Reuse gathered output as config in check mode"
   cisco.nd.nd_local_user:
-    output_level: "{{ nd_info.output_level }}"
     state: merged
+    output_level: info
     config: "{{ nm_gathered_exact_local_user.gathered }}"
   check_mode: true
   register: cm_reuse_gathered_local_user
@@ -53,16 +51,15 @@
     that:
       - cm_reuse_gathered_local_user is not changed
       - cm_reuse_gathered_local_user.proposed | length == 1
-      - cm_reuse_gathered_local_user.proposed.0.login_id == "ansible_local_user"
+      - cm_reuse_gathered_local_user.proposed.0.login_id == nd_user_primary_id
       - cm_reuse_gathered_local_user.proposed.0.user_password is not defined
 
 - name: "GATHERED: Filter by multiple login IDs"
   cisco.nd.nd_local_user:
-    output_level: "{{ nd_info.output_level }}"
     state: gathered
     config:
-      - login_id: ansible_local_user
-      - login_id: ansible_local_user_2
+      - login_id: "{{ nd_user_primary_id }}"
+      - login_id: "{{ nd_user_update_id }}"
   register: nm_gathered_or_local_users
 
 - name: "GATHERED: Verify separate login-ID filters use OR semantics"
@@ -70,14 +67,13 @@
     that:
       - nm_gathered_or_local_users is not changed
       - nm_gathered_or_local_users.gathered | length == 2
-      - nm_gathered_or_local_users.gathered | map(attribute='login_id') | sort | list == ['ansible_local_user', 'ansible_local_user_2']
+      - nm_gathered_or_local_users.gathered | map(attribute='login_id') | sort | list == [nd_user_primary_id, nd_user_update_id]
 
 - name: "GATHERED: Filter with different login-ID case"
   cisco.nd.nd_local_user:
-    output_level: "{{ nd_info.output_level }}"
     state: gathered
     config:
-      - login_id: ANSIBLE_LOCAL_USER
+      - login_id: "{{ nd_user_primary_id | upper }}"
   register: nm_gathered_case_sensitive_local_user
 
 - name: "GATHERED: Verify login-ID filtering is case-sensitive"
@@ -88,10 +84,9 @@
 
 - name: "GATHERED: Filter with no matching login ID"
   cisco.nd.nd_local_user:
-    output_level: "{{ nd_info.output_level }}"
     state: gathered
     config:
-      - login_id: ansible-user-that-does-not-exist
+      - login_id: "{{ nd_user_override_id }}"
   register: nm_gathered_no_match_local_user
 
 - name: "GATHERED: Verify no-match filter"
@@ -102,10 +97,9 @@
 
 - name: "GATHERED: Filter by email returns matching user"
   cisco.nd.nd_local_user:
-    output_level: "{{ nd_info.output_level }}"
     state: gathered
     config:
-      - email: ansibleuser@example.com
+      - email: "{{ nd_user_primary_email }}"
   register: nm_gathered_by_email
 
 - name: "GATHERED: Verify email filter returns correct user"
@@ -113,12 +107,11 @@
     that:
       - nm_gathered_by_email is not changed
       - nm_gathered_by_email.gathered | length == 1
-      - nm_gathered_by_email.gathered.0.login_id == "ansible_local_user"
-      - nm_gathered_by_email.gathered.0.email == "ansibleuser@example.com"
+      - nm_gathered_by_email.gathered.0.login_id == nd_user_primary_id
+      - nm_gathered_by_email.gathered.0.email == nd_user_primary_email
 
 - name: "GATHERED: Reject an unsupported filter property"
   cisco.nd.nd_local_user:
-    output_level: "{{ nd_info.output_level }}"
     state: gathered
     config:
       - reuse_limitation: 20
@@ -134,7 +127,6 @@
 
 - name: "GATHERED: Reject an empty filter item"
   cisco.nd.nd_local_user:
-    output_level: "{{ nd_info.output_level }}"
     state: gathered
     config:
       - {}
