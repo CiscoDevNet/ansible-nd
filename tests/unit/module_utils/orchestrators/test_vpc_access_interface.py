@@ -1257,6 +1257,6 @@ def test_vpc_access_orchestrator_00760_management_query_reuses_interface_cache(m
 
     monkeypatch.setattr(orchestrator, "_request", fake_request)
 
-    assert orchestrator._managed_vpc_interfaces("192.168.1.1", "SERIAL-A", {"accessVpcHost"}) == []
-    assert orchestrator._managed_vpc_interfaces("192.168.1.1", "SERIAL-A", {"accessVpcHost"}) == []
+    assert orchestrator._managed_records("192.168.1.1", "SERIAL-A", {"accessVpcHost"}) == []
+    assert orchestrator._managed_records("192.168.1.1", "SERIAL-A", {"accessVpcHost"}) == []
     assert len(request_calls) == 1

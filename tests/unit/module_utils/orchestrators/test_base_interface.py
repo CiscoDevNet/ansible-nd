@@ -4707,6 +4707,49 @@ def test_crud_template_query_all_filters_and_leaves_cache_pristine(monkeypatch) 
     assert instance.rest_send.response_count == 0
 
 
+def test_crud_template_query_all_gathered_scans_whole_fabric(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the base `query_all` scans every switch in the fabric for `state: gathered`, whatever `config` names, and does not consult
+    `_switches_to_query`.
+
+    ## Test
+
+    - `state` is `gathered` and `config` names only the first of two fabric switches
+    - Each switch's cache holds one managed loopback
+    - Both records are returned, each stamped with its own `switchIp`
+    - `_switches_to_query` is never called
+
+    ## Classes and Methods
+
+    - NDBaseInterfaceOrchestrator.query_all()
+    """
+    instance = _crud_instance([])
+    instance.rest_send.params["state"] = "gathered"
+    instance.rest_send.params["config"] = [{"switch_ip": _CRUD_SWITCH_IP}]
+    other_ip, other_id = "192.168.12.152", "FDO67890DEF"
+    instance._fabric_context = SimpleNamespace(fabric_name="fabric_1", switch_map={_CRUD_SWITCH_IP: _CRUD_SWITCH_ID, other_ip: other_id})
+
+    def record(name: str) -> dict:
+        return {"interfaceName": name, "interfaceType": "loopback", "configData": {"networkOS": {"policy": {"policyType": "loopback"}}}}
+
+    _seed_shared_inventory(instance, _CRUD_SWITCH_ID, {"loopback10": record("loopback10")})
+    _seed_shared_inventory(instance, other_id, {"loopback20": record("loopback20")})
+    monkeypatch.setattr(_StubCrudOrchestrator, "validate_prerequisites", lambda self: None)
+
+    def fail_switches_to_query():
+        raise AssertionError("_switches_to_query must not scope a gathered query")
+
+    monkeypatch.setattr(instance, "_switches_to_query", fail_switches_to_query)
+
+    with does_not_raise():
+        result = instance.query_all()
+
+    assert result == [{**record("loopback10"), "switchIp": _CRUD_SWITCH_IP}, {**record("loopback20"), "switchIp": other_ip}]
+    assert instance.rest_send.response_count == 0
+
+
 def test_crud_template_query_all_requires_query_interface_type() -> None:
     """
     # Summary

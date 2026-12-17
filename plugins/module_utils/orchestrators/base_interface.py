@@ -2038,8 +2038,9 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         """
         # Summary
 
-        Validate the fabric context and return the managed interfaces on every switch from `_switches_to_query` (fabric-wide for
-        `state: overridden`, the configured switches otherwise), collected per switch by `_managed_records` with `switchIp` stamped on each.
+        Validate the fabric context and return the managed interfaces on every switch in scope, collected per switch by `_managed_records`
+        with `switchIp` stamped on each. The scope is the whole fabric for `state: gathered`; otherwise it comes from `_switches_to_query`
+        (fabric-wide for `state: overridden`, the configured switches for every other state).
         `query_interface_type` and `_managed_policy_types` are checked before the wrap, so a misconfigured subclass surfaces as itself.
 
         ## Raises
@@ -2059,7 +2060,11 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
         try:
             self.validate_prerequisites()
             records: list[dict] = []
-            for switch_ip, switch_id in self._switches_to_query().items():
+            if self.rest_send.params.get("state") == "gathered":
+                switches_to_query = self.fabric_context.switch_map
+            else:
+                switches_to_query = self._switches_to_query()
+            for switch_ip, switch_id in switches_to_query.items():
                 records.extend(self._managed_records(switch_ip, switch_id, managed))
             return records
         except Exception as e:
