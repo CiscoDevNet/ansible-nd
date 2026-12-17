@@ -1,0 +1,97 @@
+---
+- name: Require a reserved Network on a standalone fabric
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - nd4x_network_topology == 'standalone'
+      - nd4x_network_fabric | length > 0
+      - (nd_network_harness_parity_target | default('')) is match('^[A-Za-z0-9_][A-Za-z0-9_.-]*$')
+
+- name: Compare omitted and explicit IGMP on an existing disposable Network
+  vars:
+    nd4x_igmp_path: "{{ nd4x_network_api }}/networks/{{ nd_network_harness_parity_target }}"
+    nd4x_igmp_queries:
+      - {path: "{{ nd4x_igmp_path }}", expected_status: 200}
+    nd4x_igmp_base:
+      network_name: "{{ nd_network_harness_parity_target }}"
+      network_mode: layer3
+      vrf_name: "{{ nd4x_igmp_inventory.results[2].current.vrfName }}"
+      gateway_ipv4_address: "{{ nd4x_igmp_inventory.results[2].current.l3Data.gatewayIpv4Address }}"
+      trm_enable: true
+  environment:
+    ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"
+  block:
+    - name: Read the fabric, switch inventory and reserved Network
+      cisco.nd.nd_rest:
+        path: "{{ item }}"
+        method: get
+      loop: ["{{ nd4x_network_api }}", "{{ nd4x_network_api }}/switches?max=1&offset=0", "{{ nd4x_igmp_path }}"]
+      register: nd4x_igmp_inventory
+
+    - name: Require a switch-free VXLAN fabric and Network with active TRM
+      vars:
+        nd4x_igmp_management: "{{ nd4x_igmp_inventory.results[0].current.management }}"
+        nd4x_igmp_network: "{{ nd4x_igmp_inventory.results[2].current }}"
+      ansible.builtin.assert:
+        that:
+          - nd4x_igmp_management.type in ['vxlanIbgp', 'vxlanEbgp', 'aimlVxlanIbgp', 'aimlVxlanEbgp']
+          - nd4x_igmp_management.tenantRoutedMulticast is sameas true
+          - nd4x_igmp_inventory.results[1].current.switches == []
+          - nd4x_igmp_inventory.results[1].current.meta.counts.remaining | default(0) | int == 0
+          - nd4x_igmp_network.networkName == nd_network_harness_parity_target
+          - nd4x_igmp_network.networkMode == 'layer3'
+          - nd4x_igmp_network.l3Data.fabricData.ipv4Trm is sameas true
+          - nd4x_igmp_network.l3Data.gatewayIpv4Address | default('', true) | length > 0
+
+    - name: Normalize the authoritative definition with IGMP 2
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_networks
+        state: replaced
+        common_args: "{{ nd4x_network_common_args }}"
+        config: "{{ [nd4x_igmp_base | combine({'igmp_version': 2})] }}"
+        check_mode_queries: "{{ nd4x_igmp_queries }}"
+        nd_queries: "{{ nd4x_igmp_queries }}"
+        expected: {idempotency: {changed: false}}
+      register: nd4x_igmp_normalized
+
+    - name: Require IGMP 2 before testing omission
+      ansible.builtin.assert:
+        that:
+          - nd4x_igmp_normalized.nd_query_results[0].result.current.l3Data.fabricData.igmpVersion | int == 2
+
+    - name: Omit IGMP 2 and require the first authoritative run to be unchanged
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_networks
+        state: replaced
+        common_args: "{{ nd4x_network_common_args }}"
+        config: "{{ [nd4x_igmp_base] }}"
+        check_mode_queries: "{{ nd4x_igmp_queries }}"
+        expected: "{{ nd4x_network_expected_no_change }}"
+      register: nd4x_igmp_omitted
+
+    - name: Transition from IGMP 3 to 2 and verify each effective value
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_networks
+        state: replaced
+        common_args: "{{ nd4x_network_common_args }}"
+        config: "{{ [nd4x_igmp_base | combine({'igmp_version': item})] }}"
+        check_mode_queries: "{{ nd4x_igmp_queries }}"
+        expected: "{{ nd4x_network_expected_change }}"
+        nd_queries:
+          - path: "{{ nd4x_igmp_path }}"
+            expected_status: 200
+            expect:
+              - {jsonpath: '$.current.l3Data.fabricData.igmpVersion', equals: "{{ item }}"}
+              - {jsonpath: '$.current.l3Data.fabricData.ipv4Trm', equals: true}
+      loop: [3, 2]
+      register: nd4x_igmp_transitions
+
+    - name: Verify IGMP omission never writes and no transition deploys
+      ansible.builtin.assert:
+        that:
+          - nd4x_igmp_omitted.first_run_result.api_verbs | intersect(['PUT', 'PATCH', 'DELETE']) | length == 0
+          - item.first_run_result.api_paths | select('search', '/deploy') | list == []
+          - item.second_run_result.api_verbs | intersect(['PUT', 'PATCH', 'DELETE']) | length == 0
+      loop: "{{ [nd4x_igmp_normalized, nd4x_igmp_omitted] + nd4x_igmp_transitions.results }}"
+      loop_control:
+        label: "{{ item.item | default('IGMP setup or omission') }}"

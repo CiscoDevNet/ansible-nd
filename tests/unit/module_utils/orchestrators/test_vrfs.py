@@ -90,7 +90,7 @@ def _effective_vrf(sm, name="BLUE", state="merged"):
 
 def _validate_child_effective(intent, existing=None, state="merged", vrf_type="vxlanIbgp", *, fabric_default=None, is_multicluster=False):
     entry = {"vrf_name": "BLUE", **intent}
-    proposed = VrfDataModel.from_config(_transform(entry, fabric_name="AK-VXLAN", is_child=True))
+    proposed = VrfDataModel.from_config(_transform(entry, fabric_name="AK-VXLAN", is_child=True, state=state))
     proposed.vrf_type = vrf_type
     current = (
         VrfDataModel.from_config({"fabric_name": "AK-VXLAN", "vrf_name": "BLUE", "vrf_type": vrf_type, "fabric_data": existing})
@@ -99,11 +99,13 @@ def _validate_child_effective(intent, existing=None, state="merged", vrf_type="v
     )
     key = ("BLUE", "AK-VXLAN")
     sm = SimpleNamespace(
-        proposed={key: proposed}, existing={key: current} if current is not None else {}, model_orchestrator=_orchestrator_for_request_tests({"state": state})
+        proposed=NDConfigCollection(VrfDataModel, [proposed]),
+        existing={key: current} if current is not None else {},
+        model_orchestrator=_orchestrator_for_request_tests({"state": state}),
     )
     fabric_data = {"management": {"l3VniNoVlanDefaultOption": fabric_default}} if fabric_default is not None else {}
     VrfWorkflowCoordinator._validate_child_vrf_intent(sm, [entry], state, _Strategy(fabric_data=fabric_data, is_child=True, is_multicluster=is_multicluster))
-    return proposed, current
+    return sm.proposed.get(key), current
 
 
 def test_vrf_gathered_flatteners_preserve_present_values_and_ignore_empty_sections():
@@ -658,7 +660,7 @@ def test_standalone_sparse_trm_disable_clears_inherited_family_and_common_fields
                 "trmData": {
                     "ipv4Trm": True,
                     "v4RpAddress": "192.0.2.9",
-                    "v4MulticastGroup": "239.2.2.2",
+                    "v4MulticastGroup": "239.2.2.0/24",
                     "loopbackNumber": 1,
                     "l3VniMulticastGroup": "239.1.1.3",
                     "mvpnRouteTargetImport": ["65000:1"],
@@ -730,6 +732,46 @@ def test_standalone_new_password_requires_key_type():
     sm = SimpleNamespace(existing=NDConfigCollection(VrfDataModel), proposed=NDConfigCollection(VrfDataModel, [proposed]))
     with pytest.raises(ValidationError, match="bgp_passwd_encrypt is required"):
         _resolve_standalone(sm, [intent], "merged")
+
+
+def test_merged_key_type_only_update_preserves_the_saved_password():
+    current = VrfDataModel.from_response(
+        {
+            "fabricName": "AK-VXLAN",
+            "vrfName": "BLUE",
+            "vrfType": "vxlanIbgp",
+            "fabricData": {"bgpPassword": "aabbccdd", "bgpPasswordKeyType": "3des"},
+        }
+    )
+    intent = {"vrf_name": "BLUE", "bgp_passwd_encrypt": "type7"}
+    proposed = VrfDataModel.from_config(_transform(intent, state="merged"))
+    sm = SimpleNamespace(existing=NDConfigCollection(VrfDataModel, [current]), proposed=NDConfigCollection(VrfDataModel, [proposed]))
+    _resolve_standalone(sm, [intent], "merged")
+    fabric = _effective_vrf(sm).to_payload()["fabricData"]
+    assert fabric["bgpPassword"] == "aabbccdd"
+    assert fabric["bgpPasswordKeyType"] == "type7"
+    assert current.fabric_data["bgpPasswordKeyType"] == "3des"
+
+
+@pytest.mark.parametrize("state", ["replaced", "overridden", "staged"])
+@pytest.mark.parametrize("child", [False, True])
+def test_authoritative_fabric_defaults_are_not_filtered_as_sparse_intent(state, child):
+    fabric = _transform({"vrf_name": "BLUE"}, is_child=child, state=state)["fabric_data"]
+    assert fabric["advertiseHostRoute"] is False
+    assert fabric["advertiseDefaultRoute"] is True
+    assert fabric["configureStaticDefaultRoute"] is True
+    assert fabric["bgpAllowAsIn"] is False
+    assert fabric["bgpAllowAsInNum"] == 3
+    assert fabric["bgpAsOverride"] is False
+    assert fabric["bgpDisablePeerAsCheck"] is False
+    assert fabric["bgpSoftReconfigAlways"] is False
+    assert fabric["bgpBestPathRelax"] is False
+    assert fabric["bgpLogNeighborChange"] is False
+    assert fabric["netflow"] is False
+    assert fabric["trmData"]["ipv4Trm"] is False
+    assert fabric["trmData"]["ipv6Trm"] is False
+    assert "bgpPassword" not in fabric
+    assert "bgpPasswordKeyType" not in fabric
 
 
 def test_standalone_authoritative_omission_resets_nondefaults():
@@ -941,6 +983,53 @@ def test_vrf_bgp_key_type_argspec_exposes_only_manage_enum():
     assert vrf_standalone_argument_spec()["bgp_passwd_encrypt"]["choices"] == choices
     assert "bgp_passwd_encrypt" not in vrf_parent_argument_spec()
     assert _child_fabric_config_element_spec()["bgp_passwd_encrypt"]["choices"] == choices
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize(
+    "fabric_type,child,multicluster",
+    [
+        ("vxlanIbgp", False, False),
+        ("aimlVxlanIbgp", False, False),
+        ("aimlVxlanEbgp", False, False),
+        ("vxlanIbgp", True, False),
+        ("vxlanIbgp", True, True),
+    ],
+)
+def test_vrf_overlay_ipv4_prefix_survives_payload_and_readback(state, fabric_type, child, multicluster):
+    config = {
+        "vrf_name": "BLUE",
+        "trm_enable": True,
+        "no_rp": True,
+        "underlay_mcast_ip": "239.1.1.1",
+        "overlay_mcast_group": "239.12.0.0/24",
+    }
+    model = VrfChildConfigModel if child else VrfConfigModel
+    parsed = model.from_config({"fabric_name": "FAB", **config}, context={"state": state})
+    transformed = _transform(
+        {**parsed.to_config(exclude_unset=True), "vrf_name": config["vrf_name"]},
+        fabric_data={"managementType": fabric_type},
+        is_child=child,
+        is_multicluster=multicluster,
+        state=state,
+    )
+    proposed = VrfDataModel.from_config(transformed)
+    payload = proposed.to_payload()
+    assert payload["fabricData"]["trmData"]["v4MulticastGroup"] == "239.12.0.0/24"
+    assert payload["fabricData"]["trmData"]["l3VniMulticastGroup"] == "239.1.1.1"
+    if not child:
+        assert payload["vrfType"] == fabric_type
+    observed = VrfDataModel.from_response(payload)
+    assert observed.to_gathered_config()["overlay_mcast_group"] == "239.12.0.0/24"
+    assert observed.get_diff(proposed, exclude_unset=state == "merged")
+
+
+@pytest.mark.parametrize("group", ["239.12.0.0", "192.0.2.0/24", "224.0.0.0/3", "ff3e::/96", "239.12.0.0/33", "239.12.0.0/255.255.255.0"])
+def test_vrf_overlay_ipv4_rejects_addresses_outside_multicast_cidr_contract(group):
+    with pytest.raises(ValidationError, match="multicast|CIDR"):
+        VrfConfigModel.from_config({"vrf_name": "BLUE", "trm_enable": True, "overlay_mcast_group": group}, context={"state": "merged"})
+    with pytest.raises(ValidationError, match="multicast|CIDR"):
+        VxlanFabricInstance(trmData={"v4MulticastGroup": group})
 
 
 def _transform(
@@ -1358,7 +1447,6 @@ def test_external_vrf_definition_payload_and_readback_are_schema_shaped(vrf_type
         ("vrf_id", 50000),
         ("vlan_id", 2000),
         ("trm_enable", True),
-        ("attach", [{"ip_address": "192.0.2.10"}]),
     ],
 )
 def test_external_vrf_rejects_unsupported_options(option, value):
@@ -1366,6 +1454,13 @@ def test_external_vrf_rejects_unsupported_options(option, value):
     config = VrfConfigModel.from_config({"vrf_name": "EXT_BLUE", option: value}).to_config()
     with pytest.raises(ValueError, match=f"unsupported options: {option}"):
         _transform(config, fabric_data=fabric_data)
+
+
+@pytest.mark.parametrize("option,value", [("attachment_options", {}), ("freeform_config", "")])
+def test_external_connectivity_vrf_rejects_switch_local_options(option, value):
+    config = {"vrf_name": "BLUE", "attach": [{"ip_address": "192.0.2.10", option: value}]}
+    with pytest.raises(ValueError, match=f"accept only ip_address; unsupported options: {option}"):
+        _transform(config, fabric_data={"management": {"type": "externalConnectivity"}})
 
 
 def test_external_vrf_rejects_custom_template_type_and_fills_readback_identity():
@@ -1948,7 +2043,7 @@ def test_vrfs_00030_transform_all_standalone_manageable_fields():
             "rp_address": "10.254.254.1",
             "rp_loopback_id": 101,
             "underlay_mcast_ip": "239.1.1.1",
-            "overlay_mcast_group": "239.2.2.2",
+            "overlay_mcast_group": "239.2.2.0/24",
             "trm_bgw_msite": False,
             "import_mvpn_rt": ["65000:9008016"],
             "export_mvpn_rt": ["65000:9008017"],
@@ -2007,7 +2102,7 @@ def test_vrfs_00030_transform_all_standalone_manageable_fields():
     assert trm["v4RpAddress"] == "10.254.254.1"
     assert trm["loopbackNumber"] == 101
     assert trm["l3VniMulticastGroup"] == "239.1.1.1"
-    assert trm["v4MulticastGroup"] == "239.2.2.2"
+    assert trm["v4MulticastGroup"] == "239.2.2.0/24"
     assert trm["trmOnBgw"] is False
     assert trm["mvpnRouteTargetImport"] == ["65000:9008016"]
     assert trm["mvpnRouteTargetExport"] == ["65000:9008017"]
@@ -2170,8 +2265,25 @@ def test_child_vrf_new_fields_map_to_sparse_fabric_payload():
 def test_child_vrf_sparse_defaults_and_repeat_comparison(state):
     intent = {"adv_host_routes": False, "bgp_log_neighbor_change": True}
     proposed, current = _validate_child_effective(intent, {"advertiseHostRoute": False, "bgpLogNeighborChange": True}, state)
-    assert proposed.fabric_data == {"advertiseHostRoute": False, "bgpLogNeighborChange": True}
-    assert current.get_diff(proposed, exclude_unset=state == "merged") is True
+    assert proposed.fabric_data["advertiseHostRoute"] is False
+    assert proposed.fabric_data["bgpLogNeighborChange"] is True
+    assert current.get_diff(proposed, exclude_unset=state == "merged") is (state == "merged")
+    repeated, _current = _validate_child_effective(intent, proposed.fabric_data, state)
+    assert proposed.get_diff(repeated, exclude_unset=state == "merged") is True
+
+
+@pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
+@pytest.mark.parametrize("child", [False, True])
+def test_enabled_trm_authoritative_omissions_send_empty_mvpn_lists(state, child):
+    config = {"vrf_name": "BLUE", "trm_enable": True, "no_rp": True, "underlay_mcast_ip": "239.1.1.3"}
+    data = _transform(config, is_child=child, state=state)
+    trm = data["fabric_data"]["trmData"]
+    assert trm["ipv4Trm"] is True
+    for field in ("mvpnRouteTargetImport", "mvpnRouteTargetExport"):
+        if state == "merged":
+            assert field not in trm
+        else:
+            assert trm[field] == []
 
 
 @pytest.mark.parametrize("is_multicluster", [False, True], ids=["msd", "mcfg"])
@@ -2187,7 +2299,11 @@ def test_child_vrf_l3vni_creation_default_preserves_existing_mode(is_multicluste
     expected = fabric_default if current is None else existing_mode
     assert proposed.fabric_data.get("l3VniWithoutVlan") is expected
     if current is not None:
-        assert current.get_diff(proposed, exclude_unset=state == "merged") is True
+        assert current.get_diff(proposed, exclude_unset=state == "merged") is (state == "merged")
+        repeated, _current = _validate_child_effective(
+            {"bgp_log_neighbor_change": False}, proposed.fabric_data, state, fabric_default=fabric_default, is_multicluster=is_multicluster
+        )
+        assert proposed.get_diff(repeated, exclude_unset=state == "merged") is True
     if expected is None:
         assert "l3VniWithoutVlan" not in proposed.fabric_data
 

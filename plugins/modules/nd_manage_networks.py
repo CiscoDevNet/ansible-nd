@@ -10,20 +10,18 @@ module: nd_manage_networks
 version_added: "2.0.0"
 short_description: Manages Network definitions on Cisco Nexus Dashboard.
 description:
-  - Manages Network definitions on Cisco Nexus Dashboard across standalone
-    fabrics, Fabric groups, and Multi-cluster Fabric groups.
-  - This module manages Network definitions, parent or standalone Network switch
-    attachments, and optional deployment of pending Network changes.
+  - Manages Network definitions, switch attachments, and deployment on Cisco Nexus Dashboard.
+  - Supported standalone fabrics include Data Center VXLAN EVPN and AI Data Center VXLAN EVPN
+    fabrics with iBGP or eBGP, Campus VXLAN EVPN fabrics, and External and
+    Inter-fabric Connectivity fabrics.
+  - Automatically detects the fabric type from Nexus Dashboard.
+  - Supports Fabric groups and Multi-cluster Fabric groups. Use C(child_fabric_config)
+    for member-specific settings. When targeting a member directly, only
+    V(gathered) is supported; make changes through the parent fabric.
   - Supported Network definition properties include identity, VLAN, gateway,
     PVLAN, TRM, and netflow. Playbooks cannot select Network template names or
     supply template configuration. Supported PVLAN modes select ND shipping
     templates internally.
-  - Automatically detects fabric type from the ND API and routes to the
-    appropriate workflow without requiring extra user input.
-  - For Fabric groups and Multi-cluster Fabric groups, supports child-fabric
-    coordination via C(child_fabric_config) inside each Network definition.
-  - Child fabrics only permit C(state=gathered) when targeted directly; all
-    write operations must be driven through the parent fabric.
 author:
   - Akshayanat C S (@achengam)
 options:
@@ -49,23 +47,35 @@ options:
   state:
     description:
       - Desired state of Network resources.
-      - V(merged) creates or updates Networks that do not match the desired config.
-      - V(replaced) replaces existing Networks that match the desired config.
-      - V(overridden) replaces all Networks; removes any not in config.
+      - V(merged) creates named Networks when absent and updates supplied properties, preserving omitted properties and unlisted Networks.
+      - V(replaced) creates or replaces named Network definitions. Omitted manageable scalars reset to defaults or clear where supported;
+        omitted lists clear or default. Unlisted Networks remain unchanged.
+      - V(overridden) uses V(replaced) property semantics and deletes Networks omitted from O(config).
+      - Existing allocated Network IDs and VLAN IDs are retained when omitted. Attachment-only and deployment-only entries do not replace definitions.
       - V(deleted) removes specified Networks (or all if config is empty).
       - V(gathered) returns current Network state.
       - V(staged) uses V(replaced) definition semantics for listed Networks,
         so omitted definition properties can be reset to their defaults.
-      - V(staged) uses fabric-wide V(overridden) attachment scope. Attachments
-        not present in the desired config are detached, but Network definitions
-        are retained.
+      - V(staged) uses fabric-wide V(overridden) attachment scope by default.
+        Use O(staged_attachment_scope=listed) to preserve attachments on unlisted Networks.
+        Staged detachment never removes Network definitions.
       - V(staged) always skips deployment. Item-level C(deploy=true) is ignored;
         deploy staged changes later with a deployment workflow.
       - V(staged) with C(config=[]) stages detachment of every current Network
-        attachment while retaining all Network definitions.
+        attachment with O(staged_attachment_scope=fabric), or does nothing with O(staged_attachment_scope=listed).
     type: str
     choices: [ merged, replaced, overridden, deleted, gathered, staged ]
     default: merged
+  staged_attachment_scope:
+    description:
+      - Controls which Networks are considered for attachment reconciliation in O(state=staged).
+      - V(fabric) stages detachment of attachments omitted from the full desired fabric configuration.
+      - V(listed) stages attachment changes only for Networks named in O(config). Other Networks and their attachments remain unchanged.
+      - For a listed Network, omit C(attach) or set C(attach=[]) to stage detachment from all switches.
+      - This option does not change definition reconciliation or trigger deployment. V(listed) is only valid with O(state=staged).
+    type: str
+    choices: [ fabric, listed ]
+    default: fabric
   config_actions:
     description:
       - Controls optional deployment after Network changes.
@@ -98,6 +108,7 @@ options:
       - List of Network definition configurations to manage.
       - Each element defines a Network with identity, VLAN, gateway,
         PVLAN, attachment, deployment, and other settings.
+      - Entries containing only the Network name and attachment or deployment settings manage those operations without replacing the definition.
       - On standalone fabrics, all Network definition, attachment, and deployment
         options are applied directly to the target fabric.
       - In V(merged), supplied IGMP or NetFlow monitor settings use existing
@@ -125,13 +136,16 @@ options:
       vrf_name:
         description: VRF name associated with the Network.
         type: str
-      layer:
+      network_mode:
         description:
-          - Network layer.
-          - When omitted in C(state=merged), existing Networks inherit their current layer before sparse updates are applied.
-          - New Networks and authoritative states require enough context to derive the layer. Layer 3 and Layer 2 with VRF require C(vrf_name).
+          - Network mode.
+          - When omitted, existing Networks retain their current network_mode in V(merged), V(replaced), V(overridden), and V(staged).
+          - Their existing VRF association is also retained when both C(network_mode) and C(vrf_name) are omitted.
+          - Specify C(network_mode) explicitly to request a network_mode change, or if the existing network_mode cannot be determined from controller readback.
+          - New ordinary Networks default to Layer 3. New primary PVLANs without L3 properties and secondary PVLANs resolve to Layer 2.
+          - New Layer 3 and Layer 2 with VRF Networks require C(vrf_name).
           - Layer 2 with VRF requires fabric Security Groups and MAC segmentation.
-          - External fabrics support only Layer 2 definitions. Omitted C(layer) resolves to Layer 2.
+          - External fabrics support only Layer 2 definitions. Omitted C(network_mode) resolves to Layer 2.
           - External definition options are C(network_name), C(vlan_id), optional C(vlan_name), and optional C(network_id).
           - ND assigns the External Network ID when C(network_id) is omitted during creation.
           - External Networks require C(vlan_id) on creation. VRF, gateway, PVLAN, and other feature settings are not supported.
@@ -164,10 +178,15 @@ options:
             attachment changes are applied.
           - If C(attach) entries are present, the module attaches the Network to
             those switches.
+          - ND may identify a vPC peer to attach automatically. List each member
+            explicitly to set its attachment VLAN, ports, or switch-local options.
           - In C(state=replaced), omitting C(attach) deattaches existing
             attachments for the matching Network.
           - In C(state=overridden), attachments not specified in the desired
             configuration are deattached.
+          - External and Inter-fabric Connectivity fabrics do not support C(attachment_options),
+            C(interface_group_name), or customer VLAN mapping (C(mapping_type) and C(customer_vlan)).
+            C(native_vlan) and C(freeform_config) remain supported.
           - Not supported under C(child_fabric_config).
         type: list
         elements: dict
@@ -177,12 +196,17 @@ options:
             type: str
             required: true
           vlan_id:
-            description: Attachment VLAN ID.
+            description:
+              - Attachment VLAN ID.
+              - Changing the VLAN of an existing vPC attachment affects both members. List both members under C(attach)
+                with the same new C(vlan_id), or the module fails before writing.
+              - Reapplying the current attachment VLAN or changing only one member's ports does not require listing both members.
             type: int
           interfaces:
             description:
               - Interface attachment entries.
               - Under C(state=merged), omission preserves existing port bindings.
+              - Under V(replaced) and V(overridden), omission clears existing port bindings on a listed attachment.
               - An explicit empty list requests no interface bindings and also
                 supports a new switch-only attachment.
               - In V(replaced), V(overridden) and V(staged), removed ports cause the exact Network/switch attachment
@@ -232,7 +256,10 @@ options:
             type: bool
             default: true
           attachment_options:
-            description: Switch-specific attachment options.
+            description:
+              - Switch-specific attachment options.
+              - In V(merged), omitted options retain saved writable values; an empty dictionary resets the options.
+              - In V(replaced) and V(overridden), omitted options reset to defaults or are cleared, including route-target lists.
             type: dict
             suboptions:
               dpu_secure:
@@ -246,18 +273,20 @@ options:
                 description: Set the SVI administrative state when an SVI exists.
                 type: bool
               switch_route_target_import:
-                description: Switch-level route-target import values for VXLAN Networks.
+                description: Switch-level import route targets for VXLAN Network attachments on switches with the Border or Border Gateway role.
                 type: list
                 elements: str
               switch_route_target_export:
-                description: Switch-level route-target export values for VXLAN Networks.
+                description: Switch-level export route targets for VXLAN Network attachments on switches with the Border or Border Gateway role.
                 type: list
                 elements: str
               is_active:
                 description: Active switch selection for classic and routed fabrics only.
                 type: bool
           freeform_config:
-            description: Additional free-form CLI configuration for this attachment.
+            description:
+              - Additional free-form CLI configuration for this attachment.
+              - Omission preserves the saved value in V(merged) and clears it in V(replaced) and V(overridden).
             type: str
       network_id:
         description:
@@ -278,7 +307,7 @@ options:
           - New Networks default to C(normal). Omission preserves an existing Network's type in all write states,
             including C(replaced), C(overridden), and C(staged).
           - C(primary) is mapped to the ND private primary Network type.
-          - C(primary) supports Layer 2 and Layer 3. When its layer is derived, VRF or L3-specific properties select Layer 3
+          - C(primary) supports Layer 2 and Layer 3. When its network_mode is derived, VRF or L3-specific properties select Layer 3
             and require O(config.vrf_name); otherwise it uses Layer 2.
           - C(community) and C(isolated) are mapped to private secondary Network templates and require O(config.primary_network_id).
           - C(primary), C(community), and C(isolated) are not supported on Multi-cluster Fabric groups.
@@ -298,11 +327,21 @@ options:
       vlan_name:
         description: VLAN name; names over 32 characters require switch support for long VLAN names.
         type: str
+      route_target_both:
+        description:
+          - Enable automatic L2VNI route-target import/export assignment.
+          - NX-OS specific.
+          - Configure this on the standalone fabric or the Fabric-group parent, not under O(config.child_fabric_config).
+        type: bool
       gateway_ipv4_address:
-        description: IPv4 gateway address and prefix.
+        description:
+          - IPv4 gateway address and prefix.
+          - An empty string clears the gateway; omission in V(merged) preserves it.
         type: str
       gateway_ipv6_address:
-        description: IPv6 gateway address and prefix.
+        description:
+          - IPv6 gateway address and prefix.
+          - An empty string clears the gateway; omission in V(merged) preserves it.
         type: str
       secondary_gateway_ipv4_collection:
         description: Secondary IPv4 gateway addresses.
@@ -393,7 +432,9 @@ options:
           - Per-child-fabric override entries for Fabric groups and Multi-cluster Fabric groups.
           - Each entry targets a child member fabric and may override its
             fabric-instance multicast, DHCP, TRM, and NetFlow settings.
-          - Omitted fields are not explicitly changed on the child.
+          - In V(merged), omitted fields retain existing child settings.
+          - For definition requests in V(replaced) and V(overridden), omitted editable settings reset on member fabrics,
+            including when the member entry is omitted. Inherited parent fields and allocated multicast addresses are retained.
           - C(attach), C(deploy), Network name, mode, VRF,
             Network ID, VLAN ID, VLAN name, gateways, interface description,
             MTU, routing tag, ARP suppression,
@@ -475,7 +516,7 @@ EXAMPLES = r"""
     state: merged
     config:
       - network_name: Network_BLUE
-        layer: layer2
+        network_mode: layer2
         network_id: 50010
         vlan_id: 2001
         vlan_name: Network_BLUE_VLAN
@@ -488,7 +529,7 @@ EXAMPLES = r"""
     state: merged
     config:
       - network_name: Network_BLUE
-        layer: layer2
+        network_mode: layer2
         network_id: 50010
         vlan_id: 2001
         vlan_name: Network_BLUE_VLAN
@@ -510,11 +551,12 @@ EXAMPLES = r"""
       type: resource
     config:
       - network_name: Network_L3
-        layer: layer3
+        network_mode: layer3
         vrf_name: Tenant_A
         network_id: 50020
         vlan_id: 2002
         vlan_name: Network_L3_VLAN
+        route_target_both: true
         gateway_ipv4_address: 10.10.20.1/24
         arp_suppression: true
         routing_tag: 12345
@@ -528,7 +570,7 @@ EXAMPLES = r"""
     config:
       - network_name: PVLAN_PRIMARY
         vlan_network_type: primary
-        layer: layer2
+        network_mode: layer2
         network_id: 50100
         vlan_id: 2100
         deploy: false
@@ -545,6 +587,7 @@ EXAMPLES = r"""
         network_id: 50101
         vlan_id: 2101
         vlan_name: PVLAN_COMMUNITY_VLAN
+        route_target_both: true
         multicast_group_address: 239.1.1.101
         deploy: false
 
@@ -568,7 +611,7 @@ EXAMPLES = r"""
     state: merged
     config:
       - network_name: Network_PARENT
-        layer: layer3
+        network_mode: layer3
         vrf_name: TENANT_BLUE
         network_id: 50030
         vlan_id: 2030
@@ -592,7 +635,7 @@ EXAMPLES = r"""
     state: deleted
     config:
       - network_name: Network_BLUE
-        layer: layer2
+        network_mode: layer2
 
 # Replace Network configuration
 - name: Replace Network configuration
@@ -601,7 +644,7 @@ EXAMPLES = r"""
     state: replaced
     config:
       - network_name: Network_BLUE
-        layer: layer2
+        network_mode: layer2
         network_id: 50010
         vlan_id: 2001
         vlan_name: Network_BLUE_REPLACED
@@ -613,7 +656,7 @@ EXAMPLES = r"""
     state: overridden
     config:
       - network_name: Network_BLUE
-        layer: layer2
+        network_mode: layer2
         network_id: 50010
         vlan_id: 2001
 
@@ -623,7 +666,7 @@ EXAMPLES = r"""
     state: staged
     config:
       - network_name: Network_BLUE
-        layer: layer2
+        network_mode: layer2
         network_id: 50010
         vlan_id: 2001
         vlan_name: Network_BLUE_VLAN
@@ -634,7 +677,7 @@ EXAMPLES = r"""
               - interface_range: Ethernet1/10
                 mode: trunk
       - network_name: Network_GREEN
-        layer: layer2
+        network_mode: layer2
         network_id: 50011
         vlan_id: 2002
         vlan_name: Network_GREEN_VLAN
@@ -643,6 +686,16 @@ EXAMPLES = r"""
             interfaces:
               - interface_range: Ethernet1/11
                 mode: trunk
+
+- name: Stage removal of a switch from one Network without touching other Networks
+  cisco.nd.nd_manage_networks:
+    fabric_name: fab1
+    state: staged
+    staged_attachment_scope: listed
+    config:
+      - network_name: Network_BLUE
+        attach:
+          - ip_address: 192.0.2.10
 """
 RETURN = r"""
 network_staging_effects:
@@ -650,6 +703,7 @@ network_staging_effects:
     - Compact request-bound effect scope for V(staged), independent of output verbosity.
     - Reports affected whole switches from accepted attachment writes and changed Network definitions using existing native observations.
     - C(complete=true) requires successful non-check-mode execution, complete snapshots and bounded known effects.
+    - O(staged_attachment_scope=listed) reports C(observed_scope=listed_staged_attachments) and cannot produce a complete fabric-wide receipt.
     - Custom or dynamic effects, incomplete observations and unknown switch identities require the caller to use full reconciliation.
     - This receipt describes staging effects and does not prove deployment or successful completion of the caller's whole run.
   type: dict
@@ -683,7 +737,7 @@ before:
   elements: dict
   sample:
     - network_name: Network_BLUE
-      layer: layer2
+      network_mode: layer2
       network_id: 50010
       vlan_id: 2001
 after:
@@ -695,7 +749,7 @@ after:
   elements: dict
   sample:
     - network_name: Network_BLUE
-      layer: layer2
+      network_mode: layer2
       network_id: 50010
       vlan_id: 2001
 diff:
@@ -713,7 +767,7 @@ proposed:
   elements: dict
   sample:
     - network_name: Network_BLUE
-      layer: layer2
+      network_mode: layer2
       network_id: 50010
       vlan_id: 2001
 gathered:
@@ -723,7 +777,7 @@ gathered:
   elements: dict
   sample:
     - network_name: Network_BLUE
-      layer: layer2
+      network_mode: layer2
       network_id: 50010
       vlan_id: 2001
 workflow_trace:
@@ -868,6 +922,7 @@ def main():
             default="merged",
             choices=["merged", "replaced", "overridden", "deleted", "gathered", "staged"],
         ),
+        staged_attachment_scope=dict(type="str", default="fabric", choices=["fabric", "listed"]),
         config=dict(
             type="list",
             elements="dict",

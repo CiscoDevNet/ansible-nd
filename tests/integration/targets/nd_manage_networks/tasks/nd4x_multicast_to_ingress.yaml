@@ -1,0 +1,74 @@
+---
+- name: Require explicit opt-in to changing disposable fabric settings
+  ansible.builtin.assert:
+    that:
+      - nd4x_network_topology in ['standalone', 'msd']
+      - nd_network_harness_transition_disposable_fabrics is defined
+      - nd_network_harness_transition_disposable_fabrics is sequence
+      - nd_network_harness_transition_disposable_fabrics is not string
+      - nd_network_harness_transition_disposable_fabrics is not mapping
+      - nd4x_network_fabric in nd_network_harness_transition_disposable_fabrics
+      - not ansible_check_mode
+
+- name: Run and clean up the multicast-to-ingress cases
+  environment:
+    ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"
+  vars:
+    nd_network_harness_pvlan_tests_enabled: true
+    ansible_command_timeout: "{{ nd_network_harness_command_timeout | default(600) }}"
+    nd4x_transition_member: "{{ nd4x_network_child if nd4x_network_topology == 'msd' else nd4x_network_fabric }}"
+    nd4x_transition_original: >-
+      {{ (nd4x_network_receiving_fabrics.results | selectattr('item.name', 'equalto', nd4x_transition_member) | first).current
+         | dict2items | selectattr('key', 'in', ['name', 'category', 'securityDomain', 'licenseTier', 'location', 'management', 'telemetryCollection'])
+         | items2dict }}
+    nd4x_transition_api: "/api/v1/manage/fabrics/{{ nd4x_transition_member | urlencode }}"
+    nd4x_transition_group: "{{ nd_network_harness_ir_multicast_group | default('239.1.1.37') }}"
+    nd4x_transition_peer_group: "{{ nd_network_harness_transition_peer_group | default('239.1.1.38') }}"
+  block:
+    - name: Discover the full scope and reserve test identities
+      ansible.builtin.include_tasks: nd4x_preflight.yaml
+
+    - name: Require supported ND and exactly the declared disposable scope with no Networks
+      ansible.builtin.assert:
+        that:
+          - nd4x_network_version.current.platformVersion is version('4.3.1', '>=')
+          - nd4x_network_ownership_claimed | bool
+          - nd4x_network_scopes | map(attribute='name') | sort == nd_network_harness_transition_disposable_fabrics | sort
+          - nd4x_network_scopes | length == (3 if nd4x_network_topology == 'msd' else 1)
+          - nd4x_network_baseline.values() | flatten | length == 0
+          - nd4x_transition_group != nd4x_transition_peer_group
+
+    - name: Require multicast on each DC VXLAN receiving fabric and PVLAN on standalone
+      ansible.builtin.assert:
+        that:
+          - item.current.management.type in ['vxlanIbgp', 'vxlanEbgp']
+          - item.current.management.replicationMode == 'multicast'
+          - nd4x_network_topology == 'msd' or item.current.management.privateVlan is sameas true
+      loop: "{{ nd4x_network_receiving_fabrics.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Read switch and VRF inventories before changing fabric settings
+      cisco.nd.nd_rest:
+        path: "{{ item[0].api }}/{{ item[1] }}?max=1&offset=0"
+        method: get
+      loop: "{{ nd4x_network_scopes | product(['switches', 'vrfs']) | list }}"
+      loop_control:
+        label: "{{ item[0].name }}/{{ item[1] }}"
+      register: nd4x_transition_inventories
+
+    - name: Require complete empty switch and VRF inventories
+      ansible.builtin.assert:
+        that:
+          - item.status | int == 200
+          - item.current[item.item[1]] == []
+          - item.current.meta.counts.remaining | default(0) | int == 0
+      loop: "{{ nd4x_transition_inventories.results }}"
+      loop_control:
+        label: "{{ item.item[0].name }}/{{ item.item[1] }}"
+
+    - name: Run each transition against a fresh multicast baseline
+      ansible.builtin.include_tasks: nd4x_multicast_to_ingress_case.yaml
+      loop: "{{ ['merged', 'replaced'] if nd4x_network_topology == 'standalone' else ['merged'] }}"
+      loop_control:
+        loop_var: nd4x_transition_state

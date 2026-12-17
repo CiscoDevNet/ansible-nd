@@ -1,0 +1,134 @@
+---
+- name: Require a disposable standalone fabric or a two-member Fabric Group
+  ansible.builtin.assert:
+    that:
+      - nd4x_network_topology in ['standalone', 'msd']
+      - not ansible_check_mode
+
+- name: Run the ingress replication matrix and restore the owned definitions
+  environment:
+    ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"
+  vars:
+    nd_network_harness_pvlan_tests_enabled: true
+    ansible_command_timeout: "{{ nd_network_harness_command_timeout | default(600) }}"
+    nd4x_ir_multicast_group: "{{ nd_network_harness_ir_multicast_group | default('239.1.1.37') }}"
+    nd4x_ir_secondary_group: >-
+      {{ {'multicast_group_address': nd4x_ir_multicast_group}
+         if nd4x_ir_modes.get(nd4x_network_fabric) == 'multicast' else {} }}
+    nd4x_ir_primary:
+      network_name: "{{ nd4x_network_names[3] }}"
+      network_mode: layer2
+      vlan_network_type: primary
+      network_id: "{{ nd4x_network_pvlan_primary.network_id }}"
+      vlan_id: "{{ nd4x_network_pvlan_primary.vlan_id }}"
+    nd4x_ir_secondaries:
+      - "{{ nd4x_network_pvlan_secondaries[0] | combine({'vlan_name': 'ND4X_COMMUNITY_SEED'}, nd4x_ir_secondary_group) }}"
+      - "{{ nd4x_network_pvlan_secondaries[1] | combine({'vlan_name': 'ND4X_ISOLATED_SEED'}, nd4x_ir_secondary_group) }}"
+    nd4x_ir_secondary_updates:
+      - {network_name: "{{ nd4x_network_names[4] }}", vlan_name: ND4X_COMMUNITY_UPDATED}
+      - {network_name: "{{ nd4x_network_names[5] }}", vlan_name: ND4X_ISOLATED_UPDATED}
+  block:
+    - name: Initialize ownership for this isolated run
+      ansible.builtin.set_fact:
+        nd4x_ir_ready: false
+
+    - name: Discover the full scope and reserve unused Network and VRF identities
+      ansible.builtin.include_tasks: nd4x_preflight.yaml
+
+    - name: Exercise replication settings without changing them
+      when: nd4x_network_supported | bool
+      block:
+        - name: Check the receiving fabric types, replication modes, and PVLAN prerequisites
+          ansible.builtin.assert:
+            that:
+              - item.current.management.type in ['vxlanIbgp', 'vxlanEbgp']
+              - item.current.management.replicationMode | default('') in ['ingress', 'multicast']
+              - item.current.management.privateVlan is sameas true
+          loop: "{{ nd4x_network_receiving_fabrics.results }}"
+          loop_control:
+            label: "{{ item.item.name }}"
+
+        - name: Record the controller-reported mode for each receiving fabric
+          ansible.builtin.set_fact:
+            nd4x_ir_modes: >-
+              {{ dict(nd4x_network_receiving_fabrics.results | map(attribute='item.name')
+                 | zip(nd4x_network_receiving_fabrics.results | map(attribute='current.management.replicationMode'))) }}
+
+        - name: Read the Fabric Group's own PVLAN setting
+          cisco.nd.nd_rest:
+            path: "{{ nd4x_network_api }}"
+            method: get
+          register: nd4x_ir_parent
+          when: nd4x_network_topology == 'msd'
+
+        - name: Require exactly one ingress member and one multicast member
+          ansible.builtin.assert:
+            that:
+              - nd4x_ir_parent.current.management.privateVlan is sameas true
+              - nd4x_ir_modes.values() | sort == ['ingress', 'multicast']
+          when: nd4x_network_topology == 'msd'
+
+        - name: Read switch inventory before any definition write
+          cisco.nd.nd_rest:
+            path: "{{ item.api }}/switches?max=1&offset=0"
+            method: get
+          loop: "{{ nd4x_network_scopes }}"
+          register: nd4x_ir_switches
+
+        - name: Require all receiving fabrics and the parent to be switch-free
+          ansible.builtin.assert:
+            that:
+              - item.status | int == 200
+              - item.current.switches == []
+              - item.current.meta.counts.remaining | default(0) | int == 0
+          loop: "{{ nd4x_ir_switches.results }}"
+          loop_control:
+            label: "{{ item.item.name }}"
+
+        - name: Arm scoped cleanup after checking the entire switch-free scope
+          ansible.builtin.set_fact:
+            nd4x_ir_ready: true
+
+        - name: Exercise regular Network PUTs on the mixed Fabric Group
+          ansible.builtin.include_tasks: nd4x_enable_ir_regular.yaml
+          when: nd4x_network_topology == 'msd'
+
+        - name: Create the owned Layer 2 primary PVLAN
+          cisco.nd.nd4x_module_test:
+            module: cisco.nd.nd_manage_networks
+            state: merged
+            common_args: "{{ nd4x_network_common_args }}"
+            config: "{{ lookup('ansible.builtin.template', 'nd_network_conf.j2', template_vars={'network_conf': [nd4x_ir_primary]}) | from_yaml }}"
+            check_mode_queries: "{{ nd4x_network_snapshots }}"
+            expected: "{{ nd4x_network_expected_change }}"
+
+        - name: Exercise community and isolated PVLAN writes
+          ansible.builtin.include_tasks: nd4x_enable_ir_pvlan.yaml
+          loop:
+            - {verb: POST, config: "{{ nd4x_ir_secondaries }}"}
+            - {verb: PUT, config: "{{ nd4x_ir_secondary_updates }}"}
+          loop_control:
+            loop_var: nd4x_ir_phase
+            label: "{{ nd4x_ir_phase.verb }}"
+
+        - name: Reject explicit multicast groups on the standalone ingress fabric
+          ansible.builtin.include_tasks: nd4x_enable_ir_reject.yaml
+          vars:
+            nd4x_ir_reject_fabric: "{{ nd4x_network_fabric }}"
+            nd4x_ir_reject_config: "{{ nd4x_ir_target.config | combine({'multicast_group_address': nd4x_ir_multicast_group}) }}"
+            nd4x_ir_reject_queries:
+              - path: "{{ nd4x_network_api }}/networks/{{ nd4x_ir_reject_config.network_name }}"
+                expected_status: "{{ nd4x_ir_target.status }}"
+          loop:
+            - {config: "{{ nd4x_network_seed }}", status: 404}
+            - {config: "{{ nd4x_ir_secondary_updates[0] }}", status: 200}
+            - {config: "{{ nd4x_ir_secondary_updates[1] }}", status: 200}
+          loop_control:
+            loop_var: nd4x_ir_target
+            label: "{{ nd4x_ir_target.config.network_name }}"
+          when: nd4x_ir_modes.get(nd4x_network_fabric) == 'ingress'
+
+  always:
+    - name: Remove only the reserved fixtures and verify baseline restoration
+      ansible.builtin.include_tasks: nd4x_cleanup.yaml
+      when: nd4x_ir_ready | default(false) | bool

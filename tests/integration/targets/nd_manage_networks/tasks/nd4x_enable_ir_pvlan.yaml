@@ -1,0 +1,78 @@
+---
+- name: "{{ nd4x_ir_phase.verb }} and repeat both secondary PVLAN definitions"
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_networks
+    state: merged
+    common_args: "{{ nd4x_network_common_args }}"
+    config: "{{ lookup('ansible.builtin.template', 'nd_network_conf.j2', template_vars={'network_conf': nd4x_ir_phase.config}) | from_yaml }}"
+    check_mode_queries: "{{ nd4x_network_snapshots }}"
+    expected: "{{ nd4x_network_expected_change }}"
+  register: nd4x_ir_pvlan
+
+- name: Verify the two requested secondary definitions omit the template replication flag
+  vars:
+    nd4x_ir_apply: "{{ nd4x_ir_pvlan.first_run_result.parent_fabric | default(nd4x_ir_pvlan.first_run_result) }}"
+    nd4x_ir_calls: "{{ nd4x_ir_apply.api_verbs | zip(nd4x_ir_apply.api_paths, nd4x_ir_apply.api_payload) | rejectattr('0', 'equalto', 'GET') | list }}"
+    nd4x_ir_writes: "{{ nd4x_ir_calls | map(attribute='2') | list }}"
+    nd4x_ir_rows: "{{ nd4x_ir_writes | map(attribute='networks') | flatten if nd4x_ir_phase.verb == 'POST' else nd4x_ir_writes }}"
+  ansible.builtin.assert:
+    that:
+      - nd4x_ir_calls | map(attribute='0') | unique | list == [nd4x_ir_phase.verb]
+      - >-
+        nd4x_ir_calls | map(attribute='1') | sort ==
+        ([nd4x_network_api ~ '/networks'] if nd4x_ir_phase.verb == 'POST'
+         else [nd4x_network_api ~ '/networks/' ~ nd4x_network_names[4], nd4x_network_api ~ '/networks/' ~ nd4x_network_names[5]] | sort)
+      - nd4x_ir_rows | map(attribute='networkName') | sort == nd4x_network_names[4:6] | sort
+      - nd4x_ir_rows | map(attribute='fabricName') | unique | list == [nd4x_network_fabric]
+      - nd4x_ir_rows | map(attribute='vlanNetworkType') | sort == ['privateSecondaryCommunity', 'privateSecondaryIsolated']
+      - nd4x_ir_rows | selectattr('networkTemplateConfig.enableIR', 'defined') | list == []
+      - >-
+        nd4x_ir_rows | map(attribute='networkTemplateConfig.mcastGroup', default='omitted') | list ==
+        ([nd4x_ir_multicast_group, nd4x_ir_multicast_group] if nd4x_ir_modes.get(nd4x_network_fabric) == 'multicast' else ['omitted', 'omitted'])
+
+- name: Require no direct secondary PVLAN writes to Fabric Group members
+  ansible.builtin.assert:
+    that:
+      - item.api_verbs | difference(['GET']) | length == 0
+  loop: "{{ nd4x_ir_pvlan.first_run_result.child_fabrics | default([]) }}"
+  loop_control:
+    label: "{{ item.fabric_name }}"
+
+- name: Require zero PUTs or other writes on the unchanged secondary PVLAN repeat
+  vars:
+    nd4x_ir_repeat: "{{ nd4x_ir_pvlan.second_run_result }}"
+  ansible.builtin.assert:
+    that:
+      - item.api_verbs | difference(['GET']) | length == 0
+  loop: "{{ [nd4x_ir_repeat.parent_fabric | default(nd4x_ir_repeat)] + (nd4x_ir_repeat.child_fabrics | default([])) }}"
+  loop_control:
+    label: "{{ item.fabric_name | default(nd4x_network_fabric) }}"
+
+- name: Read both secondary definitions from each receiving scope
+  cisco.nd.nd_rest:
+    path: "{{ item[0].api }}/networks/{{ item[1].network_name }}"
+    method: get
+  loop: "{{ nd4x_network_scopes | product(nd4x_ir_phase.config) | list }}"
+  loop_control:
+    label: "{{ item[0].name }} / {{ item[1].network_name }}"
+  register: nd4x_ir_pvlan_readback
+
+- name: Verify secondary PVLAN association, VLAN name and replication by readback
+  vars:
+    nd4x_ir_scope: "{{ item.item[0].name }}"
+    nd4x_ir_config: "{{ item.current.networkTemplateConfig }}"
+    nd4x_ir_template: "{{ nd4x_ir_config | from_json if nd4x_ir_config is string else nd4x_ir_config }}"
+    nd4x_ir_readback_flag: >-
+      {{ (nd4x_ir_modes[nd4x_ir_scope] == 'ingress') | string | lower if nd4x_ir_scope in nd4x_ir_modes else 'omitted' }}
+  ansible.builtin.assert:
+    that:
+      - item.status | int == 200
+      - item.current.primaryNetworkId | int == nd4x_ir_primary.network_id | int
+      - nd4x_ir_template.vlanName == item.item[1].vlan_name
+      - nd4x_ir_template.enableIR | default('omitted') | string | lower == nd4x_ir_readback_flag
+      - >-
+        nd4x_ir_scope != nd4x_network_fabric or
+        nd4x_ir_template.mcastGroup | default('omitted') == (nd4x_ir_multicast_group if nd4x_ir_modes.get(nd4x_ir_scope) == 'multicast' else 'omitted')
+  loop: "{{ nd4x_ir_pvlan_readback.results }}"
+  loop_control:
+    label: "{{ item.item[0].name }} / {{ item.item[1].network_name }}"

@@ -1,0 +1,92 @@
+---
+- name: Seed one TRM family with an external RP
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_vrfs
+    state: staged
+    common_args: "{{ nd4x_vrf_common_args }}"
+    module_args: {staged_attachment_scope: listed}
+    config: "{{ [nd4x_vrf_parity_base | combine(nd4x_vrf_parity_family.seed, {'underlay_mcast_ip': nd4x_vrf_parity_mcast})] }}"
+    check_mode_queries: "{{ nd4x_vrf_parity_queries }}"
+    nd_queries:
+      - path: "{{ nd4x_vrf_parity_path }}"
+        expected_status: 200
+        expect:
+          - {jsonpath: "$.current.fabricData.trmData.{{ nd4x_vrf_parity_family.flag }}", equals: true}
+          - {jsonpath: "$.current.fabricData.trmData.{{ nd4x_vrf_parity_family.external }}", equals: true}
+    expected: "{{ nd4x_vrf_expected_change }}"
+  register: nd4x_vrf_parity_trm_seed
+
+- name: Verify populated MVPN targets clear while IPv4 TRM remains on
+  when: nd4x_vrf_parity_family.option == 'trm_enable'
+  block:
+    - name: Reconcile with the existing external RP and no MVPN targets
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_vrfs
+        state: staged
+        common_args: "{{ nd4x_vrf_common_args }}"
+        module_args: {staged_attachment_scope: listed}
+        config:
+          - "{{ nd4x_vrf_parity_base | combine(nd4x_vrf_parity_mvpn_clear) }}"
+        check_mode_queries: "{{ nd4x_vrf_parity_queries }}"
+        nd_queries: "{{ nd4x_vrf_parity_queries }}"
+        expected: "{{ nd4x_vrf_expected_change }}"
+      vars:
+        nd4x_vrf_parity_mvpn_clear:
+          trm_enable: true
+          rp_external: true
+          rp_address: "{{ nd4x_vrf_parity_family.seed.rp_address }}"
+          underlay_mcast_ip: "{{ nd4x_vrf_parity_mcast }}"
+      register: nd4x_vrf_parity_trm_mvpn
+
+    - name: Require a real clear and unchanged replay for both MVPN lists
+      vars:
+        nd4x_vrf_parity_seed_trm: "{{ nd4x_vrf_parity_trm_seed.nd_query_results[0].result.current.fabricData.trmData }}"
+        nd4x_vrf_parity_mvpn_trm: "{{ nd4x_vrf_parity_trm_mvpn.nd_query_results[0].result.current.fabricData.trmData }}"
+      ansible.builtin.assert:
+        that:
+          - nd4x_vrf_parity_seed_trm.mvpnRouteTargetImport == ['65000:50981']
+          - nd4x_vrf_parity_seed_trm.mvpnRouteTargetExport == ['65000:50982']
+          - nd4x_vrf_parity_mvpn_trm.ipv4Trm is sameas true
+          - nd4x_vrf_parity_mvpn_trm.mvpnRouteTargetImport | default([], true) == []
+          - nd4x_vrf_parity_mvpn_trm.mvpnRouteTargetExport | default([], true) == []
+          - nd4x_vrf_parity_trm_mvpn.first_run_result.api_paths | select('search', '/deploy') | list == []
+
+- name: Disable only the tested TRM family with a sparse merged update
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_vrfs
+    state: merged
+    common_args: "{{ nd4x_vrf_common_args }}"
+    config: "{{ [{'vrf_name': nd_vrf_harness_parity_target, nd4x_vrf_parity_family.option: false}] }}"
+    check_mode_queries: "{{ nd4x_vrf_parity_queries }}"
+    nd_queries: "{{ nd4x_vrf_parity_queries }}"
+    expected: "{{ nd4x_vrf_expected_change }}"
+  register: nd4x_vrf_parity_trm_disable
+
+- name: Verify the RP is cleared without a deployment
+  vars:
+    nd4x_vrf_parity_saved_trm: "{{ nd4x_vrf_parity_trm_disable.nd_query_results[0].result.current.fabricData.trmData }}"
+  ansible.builtin.assert:
+    that:
+      - nd4x_vrf_parity_saved_trm[nd4x_vrf_parity_family.flag] is sameas false
+      - not (nd4x_vrf_parity_saved_trm[nd4x_vrf_parity_family.external] | default(false))
+      - nd4x_vrf_parity_saved_trm[nd4x_vrf_parity_family.rp] | default('', true) == ''
+      - nd4x_vrf_parity_saved_trm.l3VniMulticastGroup | default('', true) == ''
+      - nd4x_vrf_parity_trm_seed.first_run_result.api_paths | select('search', '/deploy') | list == []
+      - nd4x_vrf_parity_trm_disable.first_run_result.api_paths | select('search', '/deploy') | list == []
+
+- name: Require the first staged run after sparse TRM disable to be unchanged
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_vrfs
+    state: staged
+    common_args: "{{ nd4x_vrf_common_args }}"
+    module_args: {staged_attachment_scope: listed}
+    config: "{{ [nd4x_vrf_parity_base | combine({nd4x_vrf_parity_family.option: false})] }}"
+    check_mode_queries: "{{ nd4x_vrf_parity_queries }}"
+    expected: "{{ nd4x_vrf_expected_no_change }}"
+  register: nd4x_vrf_parity_trm_staged
+
+- name: Require zero writes on the first unchanged staged run
+  ansible.builtin.assert:
+    that:
+      - nd4x_vrf_parity_trm_staged.first_run_result.api_verbs | intersect(['PUT', 'PATCH', 'DELETE']) | list == []
+      - nd4x_vrf_parity_trm_staged.first_run_result.api_paths | select('search', '/deploy') | list == []

@@ -53,6 +53,128 @@ contains this contributor guide and reusable examples. It is not a second source
 
 Do not maintain duplicate executable scenarios under both `playbooks/` and `targets/`. The target-local hierarchy is authoritative because `ansible-test network-integration` packages and executes integration targets from `tests/integration/targets/`.
 
+### Listed VRF and Network staging
+
+Run `nd_manage_vrfs` and/or `nd_manage_networks` with `--tags nd4x_staged_listed`.
+Use a collection with both modules' `staged_attachment_scope` support and reserve two
+existing test definitions per target on a managed standalone External Connectivity fabric.
+Set `nd_vrf_harness_listed_target` and `nd_vrf_harness_listed_unlisted`, or
+`nd_network_harness_listed_target` and `nd_network_harness_listed_unlisted`.
+Set `ansible_it_fabric`, `ansible_switch1` (retained binding), and `ansible_switch2`
+(detached from the listed resource). Both switches must be independent and the fixture
+bindings must be undeployed. Use Network fixtures without port bindings.
+
+Each case seeds the listed fixture on both switches and the unlisted fixture on the
+second switch. It compares controller snapshots around check mode, verifies one exact
+detach and one unchanged repeat, and compares the retained and unlisted bindings with
+their original rows. The case bypasses the normal harness cleanup and leaves both
+definitions and the resulting pending bindings in place. It does not deploy.
+
+### Disabled fabric feature preflight
+
+Run `nd_manage_vrfs` and/or `nd_manage_networks` with `--tags nd4x_fabric_features`
+and without global `--check`. Use a collection that includes the state-contract fabric
+preflight fixes. Set `ansible_it_fabric` to a standalone AI or Data Center VXLAN
+iBGP/eBGP fabric. Repeat the run on each variant to cover the four-fabric matrix.
+
+Set `nd_vrf_harness_feature_preflight_target` to an existing disposable VRF with
+IPv4 TRM, IPv6 TRM, and NetFlow disabled in both its definition and fabric settings.
+For Networks, set `nd_network_harness_feature_preflight_target` to an existing
+disposable Layer 3 Network with an IPv6 gateway and IPv4 TRM, IPv6 TRM, and NetFlow
+disabled at both levels.
+
+The harness requires the specific local preflight error and `changed: false` in both
+check mode and apply. It compares native reads around check mode and again after
+apply. Use an HTTP request trace to verify the absence of write attempts independently
+of readback. The cases do not seed or clean up definitions, change fabric settings,
+touch attachments, or deploy.
+
+### Standalone VXLAN definition parity
+
+Run `--tags nd4x_vxlan_parity` with `ansible_it_fabric` set to a switch-free
+standalone AI or Data Center VXLAN iBGP/eBGP test fabric. Set
+`nd_vrf_harness_parity_target` or `nd_network_harness_parity_target` to an existing
+disposable definition. Run on each intended fabric type separately.
+
+The VRF case leaves the existing L3VNI mode intact while checking route-target
+clears, staged replay, and fallback from a distinct IPv6 route map to IPv4. It
+exercises IPv4 and IPv6 TRM disable only when the corresponding fabric flag is
+enabled, and NetFlow disable only when the fabric flag is enabled and
+`nd_vrf_harness_monitor` is set. Run against both VLAN-backed and no-VLAN VRFs
+to verify mode preservation in both directions.
+
+The Network case requires an active TRM Layer 3 fixture with an IPv4 gateway.
+It verifies that omission of a saved IGMP 2 is unchanged and an explicit change
+from 3 to 2 applies once. Neither case changes fabric settings or deploys. The
+reserved definitions are left in place with the tested values.
+
+### Network ingress replication
+
+Run `nd_manage_networks` with `--tags nd4x_enable_ir` and a collection that
+omits the Network replication flags and validates explicit multicast groups.
+Run normally, without global `--check`. Reserve free Network IDs, VLANs and a
+VRF ID using `nd_network_base_id` and `nd_network_base_vlan`.
+
+- Run once per mode with `nd_network_test_topology=standalone` and
+  `ansible_it_fabric` set to a switch-free Data Center VXLAN fabric with PVLAN
+  enabled. The test reads the fabric's actual replication mode.
+- Run with `nd_network_test_topology=msd`, `ansible_msd_parent_fabric` and
+  `ansible_msd_child_fabric` naming the parent and either member. The parent
+  must contain exactly two switch-free Data Center VXLAN members, one ingress
+  and one multicast, with PVLAN enabled on the parent and both members.
+
+The Fabric Group test checks that parent and member PUTs omit the replication
+flag while the multicast member gets its requested group address. Both
+topologies verify that community and isolated POSTs and PUTs omit the template
+flag, that ND reports the owning fabric's mode, and that identical repeats send
+no writes. The ingress cases verify a local rejection in check mode and apply.
+Set `nd_network_harness_ir_multicast_group` to an address in the test fabric's
+multicast pool if the default `239.1.1.37` isn't suitable. The harness does not change
+fabric settings, attach resources, or deploy. It deletes only its reserved
+definitions and verifies the original inventory afterward.
+
+### Network multicast-to-ingress transition
+
+Run `nd_manage_networks` with `--tags nd4x_multicast_to_ingress` on ND 4.3.1
+or later, with the Network PUT fix from `cebf0db8` installed. Use the same
+topology, fabric, and ID variables as above. Set
+`nd_network_harness_transition_disposable_fabrics` to the exact list of fabric
+names in scope, including the parent and both members for `msd`. All fabrics
+must have no switches, Networks, or VRFs. Start each receiving fabric in
+multicast mode; enable PVLAN on the standalone fabric.
+
+Standalone runs `merged` and `replaced` for a regular Layer 2 Network and
+community and isolated PVLANs. In `msd`, the selected child
+(`ansible_msd_child_fabric`) switches to ingress; the other member stays
+multicast. Set `nd_network_harness_transition_peer_group` if the second
+member's pool does not allow the default `239.1.1.38`.
+
+The harness verifies that the old group remains in readback after the fabric
+flip, then checks that the Network PUT omits it only on the ingress fabric.
+It verifies the saved settings, PVLAN associations, and zero PUTs on each
+unchanged repeat. It restores the original fabric settings and removes its
+fixtures without attaching resources or deploying.
+
+### Additional vPC attachment coverage
+
+Use `--tags nd4x_vpc_first_attach` on a standalone fabric with only the two
+reserved members of a confirmed pair. Set `ansible_switch1` and
+`ansible_switch2` to the source and peer IPs, and provide an existing definition
+unattached on both switches: `nd_vrf_harness_vpc_first_target` or
+`nd_network_harness_vpc_first_target`. For the Network case, set an unused
+`nd_network_harness_vpc_first_vlan`. The test verifies one explicit attachment
+request, both pending bindings by readback, no copied switch-local settings on
+the peer, and an unchanged repeat.
+
+Use `nd_network_harness_vpc_second_port` with `--tags nd4x_staged_vpc` to add
+the two-to-one port shrink case after the all-port clear. It checks that both
+restore rows are validated before detach and the peer's binding and settings
+survive. The simulated peer-only validation failure remains covered by the
+module's zero-write regression. Set `nd_network_harness_vpc_new_vlan` to an
+unused attachment VLAN to exercise the one-member rejection and the matching
+two-member update. The vPC cases do not deploy or clean up the pending test
+bindings.
+
 ## Responsibility split
 
 ### Responsibilities handled by the action plugin

@@ -91,7 +91,7 @@
       - vrf_name: ansible-nd-vrf-merged-stage-switch
         vrf_id: "{{ nd_vrf_base_id + 12 }}"
         vlan_id: "{{ nd_vrf_base_vlan + 12 }}"
-        vrf_description: Ansible ND VRF merged staged switch deploy
+        vrf_description: Ansible ND VRF merged staged resource deploy
         adv_host_routes: true
         adv_default_routes: false
         static_default_route: false
@@ -109,7 +109,7 @@
       - vrf_name: ansible-nd-vrf-merged-stage-switch
         vrf_id: "{{ nd_vrf_base_id + 12 }}"
         vlan_id: "{{ nd_vrf_base_vlan + 12 }}"
-        vrf_description: Ansible ND VRF merged staged switch deploy
+        vrf_description: Ansible ND VRF merged staged resource deploy
         adv_host_routes: true
         adv_default_routes: false
         static_default_route: false
@@ -157,6 +157,7 @@
 
 - name: Merged TC1 - Merge VRF
   cisco.nd.nd_manage_vrfs: &merged_conf
+    config_actions: {type: resource, deploy: false}
     fabric_name: "{{ target_fabric }}"
     state: merged
     config: "{{ nd_vrf_standalone_merged_conf }}"
@@ -176,6 +177,7 @@
 
 - name: Merged TC1 - Gather VRFs
   cisco.nd.nd_manage_vrfs:
+    config_actions: {type: resource, deploy: false}
     fabric_name: "{{ target_fabric }}"
     state: gathered
     config: []
@@ -206,6 +208,7 @@
 
 - name: Merged TC3 - Stage VRFs Without Deploy
   cisco.nd.nd_manage_vrfs:
+    config_actions: {type: resource, deploy: false}
     fabric_name: "{{ target_fabric }}"
     state: merged
     config: "{{ nd_vrf_standalone_merged_stage_conf }}"
@@ -224,6 +227,7 @@
 
 - name: Merged TC4 - Deploy Previously Staged VRFs
   cisco.nd.nd_manage_vrfs: &merged_deploy_conf
+    config_actions: {type: resource, deploy: false}
     fabric_name: "{{ target_fabric }}"
     state: merged
     config: "{{ nd_vrf_standalone_merged_deploy_conf }}"

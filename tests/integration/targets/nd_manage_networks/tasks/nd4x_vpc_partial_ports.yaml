@@ -1,0 +1,107 @@
+---
+- name: Require a distinct second reserved port for partial removal
+  vars:
+    nd4x_vpc_reserved_ports: >-
+      {{ [nd_network_standalone_interface, nd_network_standalone_interface2, nd_network_harness_vpc_second_port]
+         | cisco.nd.tests.integration.nd_network_interface_name }}
+  ansible.builtin.assert:
+    that:
+      - nd4x_vpc_reserved_ports | unique | length == 3
+
+- name: Seed two reserved trunk ports on only the source member
+  cisco.nd.nd_manage_networks:
+    fabric_name: "{{ nd4x_network_fabric }}"
+    config_actions: {type: resource, deploy: false}
+    state: merged
+    config:
+      - network_name: "{{ nd_network_harness_vpc_network }}"
+        attach:
+          - ip_address: "{{ nd_network_standalone_switch }}"
+            interfaces:
+              - {mode: trunk, interface_range: "{{ nd_network_standalone_interface }}"}
+              - {mode: trunk, interface_range: "{{ nd_network_harness_vpc_second_port }}"}
+
+- name: Snapshot the intended two-port source and one-port peer
+  cisco.nd.nd_rest:
+    path: "{{ nd4x_vpc_path }}"
+    method: post
+    content: "{{ nd4x_vpc_query }}"
+  register: nd4x_vpc_partial_before
+
+- name: Verify both pending bindings and all reserved ports before shrinking the source
+  vars:
+    nd4x_vpc_partial_source: "{{ nd4x_vpc_partial_before.current.attachments | selectattr('switchId', 'equalto', nd4x_vpc_target_id) | first }}"
+    nd4x_vpc_partial_peer: "{{ nd4x_vpc_partial_before.current.attachments | selectattr('switchId', 'equalto', nd4x_vpc_peer_id) | first }}"
+    nd4x_vpc_partial_ports: "{{ [nd_network_standalone_interface, nd_network_harness_vpc_second_port] }}"
+  ansible.builtin.assert:
+    that:
+      - nd4x_vpc_partial_before.current.attachments | map(attribute='switchId') | sort == [nd4x_vpc_target_id, nd4x_vpc_peer_id] | sort
+      - nd4x_vpc_partial_before.current.attachments | rejectattr('status', 'equalto', 'pending') | list == []
+      - nd4x_vpc_partial_before.current.attachments | rejectattr('attach', 'equalto', true) | list == []
+      - nd4x_vpc_partial_peer.interfaces == nd4x_vpc_peer.interfaces
+      - >-
+        (nd4x_vpc_partial_source.interfaces | map(attribute='interfaceRange') | list | cisco.nd.tests.integration.nd_network_interface_name | sort) ==
+        (nd4x_vpc_partial_ports | cisco.nd.tests.integration.nd_network_interface_name | sort)
+
+- name: Stage removal of one source port, retaining the peer's binding
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_networks
+    state: staged
+    common_args: "{{ nd4x_network_common_args }}"
+    module_args: {staged_attachment_scope: listed}
+    config:
+      - network_name: "{{ nd_network_harness_vpc_network }}"
+        attach:
+          - ip_address: "{{ nd_network_standalone_switch }}"
+            interfaces:
+              - {mode: trunk, interface_range: "{{ nd_network_standalone_interface }}"}
+    check_mode_queries:
+      - path: "{{ nd4x_vpc_path }}"
+        method: post
+        content: "{{ nd4x_vpc_query }}"
+        expected_status: 200
+        unordered_paths: ['/attachments', '/attachments/*/interfaces']
+    expected: "{{ nd4x_network_expected_change }}"
+  register: nd4x_vpc_partial
+
+- name: Verify validation covers the two restores before either member detaches
+  vars:
+    nd4x_vpc_partial_attach_path: "{{ nd4x_network_api }}/networkAttachments"
+    nd4x_vpc_partial_validate_path: "{{ nd4x_vpc_partial_attach_path }}/validateInterfaces"
+    nd4x_vpc_partial_paths: "{{ nd4x_vpc_partial.first_run_result.api_paths }}"
+  ansible.builtin.assert:
+    that:
+      - nd4x_vpc_partial_validate_path in nd4x_vpc_partial_paths
+      - nd4x_vpc_partial_paths | select('equalto', nd4x_vpc_partial_attach_path) | list | length == 2
+      - nd4x_vpc_partial_paths.index(nd4x_vpc_partial_validate_path) < nd4x_vpc_partial_paths.index(nd4x_vpc_partial_attach_path)
+      - >-
+        nd4x_vpc_partial.first_run_result.api_payload[nd4x_vpc_partial_paths.index(nd4x_vpc_partial_validate_path)].attachments
+        | map(attribute='switchId') | sort == [nd4x_vpc_target_id, nd4x_vpc_peer_id] | sort
+      - nd4x_vpc_partial_paths | select('search', '/deploy') | list == []
+      - nd4x_vpc_partial_attach_path not in nd4x_vpc_partial.second_run_result.api_paths
+
+- name: Read both pending bindings after partial removal and replay
+  cisco.nd.nd_rest:
+    path: "{{ nd4x_vpc_path }}"
+    method: post
+    content: "{{ nd4x_vpc_query }}"
+  register: nd4x_vpc_partial_after
+
+- name: Require exactly one retained source port and the original peer settings
+  vars:
+    nd4x_vpc_partial_source: "{{ nd4x_vpc_partial_after.current.attachments | selectattr('switchId', 'equalto', nd4x_vpc_target_id) | first }}"
+    nd4x_vpc_partial_saved_peer: "{{ nd4x_vpc_partial_before.current.attachments | selectattr('switchId', 'equalto', nd4x_vpc_peer_id) | first }}"
+    nd4x_vpc_partial_restored_peer: "{{ nd4x_vpc_partial_after.current.attachments | selectattr('switchId', 'equalto', nd4x_vpc_peer_id) | first }}"
+  ansible.builtin.assert:
+    that:
+      - nd4x_vpc_partial_source.attach is sameas true
+      - nd4x_vpc_partial_source.status == 'pending'
+      - >-
+        (nd4x_vpc_partial_source.interfaces | map(attribute='interfaceRange') | list | cisco.nd.tests.integration.nd_network_interface_name) ==
+        [nd_network_standalone_interface | cisco.nd.tests.integration.nd_network_interface_name]
+      - nd4x_vpc_partial_restored_peer.attach == nd4x_vpc_partial_saved_peer.attach
+      - nd4x_vpc_partial_restored_peer.status == nd4x_vpc_partial_saved_peer.status
+      - nd4x_vpc_partial_restored_peer.vlanId == nd4x_vpc_partial_saved_peer.vlanId
+      - nd4x_vpc_partial_restored_peer.interfaces == nd4x_vpc_partial_saved_peer.interfaces
+      - nd4x_vpc_partial_restored_peer.instanceValues | default({}, true) == nd4x_vpc_partial_saved_peer.instanceValues | default({}, true)
+      - nd4x_vpc_partial_restored_peer.extraConfig | default('', true) == nd4x_vpc_partial_saved_peer.extraConfig | default('', true)

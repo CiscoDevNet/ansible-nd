@@ -1,0 +1,100 @@
+---
+- name: Read both pending attachment VLANs and switch-local settings
+  cisco.nd.nd_rest:
+    path: "{{ nd4x_vpc_path }}"
+    method: post
+    content: "{{ nd4x_vpc_query }}"
+  register: nd4x_vpc_vlan_before
+
+- name: Require a different reserved VLAN and two pending attachments with equal VLANs
+  ansible.builtin.assert:
+    that:
+      - nd_network_harness_vpc_new_vlan | int in range(1, 4095)
+      - nd4x_vpc_vlan_before.current.attachments | map(attribute='switchId') | sort == [nd4x_vpc_target_id, nd4x_vpc_peer_id] | sort
+      - nd4x_vpc_vlan_before.current.attachments | rejectattr('status', 'equalto', 'pending') | list == []
+      - nd4x_vpc_vlan_before.current.attachments | rejectattr('attach', 'equalto', true) | list == []
+      - nd4x_vpc_vlan_before.current.attachments | map(attribute='vlanId') | map('int') | unique | list | length == 1
+      - nd_network_harness_vpc_new_vlan | int not in nd4x_vpc_vlan_before.current.attachments | map(attribute='vlanId') | map('int') | list
+
+- name: Reject a change on one vPC member before attachment mutation
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_networks
+    state: merged
+    common_args: "{{ nd4x_network_common_args }}"
+    config:
+      - network_name: "{{ nd_network_harness_vpc_network }}"
+        attach:
+          - {ip_address: "{{ nd_network_standalone_switch }}", vlan_id: "{{ nd_network_harness_vpc_new_vlan | int }}"}
+    check_mode_queries:
+      - path: "{{ nd4x_vpc_path }}"
+        method: post
+        content: "{{ nd4x_vpc_query }}"
+        expected_status: 200
+        unordered_paths: ['/attachments', '/attachments/*/interfaces']
+    idempotency: false
+    expected:
+      check_mode: {changed: false, failed: true}
+      apply: {changed: false, failed: true}
+  register: nd4x_vpc_vlan_rejected
+
+- name: Read the pair after the failed apply
+  cisco.nd.nd_rest:
+    path: "{{ nd4x_vpc_path }}"
+    method: post
+    content: "{{ nd4x_vpc_query }}"
+  register: nd4x_vpc_vlan_rejected_readback
+
+- name: Require the explicit pair guard and unchanged saved rows
+  vars:
+    nd4x_vpc_vlan_message: >-
+      list both vPC members '{{ nd4x_vpc_target_id }}' and '{{ nd4x_vpc_peer_id }}' with vlan_id={{ nd_network_harness_vpc_new_vlan | int }}
+  ansible.builtin.assert:
+    that:
+      - nd4x_vpc_vlan_message in nd4x_vpc_vlan_rejected.check_mode_result.msg
+      - nd4x_vpc_vlan_message in nd4x_vpc_vlan_rejected.first_run_result.msg
+      - >-
+        nd4x_vpc_vlan_rejected_readback.current.attachments | sort(attribute='switchId') ==
+        nd4x_vpc_vlan_before.current.attachments | sort(attribute='switchId')
+
+- name: Change the attachment VLAN only when both members are listed
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_networks
+    state: merged
+    common_args: "{{ nd4x_network_common_args }}"
+    config:
+      - network_name: "{{ nd_network_harness_vpc_network }}"
+        attach:
+          - {ip_address: "{{ nd_network_standalone_switch }}", vlan_id: "{{ nd_network_harness_vpc_new_vlan | int }}"}
+          - {ip_address: "{{ nd_network_standalone_switch2 }}", vlan_id: "{{ nd_network_harness_vpc_new_vlan | int }}"}
+    check_mode_queries:
+      - path: "{{ nd4x_vpc_path }}"
+        method: post
+        content: "{{ nd4x_vpc_query }}"
+        expected_status: 200
+        unordered_paths: ['/attachments', '/attachments/*/interfaces']
+    expected: "{{ nd4x_network_expected_change }}"
+  register: nd4x_vpc_vlan_changed
+
+- name: Read the new VLAN and preserved port bindings
+  cisco.nd.nd_rest:
+    path: "{{ nd4x_vpc_path }}"
+    method: post
+    content: "{{ nd4x_vpc_query }}"
+  register: nd4x_vpc_vlan_after
+
+- name: Verify both peers share the new VLAN and the repeat does not write
+  vars:
+    nd4x_vpc_vlan_old: "{{ nd4x_vpc_vlan_before.current.attachments | selectattr('switchId', 'equalto', item.switchId) | first }}"
+  ansible.builtin.assert:
+    that:
+      - nd4x_vpc_vlan_after.current.attachments | map(attribute='switchId') | sort == [nd4x_vpc_target_id, nd4x_vpc_peer_id] | sort
+      - item.attach is sameas true
+      - item.vlanId | int == nd_network_harness_vpc_new_vlan | int
+      - item.interfaces == nd4x_vpc_vlan_old.interfaces
+      - item.instanceValues | default({}, true) == nd4x_vpc_vlan_old.instanceValues | default({}, true)
+      - item.extraConfig | default('', true) == nd4x_vpc_vlan_old.extraConfig | default('', true)
+      - nd4x_vpc_vlan_changed.first_run_result.api_paths | select('search', '/deploy') | list == []
+      - (nd4x_network_api ~ '/networkAttachments') not in nd4x_vpc_vlan_changed.second_run_result.api_paths
+  loop: "{{ nd4x_vpc_vlan_after.current.attachments }}"
+  loop_control:
+    label: "{{ item.switchId }}"

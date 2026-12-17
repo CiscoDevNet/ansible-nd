@@ -1,0 +1,169 @@
+---
+- name: Transition only the selected receiving fabric and verify Network PUTs
+  vars:
+    nd4x_transition_primary: >-
+      {{ nd4x_network_pvlan_primary | combine({'network_mode': 'layer2'})
+         | dict2items | rejectattr('key', 'in', ['vrf_name', 'gateway_ipv4_address']) | items2dict }}
+    nd4x_transition_regular: "{{ nd4x_network_seed | combine({'multicast_group_address': nd4x_transition_group}) }}"
+    nd4x_transition_l3: "{{ nd4x_network_l3 | combine({'vlan_name': 'ND4X_TRANSITION_BEFORE'}) }}"
+    nd4x_transition_peers: "{{ nd4x_network_scopes[1:] | rejectattr('name', 'equalto', nd4x_transition_member) | list }}"
+    nd4x_transition_peer: "{{ (nd4x_transition_peers | first).name }}"
+    nd4x_transition_standalone_rows:
+      - {name: "{{ nd4x_network_names[0] }}", mode: ingress, path: "{{ nd4x_network_api }}/networks/{{ nd4x_network_names[0] }}", vlan_name: ND4X_TRANSITION_AFTER}
+      - {name: "{{ nd4x_network_names[4] }}", mode: ingress, path: "{{ nd4x_network_api }}/networks/{{ nd4x_network_names[4] }}", vlan_name: ND4X_COMMUNITY_AFTER, role: privateSecondaryCommunity}
+      - {name: "{{ nd4x_network_names[5] }}", mode: ingress, path: "{{ nd4x_network_api }}/networks/{{ nd4x_network_names[5] }}", vlan_name: ND4X_ISOLATED_AFTER, role: privateSecondaryIsolated}
+    nd4x_transition_member_rows:
+      - {name: "{{ nd4x_network_names[1] }}", mode: ingress, path: "{{ nd4x_transition_api }}/networks/{{ nd4x_network_names[1] }}", gateway: false}
+      - name: "{{ nd4x_network_names[1] }}"
+        mode: multicast
+        path: "{{ (nd4x_transition_peers | first).api }}/networks/{{ nd4x_network_names[1] }}"
+        group: "{{ nd4x_transition_peer_group }}"
+        gateway: false
+    nd4x_transition_parent_row:
+      name: "{{ nd4x_network_names[1] }}"
+      mode: parent
+      path: "{{ nd4x_network_api }}/networks/{{ nd4x_network_names[1] }}"
+      vlan_name: ND4X_TRANSITION_AFTER
+    nd4x_transition_baselines: "{{ nd4x_transition_standalone_rows if nd4x_network_topology == 'standalone' else nd4x_transition_member_rows }}"
+  block:
+    - name: Disarm the fabric restore until the PUT is attempted
+      ansible.builtin.set_fact:
+        nd4x_transition_restore: false
+
+    - name: Seed a regular Layer 2 Network, primary PVLAN and both secondary PVLAN types
+      cisco.nd.nd_manage_networks:
+        fabric_name: "{{ nd4x_network_fabric }}"
+        config_actions: {type: resource, deploy: false}
+        state: merged
+        config: "{{ lookup('ansible.builtin.template', 'nd_network_conf.j2', template_vars={'network_conf': item}) | from_yaml }}"
+      loop:
+        - "{{ [nd4x_transition_regular, nd4x_transition_primary] }}"
+        - "{{ nd4x_network_pvlan_secondaries | map('combine', {'multicast_group_address': nd4x_transition_group}) | list }}"
+      when: nd4x_network_topology == 'standalone'
+
+    - name: Seed the mixed group's owned VRF and a Network with two distinct multicast groups
+      when: nd4x_network_topology == 'msd'
+      block:
+        - name: Create the group's owned VRF
+          cisco.nd.nd_manage_vrfs:
+            fabric_name: "{{ nd4x_network_fabric }}"
+            config_actions: {type: resource, deploy: false}
+            state: merged
+            config: "{{ [nd4x_network_vrf_config] }}"
+
+        - name: Create the group's Network
+          cisco.nd.nd_manage_networks:
+            fabric_name: "{{ nd4x_network_fabric }}"
+            config_actions: {type: resource, deploy: false}
+            state: merged
+            config: "{{ [nd4x_transition_l3] }}"
+
+        - name: Seed both member settings
+          cisco.nd.nd_manage_networks:
+            fabric_name: "{{ nd4x_network_fabric }}"
+            config_actions: {type: resource, deploy: false}
+            state: merged
+            config:
+              - network_name: "{{ nd4x_network_names[1] }}"
+                child_fabric_config:
+                  - {fabric_name: "{{ nd4x_transition_member }}", gateway_on_border: true, multicast_group_address: "{{ nd4x_transition_group }}"}
+                  - {fabric_name: "{{ nd4x_transition_peer }}", gateway_on_border: true, multicast_group_address: "{{ nd4x_transition_peer_group }}"}
+
+    - name: Arm the restore before changing replication settings
+      ansible.builtin.set_fact:
+        nd4x_transition_restore: true
+
+    - name: Switch only the selected fabric from multicast to ingress replication
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_transition_api }}"
+        method: put
+        content: "{{ nd4x_transition_original | combine({'management': {'replicationMode': 'ingress'}}, recursive=true) }}"
+      no_log: true
+
+    - name: Read the fabric after the replication change
+      cisco.nd.nd_rest:
+        path: "{{ nd4x_transition_api }}"
+        method: get
+      register: nd4x_transition_ingress
+      failed_when: nd4x_transition_ingress.current.management.replicationMode != 'ingress'
+      no_log: true
+
+    - name: Read Networks before any update to establish the stale group baseline
+      cisco.nd.nd_rest:
+        path: "{{ item.path }}"
+        method: get
+      loop: "{{ nd4x_transition_baselines }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: nd4x_transition_before
+
+    - name: Require the original group and multicast flag to survive the fabric change
+      ansible.builtin.assert:
+        that:
+          - item.status | int == 200
+          - nd4x_transition_baseline_group == (item.item.group | default(nd4x_transition_group))
+          - nd4x_transition_baseline_flag | string | lower == 'false'
+          - item.item.gateway is not defined or item.current.l3Data.fabricData.gatewayOnBorder is sameas true
+      vars:
+        nd4x_transition_baseline_group: >-
+          {{ item.current.networkTemplateConfig.mcastGroup if item.item.role is defined else item.current.l2Data.fabricData.multicastGroup }}
+        nd4x_transition_baseline_flag: >-
+          {{ item.current.networkTemplateConfig.enableIR if item.item.role is defined else item.current.l2Data.fabricData.enableIr }}
+      loop: "{{ nd4x_transition_before.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Update the regular Network and both secondary PVLANs without supplying a multicast group
+      ansible.builtin.include_tasks: nd4x_multicast_to_ingress_verify.yaml
+      vars:
+        nd4x_transition_rows: "{{ nd4x_transition_standalone_rows }}"
+        nd4x_transition_seeds: "{{ [nd4x_network_seed] + nd4x_network_pvlan_secondaries }}"
+        nd4x_transition_updates: >-
+          {{ (nd4x_transition_seeds if nd4x_transition_state == 'replaced' else
+              [{'network_name': nd4x_network_names[0]}, {'network_name': nd4x_network_names[4]}, {'network_name': nd4x_network_names[5]}])
+             | zip([{'vlan_name': 'ND4X_TRANSITION_AFTER'}, {'vlan_name': 'ND4X_COMMUNITY_AFTER'}, {'vlan_name': 'ND4X_ISOLATED_AFTER'}])
+             | map('combine') | list }}
+      when: nd4x_network_topology == 'standalone'
+
+    - name: Update both mixed-group members without supplying a multicast group
+      ansible.builtin.include_tasks: nd4x_multicast_to_ingress_verify.yaml
+      vars:
+        nd4x_transition_rows: "{{ nd4x_transition_member_rows }}"
+        nd4x_transition_updates:
+          - network_name: "{{ nd4x_network_names[1] }}"
+            child_fabric_config:
+              - {fabric_name: "{{ nd4x_transition_member }}", gateway_on_border: false}
+              - {fabric_name: "{{ nd4x_transition_peer }}", gateway_on_border: false}
+      when: nd4x_network_topology == 'msd'
+
+    - name: Update the parent separately without sending either member's replication settings
+      ansible.builtin.include_tasks: nd4x_multicast_to_ingress_verify.yaml
+      vars:
+        nd4x_transition_rows: "{{ [nd4x_transition_parent_row] }}"
+        nd4x_transition_readback_rows: "{{ nd4x_transition_rows + nd4x_transition_member_rows }}"
+        nd4x_transition_updates:
+          - {network_name: "{{ nd4x_network_names[1] }}", vlan_name: ND4X_TRANSITION_AFTER}
+      when: nd4x_network_topology == 'msd'
+
+  always:
+    - name: Remove owned Network and VRF fixtures, then restore the selected fabric
+      block:
+        - name: Clean up just the reserved definitions and verify baseline inventory restoration
+          ansible.builtin.include_tasks: nd4x_cleanup.yaml
+      always:
+        - name: Restore the original multicast fabric settings without save or deployment
+          cisco.nd.nd_rest:
+            path: "{{ nd4x_transition_api }}"
+            method: put
+            content: "{{ nd4x_transition_original }}"
+          when: nd4x_transition_restore | default(false) | bool
+          no_log: true
+
+        - name: Verify the original fabric replication mode is restored
+          cisco.nd.nd_rest:
+            path: "{{ nd4x_transition_api }}"
+            method: get
+          register: nd4x_transition_restored
+          failed_when: nd4x_transition_restored.current.management.replicationMode != 'multicast'
+          when: nd4x_transition_restore | default(false) | bool
+          no_log: true
