@@ -2,9 +2,9 @@
 
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
-from __future__ import absolute_import, division, print_function
+from __future__ import annotations
 
-from typing import Any, ClassVar, Dict, List, Literal, Optional
+from typing import Any, ClassVar, Literal
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     Field,
@@ -41,7 +41,7 @@ class LocalUserSecurityDomainModel(NDNestedModel):
     """
 
     name: str = Field(alias="name")
-    roles: Optional[List[str]] = Field(default=None, alias="roles")
+    roles: list[str] | None = Field(default=None, alias="roles")
 
     @model_serializer()
     def serialize(self, info: SerializationInfo) -> Any:
@@ -75,8 +75,8 @@ class LocalUserModel(NDBaseModel):
 
     # --- Identifier Configuration ---
 
-    identifiers: ClassVar[Optional[List[str]]] = ["login_id"]
-    identifier_strategy: ClassVar[Optional[Literal["single", "composite", "hierarchical", "singleton"]]] = "single"
+    identifiers: ClassVar[list[str] | None] = ["login_id"]
+    identifier_strategy: ClassVar[Literal["single", "composite", "hierarchical", "singleton"] | None] = "single"
 
     # --- Gathered Filtering Configuration ---
 
@@ -89,7 +89,7 @@ class LocalUserModel(NDBaseModel):
     )
 
     @classmethod
-    def normalize_gathered_filter(cls, filter_item: dict) -> dict:
+    def normalize_gathered_filter(cls, filter_item: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(filter_item)
 
         for field_name in cls.gathered_filter_properties:
@@ -101,55 +101,55 @@ class LocalUserModel(NDBaseModel):
 
     # --- Serialization Configuration ---
 
-    exclude_from_diff: ClassVar[set] = {"user_password"}
+    exclude_from_diff: ClassVar[set[str]] = {"user_password"}
 
     # TODO(4.2.1) get-echoes-schema-defaults-for-unset-fields
     # ND echoes these falsy defaults for a user created without the corresponding options set (lab-verified on
     # 4.2.1; the module's integration tests assert exactly these `before` values). `False`/`0` are not "effectively
     # empty", so without this table the reverse pass of `get_diff` (issue #410) would count each echo as a removal
     # on every replaced run, breaking idempotency for playbooks that omit these options.
-    reverse_diff_defaults: ClassVar[Dict[str, Any]] = {
+    reverse_diff_defaults: ClassVar[dict[str, Any]] = {
         "xLaunch": False,
         "reuseLimitation": 0,
         "timeIntervalLimitation": 0,
     }
-    unwanted_keys: ClassVar[List] = [
+    unwanted_keys: ClassVar[list[list[str]]] = [
         ["passwordPolicy", "passwordChangeTime"],
         ["userID"],
     ]
 
     # In payload mode, nest these fields under "passwordPolicy"
-    payload_nested_fields: ClassVar[Dict[str, List[str]]] = {
+    payload_nested_fields: ClassVar[dict[str, list[str]]] = {
         "passwordPolicy": ["reuse_limitation", "time_interval_limitation"],
     }
 
     # --- Fields ---
 
     login_id: str = Field(alias="loginID")
-    email: Optional[str] = Field(default=None, alias="email")
-    first_name: Optional[str] = Field(default=None, alias="firstName")
-    last_name: Optional[str] = Field(default=None, alias="lastName")
-    user_password: Optional[SecretStr] = Field(
+    email: str | None = Field(default=None, alias="email")
+    first_name: str | None = Field(default=None, alias="firstName")
+    last_name: str | None = Field(default=None, alias="lastName")
+    user_password: SecretStr | None = Field(
         default=None,
         alias="password",
         json_schema_extra={"secret": True},
     )
-    reuse_limitation: Optional[int] = Field(default=None, alias="reuseLimitation")
-    time_interval_limitation: Optional[int] = Field(default=None, alias="timeIntervalLimitation")
-    security_domains: Optional[List[LocalUserSecurityDomainModel]] = Field(default=None, alias="rbac")
-    remote_id_claim: Optional[str] = Field(default=None, alias="remoteIDClaim")
-    remote_user_authorization: Optional[bool] = Field(default=None, alias="xLaunch")
+    reuse_limitation: int | None = Field(default=None, alias="reuseLimitation")
+    time_interval_limitation: int | None = Field(default=None, alias="timeIntervalLimitation")
+    security_domains: list[LocalUserSecurityDomainModel] | None = Field(default=None, alias="rbac")
+    remote_id_claim: str | None = Field(default=None, alias="remoteIDClaim")
+    remote_user_authorization: bool | None = Field(default=None, alias="xLaunch")
 
     # --- Serializers ---
 
     @field_serializer("user_password")
-    def serialize_password(self, value: Optional[SecretStr]) -> Optional[str]:
+    def serialize_password(self, value: SecretStr | None) -> str | None:
         return value.get_secret_value() if value else None
 
     @field_serializer("security_domains")
     def serialize_security_domains(
         self,
-        value: Optional[List[LocalUserSecurityDomainModel]],
+        value: list[LocalUserSecurityDomainModel] | None,
         info: FieldSerializationInfo,
     ) -> Any:
         if not value:
@@ -192,7 +192,7 @@ class LocalUserModel(NDBaseModel):
 
     @field_validator("security_domains", mode="before")
     @classmethod
-    def normalize_security_domains(cls, value: Any) -> Optional[List[Dict]]:
+    def normalize_security_domains(cls, value: Any) -> Any:
         """
         Accept security_domains in either format:
             - List of dicts (Ansible config): [{"name": "all", "roles": [...]}]
@@ -222,7 +222,7 @@ class LocalUserModel(NDBaseModel):
     # --- Argument Spec ---
 
     @classmethod
-    def get_argument_spec(cls) -> Dict:
+    def get_argument_spec(cls) -> dict[str, Any]:
         return dict(
             config=dict(
                 type="list",

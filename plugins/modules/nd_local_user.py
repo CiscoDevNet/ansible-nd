@@ -2,8 +2,6 @@
 
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
-from __future__ import absolute_import, division, print_function
-
 ANSIBLE_METADATA = {
     "metadata_version": "1.1",
     "status": ["preview"],
@@ -195,17 +193,91 @@ EXAMPLES = r"""
 """
 
 RETURN = r"""
+changed:
+  description: Whether the task applied a change, or would apply a change in check mode.
+  returned: after comparing the requested and initial configuration
+  type: bool
+before:
+  description: Local-user configuration from the initial controller read. Empty for O(state=gathered).
+  returned: after reading and validating the initial configuration
+  type: list
+  elements: dict
+after:
+  description:
+  - Projected local-user configuration in check mode, or the initial configuration with acknowledged writes applied.
+  - A successful response does not trigger a second controller read. Use O(state=gathered) to verify persisted settings.
+  - On a later write failure this includes earlier acknowledged writes. It may omit writes whose response was lost.
+  - Empty for O(state=gathered). Records follow the initial controller response order for existing users.
+  returned: after reading and validating the initial configuration
+  type: list
+  elements: dict
+gathered:
+  description: Local users matching the requested filters, or all local users when no filters were supplied.
+  returned: when O(state=gathered) succeeds
+  type: list
+  elements: dict
+proposed:
+  description: Configuration requested by the task, expressed using module option names.
+  returned: in write states when O(output_level) is V(info) or V(debug), after initialization
+  type: list
+  elements: dict
+diff:
+  description: Configuration differences reported by the reconciler. Empty when no separate differences are reported.
+  returned: in write states after initialization
+  type: list
+  elements: dict
+logs:
+  description: Diagnostic entries collected for the result.
+  returned: when O(output_level) is V(debug), after initialization
+  type: list
+  elements: raw
+api_paths:
+  description: Controller request paths in call order.
+  returned: on success at verbosity 2 for write calls or verbosity 3 or higher for all calls
+  type: list
+  elements: str
+api_verbs:
+  description: HTTP methods corresponding to RV(api_paths).
+  returned: at the same verbosity as RV(api_paths)
+  type: list
+  elements: str
+api_response:
+  description: Controller responses corresponding to RV(api_paths).
+  returned: on success at verbosity 3 or higher
+  type: list
+  elements: dict
+api_result:
+  description: Interpreted API results corresponding to RV(api_paths).
+  returned: on success at verbosity 3 or higher
+  type: list
+  elements: dict
+api_diff:
+  description: Per-request differences corresponding to RV(api_paths).
+  returned: on success at verbosity 3 or higher
+  type: list
+  elements: dict
+api_metadata:
+  description: Request metadata corresponding to RV(api_paths).
+  returned: on success at verbosity 3 or higher
+  type: list
+  elements: dict
+api_payload:
+  description: API request bodies corresponding to RV(api_paths). Requests without a body have a null entry.
+  returned: on success at verbosity 3 or higher
+  type: list
+  elements: raw
 """
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
-from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import require_pydantic
 from ansible_collections.cisco.nd.plugins.module_utils.models.local_user.local_user import LocalUserModel
+from ansible_collections.cisco.nd.plugins.module_utils.nd_argument_specs import nd_argument_spec
+from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.local_user import LocalUserOrchestrator
 
 
-def main():
+def main() -> None:
+    """Run a local-user state through the collection reconciler."""
     argument_spec = nd_argument_spec()
     argument_spec.update(LocalUserModel.get_argument_spec())
 
@@ -224,21 +296,19 @@ def main():
     nd_state_machine = None
 
     try:
-        # Initialize StateMachine
         nd_state_machine = NDStateMachine(
             module=module,
             model_orchestrator=LocalUserOrchestrator,
         )
 
-        # Manage state
         nd_state_machine.manage_state()
 
-        verbosity = module._verbosity if hasattr(module, "_verbosity") else 0
+        verbosity = getattr(module, "_verbosity", 0)
         module.exit_json(**nd_state_machine.output.format_with_verbosity(verbosity, nd_state_machine.results))
 
-    except Exception as e:
+    except Exception as error:
         output = nd_state_machine.output.format() if nd_state_machine else {}
-        module.fail_json(msg=f"Module execution failed: {str(e)}", **output)
+        module.fail_json(msg=f"Module execution failed: {error}", **output)
 
 
 if __name__ == "__main__":
