@@ -23,6 +23,12 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.onemanage.on
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_switches import (
     EpManageSwitchesListGet,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_fabrics_switch_actions import (
+    EpManageSwitchActionsDeployPost,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.onemanage.onemanage_fabrics_networks import (
+    EpOneManageFabricsSwitchActionsDeployPost,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_actions_models import (
     VrfDeployRequestModel,
 )
@@ -32,13 +38,19 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_at
     VrfAttachmentModel,
     VrfAttachmentQueryRequestModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import (
+    expand_desired_attachments_with_vpc_peers,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.delete_readiness import (
+    DeleteReadinessPolicy,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.strategies.base_vrf import (
     BaseVrfStrategy,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_config_utils import (
     configured_vrf_names,
     deploy_enabled_by_vrf,
-    deploy_type_by_vrf,
+    deploy_scope_by_vrf,
 )
 
 
@@ -51,8 +63,12 @@ class VrfAttachmentManager:
     """
 
     clear_vlan_id_intent_key = "_clearVlanId"
-    delete_wait_delay = 5
+    delete_wait_delay = 15
     delete_wait_chunk_size = 30
+    delete_wait_base_timeout = 600
+    delete_wait_extra_chunk_timeout = 30
+    delete_wait_max_timeout = 900
+    undeploy_retry_attempts = 3
     attachment_query_page_size = 10000
 
     def __init__(self, coordinator: Any):
@@ -86,6 +102,7 @@ class VrfAttachmentManager:
         desired: dict[tuple[str, str], dict[str, Any]] | None = None,
         current_vrf_names: list[str] | None = None,
         current: dict[tuple[str, str], dict[str, Any]] | None = None,
+        attachment_details: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Attach or detach VRFs according to state and phase."""
         state = module_args.get("state", "merged")
@@ -95,10 +112,10 @@ class VrfAttachmentManager:
         if not config and state != "overridden":
             self._trace("vrf_attachment_phase_skip", phase=phase, reason="empty_config")
             return {}
-        if phase == "pre" and state not in ("deleted", "replaced", "overridden"):
+        if phase == "pre" and state not in ("deleted", "replaced", "overridden", "staged"):
             self._trace("vrf_attachment_phase_skip", phase=phase, reason="state_not_pre_detach")
             return {}
-        if phase == "post" and state not in ("merged", "replaced", "overridden"):
+        if phase == "post" and state not in ("merged", "replaced", "overridden", "staged"):
             self._trace("vrf_attachment_phase_skip", phase=phase, reason="state_not_post_attach")
             return {}
         if current_vrf_names == []:
@@ -111,26 +128,29 @@ class VrfAttachmentManager:
             return {}
 
         vrf_names = configured_vrf_names(config)
-        deploy_enabled = deploy_enabled_by_vrf(config)
+        deploy_enabled = deploy_enabled_by_vrf(config, getattr(self.coordinator, "config_actions", None))
 
         query_all = state == "overridden"
         query_vrf_names = current_vrf_names
         if query_vrf_names is None:
             query_vrf_names = None if query_all else vrf_names
-        attachment_details = None
+        raw_attachment_details = attachment_details
         if current is None:
-            attachment_details = self.coordinator._current_attachment_details(module_args, strategy, query_vrf_names)
-            current = self.coordinator._attachment_map_from_details(attachment_details)
+            if raw_attachment_details is None:
+                raw_attachment_details = self.coordinator._current_attachment_details(module_args, strategy, query_vrf_names)
+            current = self.coordinator._attachment_map_from_details(raw_attachment_details)
             self._trace(
                 "vrf_attachment_current_loaded",
                 phase=phase,
                 queried_vrf_names=query_vrf_names,
-                attachment_count=len(attachment_details or []),
+                attachment_count=len(raw_attachment_details or []),
                 current_count=len(current),
             )
 
         if desired:
-            desired = self.coordinator._expand_desired_attachments_with_vpc_peers(desired, attachment_details or current.values())
+            desired = self.coordinator._expand_desired_attachments_with_vpc_peers(
+                desired, raw_attachment_details if raw_attachment_details is not None else current.values()
+            )
             self._trace("vrf_attachment_desired_expanded", phase=phase, desired_count=len(desired))
 
         if phase == "pre":
@@ -145,7 +165,8 @@ class VrfAttachmentManager:
         deploy_targets: dict[str, set[str]] = {}
         for payload in payloads:
             vrf_name = payload.get("vrfName")
-            if deploy_enabled.get(vrf_name, True):
+            # Detach cleanup is mandatory even when optional deployment is disabled.
+            if phase == "pre" or deploy_enabled.get(vrf_name, True):
                 self.coordinator._record_deploy_target(deploy_targets, vrf_name, payload.get("switchId"))
 
         trace = self.coordinator._post_vrf_attachments(
@@ -159,6 +180,7 @@ class VrfAttachmentManager:
         trace["current"] = current
         trace["payloads"] = payloads
         trace["desired"] = desired
+        trace["attachment_details"] = raw_attachment_details
         return trace
 
     def attachment_map_after_detach(
@@ -238,14 +260,7 @@ class VrfAttachmentManager:
     @staticmethod
     def attachment_has_pending_delete_work(attachment: dict[str, Any]) -> bool:
         """Return True for an already-detached row that still needs deploy."""
-        pending_statuses = {
-            "deploymentInProgress",
-            "failed",
-            "inProgress",
-            "outOfSync",
-            "pending",
-            "previewInProgress",
-        }
+        pending_statuses = {"deploymentinprogress", "failed", "inprogress", "outofsync", "pending", "previewinprogress"}
         for key in (
             "status",
             "configStatus",
@@ -254,9 +269,35 @@ class VrfAttachmentManager:
             "attachmentStatus",
         ):
             status = attachment.get(key)
-            if status is not None and str(status).strip() in pending_statuses:
+            if status is not None and VrfAttachmentManager._status_value(status).lower() in pending_statuses:
                 return True
         return False
+
+    @staticmethod
+    def attachment_status(attachment: dict[str, Any]) -> str:
+        """Return the first attachment status value exposed by the controller."""
+        for key in ("status", "configStatus", "deploymentStatus", "vrfStatus", "attachmentStatus"):
+            status = attachment.get(key)
+            if status is not None:
+                return VrfAttachmentManager._status_value(status)
+        return ""
+
+    @staticmethod
+    def _status_value(status: Any) -> str:
+        """Return the plain API status string from raw strings or enum values."""
+        return str(getattr(status, "value", status) or "").strip()
+
+    @staticmethod
+    def attachment_blocks_delete(attachment: dict[str, Any]) -> bool:
+        """Return True when an attachment row still prevents VRF deletion."""
+        attach = attachment.get("attach")
+        if attach is True or str(attach).strip().lower() == "true":
+            return True
+        status = VrfAttachmentManager.attachment_status(attachment).lower()
+        if not status:
+            return False
+        terminal_statuses = {"na", "notapplicable", "notdeployed", "deleted"}
+        return status not in terminal_statuses
 
     def desired_attachment_map(
         self,
@@ -271,7 +312,7 @@ class VrfAttachmentManager:
         for vrf in config:
             vrf_name = vrf.get("vrf_name") or vrf.get("vrfName")
             for attachment in vrf.get("attach") or []:
-                ip_address = attachment.get("ip_address") or attachment.get("ipAddress")
+                ip_address = attachment.get("ip_address")
                 switch_id = ip_to_switch.get(ip_address)
                 if not vrf_name or not switch_id:
                     continue
@@ -303,35 +344,7 @@ class VrfAttachmentManager:
         attachment_details: Any,
     ) -> dict[tuple[str, str], dict[str, Any]]:
         """Add vPC peer attachments from existing attachment-query rows."""
-        if not desired or not attachment_details:
-            return desired
-
-        details = list(attachment_details)
-        detail_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-        for attachment in details:
-            if not isinstance(attachment, dict):
-                continue
-            vrf_name = attachment.get("vrfName")
-            switch_id = attachment.get("switchId")
-            if vrf_name and switch_id:
-                detail_by_key[(vrf_name, switch_id)] = attachment
-
-        expanded = dict(desired)
-        for key, payload in list(desired.items()):
-            detail = detail_by_key.get(key)
-            peer_switch_id = detail.get("peerSwitchId") if detail else None
-            if not peer_switch_id:
-                continue
-
-            peer_key = (key[0], peer_switch_id)
-            if peer_key in expanded:
-                continue
-
-            peer_payload = dict(payload)
-            peer_payload["switchId"] = peer_switch_id
-            expanded[peer_key] = peer_payload
-
-        return expanded
+        return expand_desired_attachments_with_vpc_peers(desired, attachment_details, "vrfName")
 
     def resolve_switch_ids(
         self,
@@ -343,7 +356,7 @@ class VrfAttachmentManager:
         wanted_ips: set[str] = set()
         for vrf in config:
             for attachment in vrf.get("attach") or []:
-                ip_address = attachment.get("ip_address") or attachment.get("ipAddress")
+                ip_address = attachment.get("ip_address")
                 if ip_address:
                     wanted_ips.add(ip_address)
 
@@ -489,12 +502,18 @@ class VrfAttachmentManager:
             endpoint.endpoint_params.offset = offset
 
         query = VrfAttachmentQueryRequestModel(vrf_names=vrf_names or None)
-        data = orchestrator._request(
-            path=endpoint.path,
-            verb=endpoint.verb,
-            data=query.to_payload(),
-            operation_type=OperationType.QUERY,
-        )
+        rest_send = orchestrator.rest_send
+        rest_send.save_settings()
+        rest_send.check_mode = False
+        try:
+            data = orchestrator._request(
+                path=endpoint.path,
+                verb=endpoint.verb,
+                data=query.to_payload(),
+                operation_type=OperationType.QUERY,
+            )
+        finally:
+            rest_send.restore_settings()
         results.build_final_result()
         return data
 
@@ -576,7 +595,7 @@ class VrfAttachmentManager:
 
         if state == "deleted":
             detach_keys = set(current.keys())
-        elif state == "overridden":
+        elif state in ("overridden", "staged"):
             detach_keys = set(current.keys()).difference(desired.keys())
         elif state == "replaced":
             vrf_names = set(configured_vrf_names(config))
@@ -702,10 +721,23 @@ class VrfAttachmentManager:
             return
         deploy_targets.setdefault(vrf_name, set()).add(switch_id)
 
+    @staticmethod
+    def build_detach_deploy_payloads(deploy_targets: dict[str, set[str]]) -> list[dict[str, Any]]:
+        """Build resource-filtered requests for switch-scoped detach cleanup."""
+        grouped: dict[tuple[str, ...], set[str]] = {}
+        for vrf_name, switch_ids in (deploy_targets or {}).items():
+            if not vrf_name or not switch_ids or not all(switch_ids):
+                raise ValueError("Cannot deploy VRF attachment removals without VRF names and affected switch IDs.")
+            grouped.setdefault(tuple(sorted(switch_ids)), set()).add(vrf_name)
+        return [
+            VrfDeployRequestModel(vrf_names=sorted(vrf_names), switch_ids=list(switch_ids)).to_payload() for switch_ids, vrf_names in sorted(grouped.items())
+        ]
+
     def build_deploy_payloads(
         self,
         config: list[dict],
         *target_maps: dict[str, set[str]],
+        actions: Any | None = None,
     ) -> list[dict[str, Any]]:
         """Build deploy requests from one or more VRF/switch maps."""
         deploy_targets: dict[str, set[str]] = {}
@@ -716,20 +748,33 @@ class VrfAttachmentManager:
         if not deploy_targets:
             return []
 
-        deploy_type = deploy_type_by_vrf(config)
+        selected_actions = actions if actions is not None else getattr(self.coordinator, "config_actions", None)
+        deploy_scope = deploy_scope_by_vrf(config, selected_actions)
         payloads: list[dict[str, Any]] = []
         vrf_level_names: list[str] = []
         switch_groups: dict[tuple[str, ...], list[str]] = {}
+        switch_scope_ids: set[str] = set()
+        switch_scope_no_targets: list[str] = []
 
         for vrf_name in sorted(deploy_targets.keys()):
-            if deploy_type.get(vrf_name, "switch") == "vrf":
-                vrf_level_names.append(vrf_name)
+            scope = deploy_scope.get(vrf_name, "resource")
+            if scope == "resource":
+                switch_ids = sorted(deploy_targets.get(vrf_name) or [])
+                if switch_ids:
+                    switch_groups.setdefault(tuple(switch_ids), []).append(vrf_name)
+                else:
+                    # A names-only placeholder lets config actions report no_targets;
+                    # it must never be sent to the controller as a deploy request.
+                    vrf_level_names.append(vrf_name)
                 continue
             switch_ids = sorted(deploy_targets.get(vrf_name) or [])
             if switch_ids:
-                switch_groups.setdefault(tuple(switch_ids), []).append(vrf_name)
+                switch_scope_ids.update(switch_ids)
             else:
-                vrf_level_names.append(vrf_name)
+                switch_scope_no_targets.append(vrf_name)
+
+        if switch_scope_ids:
+            payloads.append({"switchIds": sorted(switch_scope_ids)})
 
         for switch_ids, vrf_names in sorted(switch_groups.items()):
             payloads.append(VrfDeployRequestModel(vrf_names=sorted(vrf_names), switch_ids=list(switch_ids)).to_payload())
@@ -737,18 +782,25 @@ class VrfAttachmentManager:
         if vrf_level_names:
             payloads.append(VrfDeployRequestModel(vrf_names=sorted(vrf_level_names)).to_payload())
 
+        if switch_scope_no_targets and not switch_scope_ids:
+            payloads.append(VrfDeployRequestModel(vrf_names=sorted(switch_scope_no_targets)).to_payload())
+
         return payloads
 
-    def build_pending_vrf_deploy_payloads(
+    def build_pending_vrf_deploy_targets(
         self,
         result: dict[str, Any],
         config: list[dict],
         module_args: dict,
         strategy: BaseVrfStrategy,
-    ) -> list[dict[str, Any]]:
-        """Build a deploy request for configured VRFs already pending in ND."""
-        deploy_enabled = deploy_enabled_by_vrf(config)
-        deploy_type = deploy_type_by_vrf(config)
+        existing_names: set[str] | None = None,
+        actions: Any | None = None,
+        changed_names: set[str] | None = None,
+    ) -> dict[str, set[str]]:
+        """Collect affected switches for configured VRFs changed or pending in ND."""
+        selected_actions = actions if actions is not None else getattr(self.coordinator, "config_actions", None)
+        deploy_enabled = deploy_enabled_by_vrf(config, selected_actions)
+        deploy_scope = deploy_scope_by_vrf(config, selected_actions)
         configured_vrfs = set(configured_vrf_names(config))
         pending_statuses = {"pending", "inProgress"}
         pending_vrfs: set[str] = set()
@@ -763,73 +815,102 @@ class VrfAttachmentManager:
             after_vrfs.add(vrf_name)
             if not deploy_enabled.get(vrf_name, True):
                 continue
-            if str(vrf_status or "").strip() in pending_statuses:
+            if vrf_name in (changed_names or set()) or str(vrf_status or "").strip() in pending_statuses:
                 pending_vrfs.add(vrf_name)
 
-        vrf_level_names: set[str] = set()
-        switch_level_names = {vrf_name for vrf_name in pending_vrfs if deploy_type.get(vrf_name, "switch") == "switch"}
-        vrf_level_names.update(pending_vrfs.difference(switch_level_names))
-
+        switch_level_names = {vrf_name for vrf_name in pending_vrfs if deploy_scope.get(vrf_name, "resource") == "switch"}
         deploy_enabled_names = {vrf_name for vrf_name in after_vrfs if deploy_enabled.get(vrf_name, True)}
-        attachment_query_names = sorted((deploy_enabled_names.difference(vrf_level_names)).union(switch_level_names))
+        attachment_query_names = sorted(deploy_enabled_names)
+        # Simulated creations have no controller attachment metadata yet.
+        if existing_names is not None:
+            attachment_query_names = [name for name in attachment_query_names if name in existing_names]
         attachment_details = self.coordinator._current_attachment_details(module_args, strategy, attachment_query_names) if attachment_query_names else []
 
-        if switch_level_names:
-            switch_ids_by_vrf: dict[str, set[str]] = {vrf_name: set() for vrf_name in switch_level_names}
-            for attachment in attachment_details:
-                vrf_name = attachment.get("vrfName")
-                switch_id = attachment.get("switchId")
-                if vrf_name in switch_ids_by_vrf and switch_id:
-                    switch_ids_by_vrf[vrf_name].add(switch_id)
+        for vrf_name in pending_vrfs:
+            deploy_target_map.setdefault(vrf_name, set())
 
-            for vrf_name in sorted(switch_level_names):
-                switch_ids = sorted(switch_ids_by_vrf.get(vrf_name) or [])
-                if switch_ids:
-                    deploy_target_map[vrf_name] = set(switch_ids)
-                else:
-                    vrf_level_names.add(vrf_name)
-
+        attached_vrfs: set[str] = set()
         for attachment in attachment_details:
             vrf_name = attachment.get("vrfName")
             switch_id = attachment.get("switchId")
             if vrf_name not in configured_vrfs or not deploy_enabled.get(vrf_name, True):
                 continue
-            if attachment.get("attach") is True and self.attachment_has_pending_delete_work(attachment):
-                if deploy_type.get(vrf_name, "switch") == "vrf" or not switch_id:
-                    deploy_target_map.setdefault(vrf_name, set())
-                else:
-                    deploy_target_map.setdefault(vrf_name, set()).add(switch_id)
-            elif attachment.get("attach") is False and self.attachment_has_pending_delete_work(attachment):
-                if deploy_type.get(vrf_name, "switch") == "vrf" or not switch_id:
-                    deploy_target_map.setdefault(vrf_name, set())
-                else:
-                    deploy_target_map.setdefault(vrf_name, set()).add(switch_id)
+            attached = attachment.get("attach")
+            scope = deploy_scope.get(vrf_name, "resource")
+            pending_attachment = (attached is True or attached is False) and self.attachment_has_pending_delete_work(attachment)
+            if attached is True and switch_id:
+                attached_vrfs.add(vrf_name)
+            if vrf_name in switch_level_names and switch_id and (attached is True or pending_attachment):
+                deploy_target_map[vrf_name].add(switch_id)
+            pending_definition = scope == "resource" and vrf_name in pending_vrfs and attached is True
+            if pending_attachment or pending_definition:
+                targets = deploy_target_map.setdefault(vrf_name, set())
+                if switch_id:
+                    targets.add(switch_id)
 
-        for vrf_name in vrf_level_names:
+        # A configured unattached VRF still needs a no-target action result,
+        # even when its definition is already in sync and has no pending work.
+        for vrf_name in deploy_enabled_names.difference(attached_vrfs):
             deploy_target_map.setdefault(vrf_name, set())
 
-        if not deploy_target_map:
-            return []
-        return self.coordinator._build_deploy_payloads(config, deploy_target_map)
+        return deploy_target_map
+
+    def build_pending_vrf_deploy_payloads(
+        self,
+        result: dict[str, Any],
+        config: list[dict],
+        module_args: dict,
+        strategy: BaseVrfStrategy,
+        existing_names: set[str] | None = None,
+        actions: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """Build deploy requests for configured VRFs already pending in ND."""
+        targets = self.build_pending_vrf_deploy_targets(result, config, module_args, strategy, existing_names, actions)
+        return self.build_deploy_payloads(config, targets, actions=actions)
 
     def wait_for_vrfs_delete_ready(
         self,
         module_args: dict,
         strategy: BaseVrfStrategy,
-        vrf_names: list[str] | None = None,
+        vrf_names: list[str],
     ) -> None:
-        """Wait until configured VRFs are absent or in notApplicable state."""
-        pending_vrf_names = set(vrf_names if vrf_names is not None else configured_vrf_names(module_args.get("config") or []))
+        """Wait until the VRFs with cleanup deployments are ready for deletion."""
+        pending_vrf_names = set(vrf_names)
         if not pending_vrf_names:
             return
 
-        timeout = self._delete_wait_timeout(module_args, len(pending_vrf_names))
-        deadline = time.time() + timeout
-        ready_statuses = {"notApplicable", "NA", "na", ""}
-        last_statuses: dict[str, str] = {}
+        deadline, timeout = self._delete_wait_deadline(len(pending_vrf_names))
+        started_at = DeleteReadinessPolicy.now()
+        ready_statuses = {"", "na", "notapplicable", "notdeployed", "deleted"}
+        retried_targets: dict[tuple[str, str, str], int] = {}
 
         while pending_vrf_names:
-            vrfs = self.coordinator._query_current_vrfs(module_args, strategy)
+            names = sorted(pending_vrf_names)
+            attachments = self.current_attachment_details_ignore_missing(module_args, strategy, names)
+            blockers: dict[str, list[dict[str, Any]]] = {name: [] for name in pending_vrf_names}
+            attachment_retry_targets: dict[str, set[str]] = {}
+            retry_keys: set[tuple[str, str, str]] = set()
+            for attachment in attachments:
+                vrf_name = attachment.get("vrfName")
+                if vrf_name not in pending_vrf_names:
+                    continue
+                if self.attachment_blocks_delete(attachment):
+                    switch_id = attachment.get("switchId")
+                    status = self.attachment_status(attachment)
+                    blockers.setdefault(vrf_name, []).append(
+                        {
+                            "switchId": switch_id,
+                            "attach": attachment.get("attach"),
+                            "status": status,
+                        }
+                    )
+                    if switch_id:
+                        retry_key = (vrf_name, switch_id, status.lower())
+                        if retried_targets.get(retry_key, 0) < self.undeploy_retry_attempts:
+                            attachment_retry_targets.setdefault(vrf_name, set()).add(switch_id)
+                            retry_keys.add(retry_key)
+
+            vrfs = self.coordinator._query_current_vrfs_by_names(module_args, strategy, names)
             last_statuses = {}
             for vrf in vrfs:
                 name = vrf.get("vrf_name") or vrf.get("vrfName")
@@ -837,25 +918,44 @@ class VrfAttachmentManager:
                     status = vrf.get("vrf_status") or vrf.get("vrfStatus") or ""
                     last_statuses[name] = str(status)
 
-            ready_vrf_names = {name for name in pending_vrf_names if name not in last_statuses or last_statuses[name] in ready_statuses}
+            for deploy_payload in self.build_detach_deploy_payloads(attachment_retry_targets):
+                self.deploy_vrf_attachments(module_args, strategy, deploy_payload)
+            for retry_key in retry_keys:
+                retried_targets[retry_key] = retried_targets.get(retry_key, 0) + 1
+
+            ready_vrf_names = {
+                name
+                for name in pending_vrf_names
+                if not blockers.get(name) and (name not in last_statuses or str(last_statuses[name]).strip().lower() in ready_statuses)
+            }
             pending_vrf_names.difference_update(ready_vrf_names)
             if not pending_vrf_names:
                 return
-
-            if time.time() >= deadline:
+            if DeleteReadinessPolicy.now() >= deadline:
                 self.coordinator.module.fail_json(
-                    msg=("Timed out waiting for VRFs to become deletable after " f"detach deployment on fabric '{strategy.fabric_name}': " f"{last_statuses}")
+                    msg=("Timed out waiting for VRFs to become deletable after " f"detach deployment on fabric '{strategy.fabric_name}'."),
+                    pending_vrf_names=sorted(pending_vrf_names),
+                    last_statuses=last_statuses,
+                    last_attachment_blockers={name: values for name, values in blockers.items() if name in pending_vrf_names and values},
+                    elapsed_seconds=int(DeleteReadinessPolicy.now() - started_at),
+                    timeout_seconds=timeout,
                 )
             time.sleep(self.delete_wait_delay)
 
-    def _delete_wait_timeout(self, module_args: dict, item_count: int) -> int:
-        explicit_timeout = module_args.get("timeout")
-        if explicit_timeout is None:
-            explicit_timeout = self.coordinator.module.params.get("timeout")
-        if explicit_timeout is not None:
-            return int(explicit_timeout)
-        extra_chunks = max(0, (max(item_count, 1) - 1) // self.delete_wait_chunk_size)
-        return min(900, 30 + (extra_chunks * self.delete_wait_delay))
+    def _delete_wait_timeout(self, item_count: int) -> int:
+        return self._delete_wait_policy().timeout_for(item_count)
+
+    def _delete_wait_deadline(self, item_count: int) -> tuple[float, int]:
+        return self._delete_wait_policy().deadline_for(item_count)
+
+    def _delete_wait_policy(self) -> DeleteReadinessPolicy:
+        return DeleteReadinessPolicy(
+            poll_interval=self.delete_wait_delay,
+            chunk_size=self.delete_wait_chunk_size,
+            base_timeout=self.delete_wait_base_timeout,
+            extra_chunk_timeout=self.delete_wait_extra_chunk_timeout,
+            max_timeout=self.delete_wait_max_timeout,
+        )
 
     def deploy_vrf_attachments(
         self,
@@ -875,4 +975,30 @@ class VrfAttachmentManager:
         )
         trace = self.coordinator._finalize_api_trace(results)
         self._trace("vrf_attachment_deploy_end", changed=trace.get("changed"), failed=trace.get("failed"))
+        return trace
+
+    def deploy_vrf_switches(
+        self,
+        module_args: dict,
+        strategy: BaseVrfStrategy,
+        deploy_payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Deploy pending fabric configuration to the selected switches."""
+        switch_ids = deploy_payload.get("switchIds") or []
+        if not switch_ids:
+            raise ValueError("Switch deployment requires affected switch IDs.")
+        self._trace("vrf_switch_deploy_start", deploy_payload=deploy_payload)
+        orchestrator, results = self.coordinator._new_vrf_orchestrator(module_args, strategy)
+        endpoint_cls = EpOneManageFabricsSwitchActionsDeployPost if strategy.is_multicluster else EpManageSwitchActionsDeployPost
+        endpoint = orchestrator._make_endpoint(endpoint_cls)
+        if not strategy.is_multicluster:
+            endpoint.endpoint_params.force_show_run = False
+        orchestrator._request(
+            path=endpoint.path,
+            verb=endpoint.verb,
+            data={"switchIds": list(switch_ids)},
+            operation_type=OperationType.UPDATE,
+        )
+        trace = self.coordinator._finalize_api_trace(results)
+        self._trace("vrf_switch_deploy_end", changed=trace.get("changed"), failed=trace.get("failed"))
         return trace

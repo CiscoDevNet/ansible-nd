@@ -1,15 +1,128 @@
 ---
-- name: Run nd_manage_fabric iBGP tests
-  ansible.builtin.include_tasks: fabric_ibgp.yaml
+- name: Generate a collision-resistant fabric integration run identifier
+  ansible.builtin.set_fact:
+    nd_fabric_test_run_id: "{{ lookup('ansible.builtin.password', '/dev/null', length=10, chars=['ascii_lowercase', 'digits']) }}"
+  when: nd_fabric_test_run_id is not defined
+  tags: always
 
-- name: Run nd_manage_fabric eBGP tests
-  ansible.builtin.include_tasks: fabric_ebgp.yaml
+- name: Define the disposable Campus failure-cleanup probe
+  ansible.builtin.set_fact:
+    campus_cleanup_failure_probe: "ndit_{{ nd_fabric_test_run_id }}_campus_cleanup"
+    campus_cleanup_controlled_failure_observed: false
+  tags: always
 
-- name: Run nd_manage_fabric External Connectivity tests
-  ansible.builtin.include_tasks: fabric_external.yaml
+- name: Run standalone fabric scenarios under the integration guard
+  vars:
+    ansible_network_os: nd_fabric_test_guard
+  block:
+    - name: Reset the connection before using the test HTTPAPI plugin
+      ansible.builtin.meta: reset_connection
+      tags: always
 
-- name: Run nd_manage_fabric AI iBGP VXLAN tests
-  ansible.builtin.include_tasks: fabric_ai_ibgp.yaml
+    - name: Verify fixture absence and arm the fabric test guard
+      ansible.legacy.nd_fabric_test_guard:
+        operation: begin
+        fabrics: "{{ nd_fabric_guard_fixtures }}"
+      register: nd_standalone_fabric_guard_run
+      tags: always
 
-- name: Run nd_manage_fabric AI eBGP VXLAN tests
-  ansible.builtin.include_tasks: fabric_ai_ebgp.yaml
+    - name: Run scenarios after the ownership guard is active
+      when: nd_standalone_fabric_guard_run.run_token is defined
+      block:
+        - name: Include iBGP test scenarios
+          ansible.builtin.include_tasks: fabric_ibgp.yaml
+          tags: always
+
+        - name: Run Campus controlled failure and repeat-deletion scenario
+          tags: test_campus_failure_cleanup
+          block:
+            - name: Prove Campus cleanup executes after a controlled failure
+              block:
+                - name: Create the disposable Campus failure-cleanup probe
+                  cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
+                    output_level: '{{ api_key_output_level | default("debug") }}'
+                    state: merged
+                    config:
+                      - fabric_name: "{{ campus_cleanup_failure_probe }}"
+                        management:
+                          bgp_asn: "65099"
+                  register: campus_cleanup_failure_create
+
+                - name: Verify the Campus failure-cleanup probe was created
+                  ansible.builtin.assert:
+                    that:
+                      - campus_cleanup_failure_create is changed
+                      - campus_cleanup_failure_create is not failed
+
+                - name: Trigger the expected Campus cleanup failure path
+                  ansible.builtin.fail:
+                    msg: "Expected controlled failure for Campus cleanup verification"
+
+              rescue:
+                - name: Verify and record the expected controlled failure
+                  ansible.builtin.assert:
+                    that:
+                      - ansible_failed_result.msg == "Expected controlled failure for Campus cleanup verification"
+
+                - name: Record that the controlled Campus failure was observed
+                  ansible.builtin.set_fact:
+                    campus_cleanup_controlled_failure_observed: true
+
+              always:
+                - name: Remove the Campus failure-cleanup probe after the controlled failure
+                  ansible.legacy.nd_fabric_test_guard:
+                    operation: cleanup
+                    run_token: "{{ nd_standalone_fabric_guard_run.run_token }}"
+                    name: "{{ campus_cleanup_failure_probe }}"
+
+            - name: Verify the controlled Campus failure was rescued
+              ansible.builtin.assert:
+                that:
+                  - campus_cleanup_controlled_failure_observed | default(false) | bool
+
+            - name: Delete the Campus failure-cleanup probe a second time
+              cisco.nd.nd_manage_fabric_campus_ibgp_vxlan:
+                output_level: '{{ api_key_output_level | default("debug") }}'
+                state: deleted
+                config:
+                  - fabric_name: "{{ campus_cleanup_failure_probe }}"
+              register: campus_cleanup_failure_second_delete
+
+            - name: Verify the controlled-failure teardown already removed the probe
+              ansible.builtin.assert:
+                that:
+                  - campus_cleanup_failure_second_delete is not changed
+                  - campus_cleanup_failure_second_delete is not failed
+
+        - name: Include Campus iBGP VXLAN test scenarios
+          ansible.builtin.include_tasks: fabric_campus.yaml
+          tags: always
+
+        - name: Include eBGP test scenarios
+          ansible.builtin.include_tasks: fabric_ebgp.yaml
+          tags: always
+
+        - name: Include External Connectivity test scenarios
+          ansible.builtin.include_tasks: fabric_external.yaml
+          tags: always
+
+        - name: Include AI iBGP VXLAN test scenarios
+          ansible.builtin.include_tasks: fabric_ai_ibgp.yaml
+          tags: always
+
+        - name: Include AI eBGP VXLAN test scenarios
+          ansible.builtin.include_tasks: fabric_ai_ebgp.yaml
+          tags: always
+
+  always:
+    - name: Close the guarded fabric integration session
+      tags: always
+      block:
+        - name: Clean up and verify current-run owned fabrics
+          ansible.legacy.nd_fabric_test_guard:
+            operation: finish
+            run_token: "{{ nd_standalone_fabric_guard_run.run_token }}"
+          when: nd_standalone_fabric_guard_run.run_token is defined
+      always:
+        - name: Reset the connection after guarded cleanup
+          ansible.builtin.meta: reset_connection

@@ -82,11 +82,6 @@ class PreProvisionSwitchModel(NDBaseModel):
     )
 
     # --- bootstrapBase fields (optional) ---
-    image_policy: str | None = Field(
-        default=None,
-        alias="imagePolicy",
-        description="Image policy associated with the switch during pre-provision",
-    )
     switch_role: SwitchRole | None = Field(
         default=None,
         alias="switchRole",
@@ -94,7 +89,7 @@ class PreProvisionSwitchModel(NDBaseModel):
     )
     data: dict[str, Any] | None = Field(
         default=None,
-        description="Pre-provision configuration data block (gatewayIpMask, models)",
+        description="Pre-provision configuration data block (gatewayIpMask, models, optional breakout)",
     )
 
     # --- bootstrapCredential fields (required) ---
@@ -116,6 +111,11 @@ class PreProvisionSwitchModel(NDBaseModel):
         default=None,
         alias="discoveryPassword",
         description="Password for switch discovery post pre-provision",
+    )
+    use_credential_for_write: bool | None = Field(
+        default=None,
+        alias="useCredentialForWrite",
+        description="Use the discovery credential for LAN access and configuration deployment",
     )
     remote_credential_store: RemoteCredentialStore = Field(
         default=RemoteCredentialStore.LOCAL,
@@ -148,6 +148,16 @@ class PreProvisionSwitchModel(NDBaseModel):
     @field_validator("gateway_ip_mask", mode="before")
     @classmethod
     def validate_gateway(cls, v: str) -> str:
+        """
+        # Summary
+
+        Validate the pre-provision gateway CIDR value.
+
+        ## Raises
+
+        - `ValueError`: Raised when the gateway value is missing a subnet mask or
+            otherwise cannot be parsed as CIDR.
+        """
         result = validate_cidr(v)
         if result is None:
             raise ValueError("gatewayIpMask must include subnet mask (e.g., 10.23.244.1/24)")

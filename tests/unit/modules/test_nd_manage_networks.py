@@ -50,9 +50,11 @@ def test_nd_manage_networks_requires_pydantic_immediately_after_module_creation(
     def fake_require_pydantic(module):
         events.append(("require_pydantic", module))
 
-    with patch.object(nd_manage_networks, "AnsibleModule", FakeAnsibleModule), patch.object(
-        nd_manage_networks, "require_pydantic", fake_require_pydantic
-    ), patch.object(nd_manage_networks, "NetworkWorkflowCoordinator", FakeCoordinator):
+    with (
+        patch.object(nd_manage_networks, "AnsibleModule", FakeAnsibleModule),
+        patch.object(nd_manage_networks, "require_pydantic", fake_require_pydantic),
+        patch.object(nd_manage_networks, "NetworkWorkflowCoordinator", FakeCoordinator),
+    ):
         nd_manage_networks.main()
 
     assert [event[0] for event in events] == [
@@ -64,3 +66,7 @@ def test_nd_manage_networks_requires_pydantic_immediately_after_module_creation(
     ]
     assert events[1][1] is events[2][1]
     assert events[0][1].kwargs["supports_check_mode"] is True
+    spec = events[0][1].kwargs["argument_spec"]
+    assert spec["config_actions"]["options"]["type"]["choices"] == ["resource", "switch"]
+    assert spec["config_actions"]["options"]["type"]["default"] == "resource"
+    assert "deploy_type" not in spec["config"]["options"]

@@ -59,11 +59,10 @@
         static_default_route: false
         trm_enable: false
         bgp_password: abcdef12
-        bgp_passwd_encrypt: 3
+        bgp_passwd_encrypt: 3des
         netflow_enable: false
         attach: "{{ nd_vrf_attach_block }}"
         deploy: "{{ nd_vrf_attach_block | length > 0 }}"
-        deploy_type: switch
       - vrf_name: ansible-nd-vrf-merged-l3vni
         vrf_id: "{{ nd_vrf_base_id + 11 }}"
         l3vni_wo_vlan: true
@@ -71,7 +70,8 @@
         loopback_route_tag: 12346
         max_bgp_paths: 1
         max_ibgp_paths: 2
-        ipv6_linklocal_enable: true
+        # No SVI exists with l3vni_wo_vlan; this former setting is inapplicable:
+        # ipv6_linklocal_enable: true
         disable_rt_auto: false
         import_vpn_rt:
           - "65000:50011"
@@ -97,7 +97,6 @@
         static_default_route: false
         attach: "{{ nd_vrf_attach_block }}"
         deploy: false
-        deploy_type: switch
       - vrf_name: ansible-nd-vrf-merged-stage-resource
         vrf_id: "{{ nd_vrf_base_id + 13 }}"
         vlan_id: "{{ nd_vrf_base_vlan + 13 }}"
@@ -106,7 +105,6 @@
         adv_default_routes: true
         static_default_route: true
         deploy: false
-        deploy_type: vrf
     nd_vrf_merged_deploy_config:
       - vrf_name: ansible-nd-vrf-merged-stage-switch
         vrf_id: "{{ nd_vrf_base_id + 12 }}"
@@ -117,7 +115,6 @@
         static_default_route: false
         attach: "{{ nd_vrf_attach_block }}"
         deploy: true
-        deploy_type: switch
       - vrf_name: ansible-nd-vrf-merged-stage-resource
         vrf_id: "{{ nd_vrf_base_id + 13 }}"
         vlan_id: "{{ nd_vrf_base_vlan + 13 }}"
@@ -126,7 +123,6 @@
         adv_default_routes: true
         static_default_route: true
         deploy: true
-        deploy_type: vrf
   delegate_to: localhost
   tags: merged
 

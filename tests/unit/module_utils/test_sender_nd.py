@@ -319,20 +319,23 @@ def test_sender_nd_00430():
     """
     # Summary
 
-    Verify payload setter raises TypeError for list.
+    Verify payload setter accepts a top-level JSON array (list).
 
     ## Test
 
-    - Setting payload to a list raises TypeError
+    - Setting payload to a list stores it unchanged. Some ND action endpoints
+      (e.g. access/ToR associate/disassociate) take a top-level JSON array as
+      the request body rather than a JSON object.
 
     ## Classes and Methods
 
     - Sender.payload (setter)
     """
     instance = Sender()
-    match = r"Sender\.payload:.*must be a dict"
-    with pytest.raises(TypeError, match=match):
-        instance.payload = [1, 2, 3]  # type: ignore[assignment]
+    with does_not_raise():
+        instance.payload = [{"a": 1}, {"b": 2}]
+        result = instance.payload
+    assert result == [{"a": 1}, {"b": 2}]
 
 
 # =============================================================================
@@ -728,6 +731,61 @@ def test_sender_nd_00730():
         match = r"Sender\.commit:.*Unexpected error occurred"
         with pytest.raises(ValueError, match=match):
             instance.commit()
+
+
+@pytest.mark.parametrize("verb,payload", [(HttpVerbEnum.GET, None), (HttpVerbEnum.PUT, {"key": "example-sensitive-value"})])
+def test_sender_nd_00731(verb, payload, caplog):
+    """Sensitive GET and PUT send the request through HTTPAPI with host logging disabled."""
+    mock_module = MagicMock(params={})
+    mock_connection = MagicMock()
+    mock_connection.get_option.return_value = False
+    mock_connection.send_request.return_value = {"RETURN_CODE": 200, "DATA": {"ok": True}}
+    sender = Sender(ansible_module=mock_module, verb=verb, path="/api/v1/test", payload=payload)
+    sender.sensitive_payload = True
+
+    with patch("ansible_collections.cisco.nd.plugins.module_utils.rest.sender_nd.Connection", return_value=mock_connection):
+        with caplog.at_level("DEBUG", logger="nd.Sender"):
+            sender.commit()
+
+    mock_connection.get_option.assert_called_once_with("persistent_log_messages")
+    expected_data = None if payload is None else '{"key": "example-sensitive-value"}'
+    mock_connection.send_request.assert_called_once_with(verb.value, "/api/v1/test", expected_data, sensitive_payload=True)
+    assert f"verb {verb.value}, path /api/v1/test" in caplog.text
+    assert "example-sensitive-value" not in caplog.text
+    assert sender.response["DATA"] == {"ok": True}
+
+
+@pytest.mark.parametrize("error_type", [AnsibleConnectionError, RuntimeError])
+def test_sender_nd_00732(error_type, caplog):
+    """Connection and other transport failures retain metadata without including their raw text."""
+    mock_connection = MagicMock()
+    mock_connection.get_option.return_value = False
+    mock_connection.send_request.side_effect = error_type("request echoed example-sensitive-value")
+    sender = Sender(ansible_module=MagicMock(params={}), verb=HttpVerbEnum.PUT, path="/api/v1/test")
+    sender.sensitive_payload = True
+
+    with patch("ansible_collections.cisco.nd.plugins.module_utils.rest.sender_nd.Connection", return_value=mock_connection):
+        with pytest.raises(ValueError, match="PUT /api/v1/test") as caught:
+            sender.commit()
+
+    assert "example-sensitive-value" not in str(caught.value)
+    assert "example-sensitive-value" not in caplog.text
+    assert caught.value.__suppress_context__
+
+
+def test_sender_nd_00733():
+    """Ansible core debug traffic logging blocks sensitive requests before sending parameters or payload."""
+    mock_connection = MagicMock()
+    mock_connection.get_option.return_value = True
+    sender = Sender(ansible_module=MagicMock(params={}), verb=HttpVerbEnum.PUT, path="/api/v1/test")
+    sender.sensitive_payload = True
+
+    with patch("ansible_collections.cisco.nd.plugins.module_utils.rest.sender_nd.Connection", return_value=mock_connection):
+        with pytest.raises(ValueError, match="Disable ansible_persistent_log_messages"):
+            sender.commit()
+
+    mock_connection.set_params.assert_not_called()
+    mock_connection.send_request.assert_not_called()
 
 
 def test_sender_nd_00740():

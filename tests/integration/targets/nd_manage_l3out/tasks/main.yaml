@@ -42,13 +42,18 @@
     - name: Run nd_manage_l3out merged state tests
       ansible.builtin.include_tasks: merged.yaml
 
+    - name: Run nd_manage_l3out gathered state tests
+      ansible.builtin.include_tasks: gathered.yaml
+
+    - name: Run nd_manage_l3out attachment lifecycle tests
+      ansible.builtin.include_tasks: attachment.yaml
+
     - name: Run nd_manage_l3out replaced state tests
       ansible.builtin.include_tasks: replaced.yaml
 
     - name: Run nd_manage_l3out deleted state tests
       ansible.builtin.include_tasks: deleted.yaml
-  module_defaults:
-    cisco.nd.nd_manage_l3out:
-      timeout: 300
+  vars:
+    ansible_command_timeout: 300
   environment:
     ND_LOGGING_CONFIG: "{{ nd_logging_config | default('') }}"

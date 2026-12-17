@@ -17,16 +17,58 @@ from __future__ import absolute_import, annotations, division, print_function
 __metaclass__ = type  # pylint: disable=invalid-name
 
 import inspect
+from types import SimpleNamespace
 
 import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
+from ansible_collections.cisco.nd.plugins.module_utils.interface_performance_profile import InterfacePerformanceProfile
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
+from ansible_collections.cisco.nd.plugins.module_utils.rest import rest_send as rest_send_module
 from ansible_collections.cisco.nd.tests.unit.module_utils.common_utils import does_not_raise
 from ansible_collections.cisco.nd.tests.unit.module_utils.fixtures.load_fixture import load_fixture
+from ansible_collections.cisco.nd.tests.unit.module_utils.legacy_response_strategy import LegacyStrategy
 from ansible_collections.cisco.nd.tests.unit.module_utils.mock_ansible_module import MockAnsibleModule
 from ansible_collections.cisco.nd.tests.unit.module_utils.response_generator import ResponseGenerator
 from ansible_collections.cisco.nd.tests.unit.module_utils.sender_file import Sender
+
+
+@pytest.mark.parametrize("verb", [HttpVerbEnum.POST, HttpVerbEnum.DELETE])
+def test_max_attempts_preserves_first_failed_response_without_replay(verb, monkeypatch):
+    responses = iter(
+        [
+            {"RETURN_CODE": 500, "MESSAGE": "Internal Server Error", "DATA": {"message": "uncertain"}},
+            {"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {}},
+        ]
+    )
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = ResponseGenerator(responses)
+    instance = RestSend({"check_mode": False})
+    instance.sender = sender
+    instance.response_handler = ResponseHandler()
+    instance.path = "/api/v1/test"
+    instance.verb = verb
+    instance.max_attempts = 1
+    instance.performance_profile = InterfacePerformanceProfile()
+    sleeps = []
+    monkeypatch.setattr("ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send.sleep", sleeps.append)
+    instance.commit()
+    assert instance.return_code == 500
+    assert not instance.success
+    assert len(instance.responses) == 1
+    assert instance.mutation_attempt_count == 1
+    assert instance.result_count == 1
+    assert instance.performance_profile.to_dict()["requests"][f"unscoped:write:{verb.value}"]["count"] == 1
+    assert sleeps == []
+    # Only the first response was consumed; no retry was performed.
+    assert next(responses)["RETURN_CODE"] == 200
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "1"])
+def test_max_attempts_rejects_invalid_limits(value):
+    with pytest.raises(ValueError, match="positive integer"):
+        RestSend({}).max_attempts = value
 
 
 def responses_rest_send(key: str):
@@ -34,6 +76,28 @@ def responses_rest_send(key: str):
     Load fixture data for rest_send tests
     """
     return load_fixture("test_rest_send")[key]
+
+
+@pytest.mark.parametrize("version", [None, "unknown", "4.2.1.10", "4.3.1.175"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_controller_version_caches_lookup_results_and_none_override(version, fails):
+    """Connection failures and missing releases must not cause per-resource retries."""
+    calls = []
+
+    def get_version():
+        calls.append(True)
+        if fails:
+            raise ValueError("unavailable")
+        return version
+
+    rest = RestSend({})
+    rest._sender = SimpleNamespace(get_version=get_version)
+    for _index in range(3):
+        assert rest.controller_version == (None if fails else version)
+    assert len(calls) == 1
+    rest.controller_version = None
+    assert rest.controller_version is None
+    assert len(calls) == 1
 
 
 # =============================================================================
@@ -107,6 +171,99 @@ def test_rest_send_00030():
     match = r"RestSend\.check_mode:.*must be a boolean"
     with pytest.raises(TypeError, match=match):
         instance.check_mode = "invalid"  # type: ignore[assignment]
+
+
+@pytest.mark.parametrize("result", ("4.3.1.175", None))
+def test_controller_build_version_caches_success_and_unknown(result: str | None) -> None:
+    """A sender version lookup, including a None result, is performed only once."""
+
+    class VersionSender:
+        def __init__(self):
+            self.calls = 0
+
+        def get_build_version(self):
+            self.calls += 1
+            return result
+
+    instance = RestSend({"check_mode": False})
+    sender = VersionSender()
+    instance._sender = sender
+
+    assert instance.controller_build_version == result
+    assert instance.controller_build_version == result
+    assert sender.calls == 1
+
+
+def test_controller_build_version_caches_lookup_failure() -> None:
+    """A failed connection version lookup is negatively cached for the session."""
+
+    class VersionSender:
+        def __init__(self):
+            self.calls = 0
+
+        def get_build_version(self):
+            self.calls += 1
+            raise RuntimeError("about endpoint unavailable")
+
+    instance = RestSend({"check_mode": False})
+    sender = VersionSender()
+    instance._sender = sender
+
+    assert instance.controller_build_version is None
+    assert instance.controller_build_version is None
+    assert sender.calls == 1
+
+
+def test_controller_build_version_setter_bypasses_sender_lookup() -> None:
+    """An explicitly injected version remains the unit-test and caller override."""
+
+    class VersionSender:
+        def get_build_version(self):
+            raise AssertionError("sender lookup must not run")
+
+    instance = RestSend({"check_mode": False})
+    instance._sender = VersionSender()
+    instance.controller_build_version = "4.2.1.10"
+
+    assert instance.controller_build_version == "4.2.1.10"
+
+
+def test_controller_product_version_is_cached_separately_from_build_version() -> None:
+    class VersionSender:
+        def __init__(self):
+            self.build_calls = 0
+            self.product_calls = 0
+
+        def get_build_version(self):
+            self.build_calls += 1
+            return "4.3.1.235"
+
+        def get_product_version(self):
+            self.product_calls += 1
+            return "4.3.1a"
+
+    instance = RestSend({"check_mode": False})
+    sender = VersionSender()
+    instance._sender = sender
+
+    assert instance.controller_build_version == "4.3.1.235"
+    assert instance.controller_product_version == "4.3.1a"
+    assert instance.controller_build_version == "4.3.1.235"
+    assert instance.controller_product_version == "4.3.1a"
+    assert sender.build_calls == 1
+    assert sender.product_calls == 1
+
+
+def test_controller_product_version_setter_bypasses_sender_lookup() -> None:
+    class VersionSender:
+        def get_product_version(self):
+            raise AssertionError("sender lookup must not run")
+
+    instance = RestSend({"check_mode": False})
+    instance._sender = VersionSender()
+    instance.controller_product_version = "4.3.1b"
+
+    assert instance.controller_product_version == "4.3.1b"
 
 
 # =============================================================================
@@ -190,7 +347,8 @@ def test_rest_send_00120():
 
     - payload can be set and retrieved
     - payload defaults to None
-    - TypeError raised if not dict
+    - TypeError raised if not dict or list
+    - a top-level JSON array (list) is accepted
 
     ## Classes and Methods
 
@@ -214,6 +372,12 @@ def test_rest_send_00120():
         instance.payload = {"key": "value"}
         result = instance.payload
     assert result == {"key": "value"}
+
+    # Test setter/getter with a top-level JSON array (list)
+    with does_not_raise():
+        instance.payload = [{"key": "value"}]
+        result = instance.payload
+    assert result == [{"key": "value"}]
 
 
 def test_rest_send_00130():
@@ -550,6 +714,69 @@ def test_rest_send_00300():
     assert instance.response_current.get("CHECK_MODE") is None
     assert instance.result_current["success"] is True
     assert instance.result_current["found"] is True
+
+
+def test_disabled_debug_does_not_serialize_full_response(monkeypatch):
+    """Normal requests must not JSON-format a response when debug logging is off."""
+    response = {"RETURN_CODE": 200, "METHOD": "GET", "MESSAGE": "OK", "DATA": {"interfaces": [{"interfaceName": "Ethernet1/1"}]}}
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = ResponseGenerator(iter((response,)))
+    instance = RestSend({"check_mode": False})
+    instance.sender = sender
+    instance.response_handler = ResponseHandler()
+    instance.path = "/api/v1/test/interfaces"
+    instance.verb = HttpVerbEnum.GET
+    monkeypatch.setattr(instance.log, "isEnabledFor", lambda _level: False)
+    monkeypatch.setattr(
+        rest_send_module, "json", SimpleNamespace(dumps=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected JSON formatting")))
+    )
+
+    instance.commit()
+
+    assert instance.result_current["success"] is True
+
+
+def test_profile_counts_actual_sender_attempt():
+    """A successful GET contributes one categorized request, not just one logical commit."""
+    response = {"RETURN_CODE": 200, "METHOD": "GET", "MESSAGE": "OK", "DATA": {"interfaces": []}}
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = ResponseGenerator(iter((response,)))
+    instance = RestSend({"check_mode": False})
+    instance.sender = sender
+    instance.response_handler = ResponseHandler()
+    instance.path = "/api/v1/manage/fabrics/F/switches/S/interfaces?max=500"
+    instance.verb = HttpVerbEnum.GET
+    instance.performance_profile = InterfacePerformanceProfile()
+
+    with instance.performance_profile.phase("inventory"):
+        instance.commit()
+
+    result = instance.performance_profile.to_dict()
+    assert result["requests"]["inventory:interface_inventory:GET"]["count"] == 1
+    assert result["requests"]["inventory:interface_inventory:GET"]["response_json_bytes"] > 0
+
+
+def test_profile_counts_sender_exception_attempt(monkeypatch):
+    """A transport exception still counts as one attempted request."""
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    monkeypatch.setattr(sender, "commit", lambda: (_ for _ in ()).throw(RuntimeError("transport disconnected")))
+    instance = RestSend({"check_mode": False})
+    instance.sender = sender
+    instance.response_handler = ResponseHandler()
+    instance.path = "/api/v1/manage/fabrics/F/switches/S/interfaces?max=500"
+    instance.verb = HttpVerbEnum.GET
+    instance.performance_profile = InterfacePerformanceProfile()
+
+    with pytest.raises(RuntimeError, match="transport disconnected"):
+        with instance.performance_profile.phase("inventory"):
+            instance.commit()
+
+    result = instance.performance_profile.to_dict()
+    assert result["requests"]["inventory:interface_inventory:GET"]["count"] == 1
+    assert result["requests"]["inventory:interface_inventory:GET"]["response_json_bytes"] == 0
 
 
 def test_rest_send_00310():
@@ -900,20 +1127,20 @@ def test_rest_send_00510():
     ## Test
 
     - Failed POST request returns 400 response
-    - Loop retries until timeout is exhausted
+    - The deterministic 400 is terminal and is submitted exactly once
+    - A following sentinel 200 response is not consumed
 
     ## Classes and Methods
 
     - RestSend.commit()
     - RestSend._commit_normal_mode()
+    - ResponseHandler._is_terminal_client_error()
     """
     method_name = inspect.stack()[0][3]
-    key = f"{method_name}a"
 
     def responses():
-        # Provide responses for multiple retry attempts (60 retries * 5 second interval = 300 seconds)
-        for _ in range(60):
-            yield responses_rest_send(key)
+        yield responses_rest_send(f"{method_name}a")
+        yield responses_rest_send(f"{method_name}b")
 
     gen_responses = ResponseGenerator(responses())
 
@@ -940,9 +1167,10 @@ def test_rest_send_00510():
         instance.payload = {"invalid": "data"}
         instance.commit()
 
-    # Verify error response
+    # One submission: the terminal 400 is final; the sentinel 200 was never consumed.
     assert instance.response_current["RETURN_CODE"] == 400
     assert instance.result_current["success"] is False
+    assert instance.result_current["retryable"] is False
 
 
 def test_rest_send_00520():
@@ -1447,6 +1675,218 @@ def test_rest_send_01000():
         instance.commit()
 
 
+def test_rest_send_01100():
+    """
+    # Summary
+
+    Verify a terminal per-item failure on a success code is submitted exactly once.
+
+    ## Test
+
+    - POST returns 207 with a mixed success/failed results[] body (retryable=False from ResponseHandler)
+    - timeout (10) exceeds send_interval (1), so the loop COULD retry ~10 times
+    - The loop breaks after one submission: the sentinel success response in fixture 01100b is never consumed
+    - Final result is the 207 terminal failure, not the sentinel 200
+
+    ## Classes and Methods
+
+    - RestSend.commit()
+    - RestSend._commit_normal_mode()
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_rest_send(f"{method_name}a")
+        yield responses_rest_send(f"{method_name}b")
+
+    gen_responses = ResponseGenerator(responses())
+
+    params = {"check_mode": False}
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = gen_responses
+
+    with does_not_raise():
+        instance = RestSend(params)
+        instance.sender = sender
+        response_handler = ResponseHandler()
+        response_handler.response = {"RETURN_CODE": 200, "MESSAGE": "OK"}
+        response_handler.verb = HttpVerbEnum.GET
+        response_handler.commit()
+        instance.response_handler = response_handler
+        instance.unit_test = True
+        instance.timeout = 10
+        instance.send_interval = 1
+        instance.path = "/api/v1/test/multistatus"
+        instance.verb = HttpVerbEnum.POST
+        instance.payload = {"acls": ["acl_new", "acl_seed"]}
+        instance.commit()
+
+    # One submission: the terminal 207 is the final response; the sentinel 200 was never consumed.
+    assert instance.response_current["RETURN_CODE"] == 207
+    assert instance.result_current["success"] is False
+    assert instance.result_current["retryable"] is False
+
+
+def test_rest_send_01110():
+    """
+    # Summary
+
+    Verify a transient non-success failure still retries (guards against over-suppressing retries).
+
+    ## Test
+
+    - POST returns 500 (retryable=True), then 200 on the retry
+    - timeout (10) and send_interval (5) allow exactly two submissions
+    - The loop consumes both responses and the final result is the successful 200
+
+    ## Classes and Methods
+
+    - RestSend.commit()
+    - RestSend._commit_normal_mode()
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_rest_send(f"{method_name}a")
+        yield responses_rest_send(f"{method_name}b")
+
+    gen_responses = ResponseGenerator(responses())
+
+    params = {"check_mode": False}
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = gen_responses
+
+    with does_not_raise():
+        instance = RestSend(params)
+        instance.sender = sender
+        response_handler = ResponseHandler()
+        response_handler.response = {"RETURN_CODE": 200, "MESSAGE": "OK"}
+        response_handler.verb = HttpVerbEnum.GET
+        response_handler.commit()
+        instance.response_handler = response_handler
+        instance.unit_test = True
+        instance.timeout = 10
+        instance.send_interval = 5
+        instance.path = "/api/v1/test/transient"
+        instance.verb = HttpVerbEnum.POST
+        instance.payload = {"acls": ["acl_new"]}
+        instance.commit()
+
+    assert instance.response_current["RETURN_CODE"] == 200
+    assert instance.result_current["success"] is True
+
+
+def test_rest_send_01120():
+    """
+    # Summary
+
+    Verify a GET failing with 409 (Conflict) retries and consumes the recovery response: the ND OpenAPI documents
+    409 on safe GETs (e.g. /links) where the conflict is with the resource's current state (e.g. topology
+    reconciliation) and can clear on its own.
+
+    ## Test
+
+    - GET returns 409 (retryable=True), then 200 on the retry
+    - timeout (10) and send_interval (5) allow exactly two submissions
+    - The loop consumes both responses and the final result is the successful 200
+
+    ## Classes and Methods
+
+    - RestSend.commit()
+    - RestSend._commit_normal_mode()
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_rest_send(f"{method_name}a")
+        yield responses_rest_send(f"{method_name}b")
+
+    gen_responses = ResponseGenerator(responses())
+
+    params = {"check_mode": False}
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = gen_responses
+
+    with does_not_raise():
+        instance = RestSend(params)
+        instance.sender = sender
+        response_handler = ResponseHandler()
+        response_handler.response = {"RETURN_CODE": 200, "MESSAGE": "OK"}
+        response_handler.verb = HttpVerbEnum.GET
+        response_handler.commit()
+        instance.response_handler = response_handler
+        instance.unit_test = True
+        instance.timeout = 10
+        instance.send_interval = 5
+        instance.path = "/api/v1/manage/links"
+        instance.verb = HttpVerbEnum.GET
+        instance.commit()
+
+    assert instance.response_current["RETURN_CODE"] == 200
+    assert instance.result_current["success"] is True
+    assert instance.result_current["found"] is True
+
+
+def test_rest_send_01130():
+    """
+    # Summary
+
+    Verify the end-to-end compatibility path for a legacy injected strategy (pre-#502 protocol, no
+    is_terminal_client_error()): RestSend accepts the handler carrying it, and a POST failing with 400 keeps the
+    historical retry behavior — the loop retries and consumes the recovery response instead of terminalizing.
+
+    ## Test
+
+    - A legacy structural strategy is injected into the ResponseHandler without TypeError
+    - POST returns 400 (retryable=True under the legacy strategy), then 200 on the retry
+    - timeout (10) and send_interval (5) allow exactly two submissions
+    - The loop consumes both responses and the final result is the successful 200
+
+    ## Classes and Methods
+
+    - ResponseHandler.validation_strategy (setter)
+    - ResponseHandler._is_terminal_client_error()
+    - RestSend.commit()
+    - RestSend._commit_normal_mode()
+    """
+    method_name = inspect.stack()[0][3]
+
+    def responses():
+        yield responses_rest_send(f"{method_name}a")
+        yield responses_rest_send(f"{method_name}b")
+
+    gen_responses = ResponseGenerator(responses())
+
+    params = {"check_mode": False}
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = gen_responses
+
+    with does_not_raise():
+        instance = RestSend(params)
+        instance.sender = sender
+        response_handler = ResponseHandler()
+        response_handler.validation_strategy = LegacyStrategy()
+        response_handler.response = {"RETURN_CODE": 200, "MESSAGE": "OK"}
+        response_handler.verb = HttpVerbEnum.GET
+        response_handler.commit()
+        instance.response_handler = response_handler
+        instance.unit_test = True
+        instance.timeout = 10
+        instance.send_interval = 5
+        instance.path = "/api/v1/test/legacy"
+        instance.verb = HttpVerbEnum.POST
+        instance.payload = {"name": "item"}
+        instance.commit()
+
+    assert instance.response_current["RETURN_CODE"] == 200
+    assert instance.result_current["success"] is True
+    assert instance.result_current["retryable"] is False
+
+
 # =============================================================================
 # Test: RestSend.add_response()
 # =============================================================================
@@ -1498,6 +1938,86 @@ def test_rest_send_add_response_type_error():
     match = r"RestSend\.add_response:.*value must be a dict"
     with pytest.raises(TypeError, match=match):
         instance.add_response("invalid")  # type: ignore[arg-type]
+
+
+# =============================================================================
+# Test: RestSend.response_count
+# =============================================================================
+
+
+def test_rest_send_response_count():
+    """
+    # Summary
+
+    Verify `response_count` reports the number of accumulated responses without copying them: it is the cheap freshness token the
+    orchestrators snapshot before a request and compare after (issue #554, PR #563 review), so it must track `add_response` exactly.
+
+    ## Test
+
+    - A fresh instance reports 0
+    - Each `add_response()` increments it by one and it matches `len(responses)`
+    - Reading it does not go through the deep-copying `responses` property
+
+    ## Classes and Methods
+
+    - RestSend.response_count
+    - RestSend.add_response
+    """
+    params = {"check_mode": False}
+    instance = RestSend(params)
+
+    assert instance.response_count == 0
+
+    instance.add_response({"RETURN_CODE": 200})
+    assert instance.response_count == 1
+    instance.add_response({"RETURN_CODE": 404})
+    assert instance.response_count == 2
+    assert instance.response_count == len(instance.responses)
+
+    def _no_copy(self):  # pylint: disable=unused-argument
+        raise AssertionError("response_count must not read the deep-copying responses property")
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(RestSend, "responses", property(_no_copy))
+        assert instance.response_count == 2
+
+
+def test_rest_send_result_count():
+    """`result_count` tracks results without reading the deep-copying public history."""
+    instance = RestSend({"check_mode": False})
+
+    assert instance.result_count == 0
+    instance.add_result({"success": True})
+    instance.add_result({"success": False})
+    assert instance.result_count == 2
+
+    def _no_copy(self):  # pylint: disable=unused-argument
+        raise AssertionError("result_count must not read the deep-copying results property")
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(RestSend, "results", property(_no_copy))
+        assert instance.result_count == 2
+
+
+def test_history_since_copies_only_new_records(monkeypatch) -> None:
+    """The workflow can inspect a fresh write without cloning old inventory pages."""
+    instance = RestSend({"check_mode": False})
+    instance.add_response({"DATA": {"old": [1]}})
+    instance.add_result({"success": True, "old": [1]})
+    response_start, result_start = instance.response_count, instance.result_count
+    instance.add_response({"DATA": {"new": [2]}})
+    instance.add_result({"success": True, "new": [2]})
+
+    def no_full_history(_self):
+        raise AssertionError("full history getter must not be used")
+
+    monkeypatch.setattr(RestSend, "responses", property(no_full_history))
+    monkeypatch.setattr(RestSend, "results", property(no_full_history))
+    responses, results = instance.history_since(response_start, result_start)
+    assert responses == [{"DATA": {"new": [2]}}]
+    assert results == [{"success": True, "new": [2]}]
+    responses[0]["DATA"]["new"].append(3)
+    assert instance._response[-1]["DATA"]["new"] == [2]
 
 
 # =============================================================================

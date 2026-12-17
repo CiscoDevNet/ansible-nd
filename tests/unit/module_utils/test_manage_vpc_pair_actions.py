@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair import actions
+from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair import validation
 from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.enums import (
     VpcFieldNames,
 )
@@ -94,6 +95,184 @@ def test_manage_vpc_pair_actions_00040_preflight_allows_unknown_fabric_type(_bas
         actions.validate_proposed_details_support(nrm, proposed_item)
 
     assert nrm.fabric_type == "futureFabricType"
+
+
+def test_manage_vpc_pair_actions_warns_and_continues_on_unsupported_virtual_peer_link(_base_params):
+    """ND reports unsupported fabric peering but still accepts the pair, so only warn."""
+    nrm = _FakeNrm(
+        _base_params,
+        {
+            VpcFieldNames.SWITCH_ID: "SER-A",
+            VpcFieldNames.PEER_SWITCH_ID: "SER-B",
+            VpcFieldNames.USE_VIRTUAL_PEER_LINK: True,
+        },
+    )
+    support_details = {
+        "isVpcFabricPeeringSupported": False,
+        "status": "Unsupported on this platform",
+    }
+
+    with patch.object(validation, "_get_pairing_support_details", return_value=support_details):
+        validation._validate_fabric_peering_support(
+            nrm=nrm,
+            nd_v2=object(),
+            fabric_name="fab1",
+            switch_id="SER-A",
+            peer_switch_id="SER-B",
+            use_virtual_peer_link=True,
+        )
+
+    assert len(nrm.module.warnings) == 2
+    assert "SER-A" in nrm.module.warnings[0] and "SER-B" in nrm.module.warnings[1]
+    assert all("VPC fabric peering is not supported" in warning for warning in nrm.module.warnings)
+    assert all("Continuing" in warning for warning in nrm.module.warnings)
+
+
+_UNSUPPORTED_FABRIC_PEERING = {
+    "isVpcFabricPeeringSupported": False,
+    "status": "Unsupported on this platform",
+}
+
+
+def _virtual_peer_link_model(**overrides):
+    config = {"switch_id": "SER-A", "peer_switch_id": "SER-B"}
+    config.update(overrides)
+    return VpcPairModel.from_config(config)
+
+
+class _RecordingSupportLookup:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def __call__(self, nd_v2, fabric_name, switch_id, component_type, timeout=None):
+        self.calls.append((fabric_name, switch_id, component_type))
+        return self.response
+
+
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_manage_vpc_pair_actions_00240_fabric_peering_preflight_warns_from_raw_intent(_base_params, check_mode):
+    lookup = _RecordingSupportLookup(_UNSUPPORTED_FABRIC_PEERING)
+    nrm = _FakeNrm(_base_params, {}, check_mode=check_mode)
+
+    with patch.object(actions, "NDModuleV2", _FakeNDModuleV2), patch.object(validation, "_get_pairing_support_details", lookup):
+        actions.validate_proposed_fabric_peering_support(nrm, _virtual_peer_link_model(use_virtual_peer_link=True))
+
+    assert lookup.calls == [
+        ("fab1", "SER-A", "checkFabricPeeringSupport"),
+        ("fab1", "SER-B", "checkFabricPeeringSupport"),
+    ]
+    assert len(nrm.module.warnings) == 2
+    assert all("VPC fabric peering is not supported" in warning for warning in nrm.module.warnings)
+
+
+@pytest.mark.parametrize("overrides", [{}, {"use_virtual_peer_link": False}])
+def test_manage_vpc_pair_actions_00250_fabric_peering_preflight_skips_lookup_without_explicit_true(_base_params, overrides):
+    lookup = _RecordingSupportLookup(_UNSUPPORTED_FABRIC_PEERING)
+    nrm = _FakeNrm(_base_params, {})
+
+    with patch.object(actions, "NDModuleV2", _FakeNDModuleV2), patch.object(validation, "_get_pairing_support_details", lookup):
+        actions.validate_proposed_fabric_peering_support(nrm, _virtual_peer_link_model(**overrides))
+
+    assert lookup.calls == []
+    assert nrm.module.warnings == []
+
+
+def test_manage_vpc_pair_actions_00260_fabric_peering_preflight_queries_each_switch_once(_base_params):
+    lookup = _RecordingSupportLookup(_UNSUPPORTED_FABRIC_PEERING)
+    nrm = _FakeNrm(_base_params, {})
+    proposed_item = _virtual_peer_link_model(use_virtual_peer_link=True)
+
+    with patch.object(actions, "NDModuleV2", _FakeNDModuleV2), patch.object(validation, "_get_pairing_support_details", lookup):
+        actions.validate_proposed_fabric_peering_support(nrm, proposed_item)
+        actions.validate_proposed_fabric_peering_support(nrm, proposed_item)
+
+    assert [call[1] for call in lookup.calls] == ["SER-A", "SER-B"]
+    assert set(nrm.fabric_peering_support) == {"SER-A", "SER-B"}
+
+
+class _RecordingDirectVpcPair:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def __call__(self, nd_v2, fabric_name, switch_id, timeout=None):
+        self.calls.append((fabric_name, switch_id))
+        return self.response
+
+
+def _nrm_after_unsupported_preflight(params, check_mode=False):
+    nrm = _FakeNrm(params, {}, check_mode=check_mode)
+    nrm.fabric_peering_support = {"SER-A": dict(_UNSUPPORTED_FABRIC_PEERING), "SER-B": dict(_UNSUPPORTED_FABRIC_PEERING)}
+    return nrm
+
+
+def test_manage_vpc_pair_actions_00270_warns_virtual_peer_link_was_ignored_from_stored_state(_base_params):
+    direct = _RecordingDirectVpcPair({"switchId": "SER-A", "peerSwitchId": "SER-B", "useVirtualPeerLink": False})
+    nrm = _nrm_after_unsupported_preflight(_base_params)
+
+    with patch.object(actions, "NDModuleV2", _FakeNDModuleV2), patch.object(actions, "_get_direct_vpc_pair", direct):
+        actions.warn_if_virtual_peer_link_ignored(nrm, _virtual_peer_link_model(use_virtual_peer_link=True))
+
+    assert direct.calls == [("fab1", "SER-A")]
+    assert len(nrm.module.warnings) == 1
+    assert "use_virtual_peer_link=true was ignored for vPC pair SER-A/SER-B" in nrm.module.warnings[0]
+    assert "stored useVirtualPeerLink=false" in nrm.module.warnings[0]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        None,
+        {"switchId": "SER-A", "peerSwitchId": "SER-B", "useVirtualPeerLink": True},
+        {"switchId": "SER-A", "peerSwitchId": "SER-B"},
+        {"switchId": "SER-A", "peerSwitchId": "SER-C", "useVirtualPeerLink": False},
+    ],
+    ids=["lookup-failed", "stored-true", "field-missing", "different-peer"],
+)
+def test_manage_vpc_pair_actions_00280_no_ignored_warning_without_stored_false(_base_params, stored):
+    direct = _RecordingDirectVpcPair(stored)
+    nrm = _nrm_after_unsupported_preflight(_base_params)
+
+    with patch.object(actions, "NDModuleV2", _FakeNDModuleV2), patch.object(actions, "_get_direct_vpc_pair", direct):
+        actions.warn_if_virtual_peer_link_ignored(nrm, _virtual_peer_link_model(use_virtual_peer_link=True))
+
+    assert direct.calls == [("fab1", "SER-A")]
+    assert nrm.module.warnings == []
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["verify-disabled", "support-not-reported-false", "not-explicit-true"],
+)
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_manage_vpc_pair_actions_00290_ignored_check_skips_lookup(_base_params, case, check_mode):
+    params = dict(_base_params)
+    if case == "verify-disabled":
+        params["verify"] = {"enabled": False}
+    nrm = _nrm_after_unsupported_preflight(params, check_mode=check_mode)
+    if case == "support-not-reported-false":
+        nrm.fabric_peering_support = {"SER-A": {"isVpcFabricPeeringSupported": True}, "SER-B": None}
+    overrides = {} if case == "not-explicit-true" else {"use_virtual_peer_link": True}
+    direct = _RecordingDirectVpcPair({"switchId": "SER-A", "peerSwitchId": "SER-B", "useVirtualPeerLink": False})
+
+    with patch.object(actions, "NDModuleV2", _FakeNDModuleV2), patch.object(actions, "_get_direct_vpc_pair", direct):
+        actions.warn_if_virtual_peer_link_ignored(nrm, _virtual_peer_link_model(**overrides))
+
+    assert direct.calls == []
+    assert nrm.module.warnings == []
+
+
+def test_manage_vpc_pair_actions_00300_check_mode_warns_virtual_peer_link_would_be_ignored(_base_params):
+    direct = _RecordingDirectVpcPair({"switchId": "SER-A", "peerSwitchId": "SER-B", "useVirtualPeerLink": True})
+    nrm = _nrm_after_unsupported_preflight(_base_params, check_mode=True)
+
+    with patch.object(actions, "NDModuleV2", _FakeNDModuleV2), patch.object(actions, "_get_direct_vpc_pair", direct):
+        actions.warn_if_virtual_peer_link_ignored(nrm, _virtual_peer_link_model(use_virtual_peer_link=True))
+
+    assert direct.calls == []
+    assert len(nrm.module.warnings) == 1
+    assert "use_virtual_peer_link=true would be ignored for vPC pair SER-A/SER-B" in nrm.module.warnings[0]
 
 
 def test_manage_vpc_pair_actions_00050_get_proposed_vpc_pair_details_normalizes_empty_values():

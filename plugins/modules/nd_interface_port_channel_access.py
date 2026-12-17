@@ -12,14 +12,21 @@ DOCUMENTATION = r"""
 ---
 module: nd_interface_port_channel_access
 version_added: "2.0.0"
-short_description: Manage port-channel accessPoHost interfaces on Cisco Nexus Dashboard
+short_description: Manage port-channel (accessPoHost, iosXeAccessPoHost) interfaces on Cisco Nexus Dashboard
 description:
-- Manage port-channel accessPoHost interfaces on Cisco Nexus Dashboard.
-- It supports creating, updating, querying, and deleting accessPoHost port-channel configurations on switches within a fabric.
+- Manage port-channel (accessPoHost, iosXeAccessPoHost) interfaces on Cisco Nexus Dashboard.
+- It supports creating, updating, and deleting (accessPoHost, iosXeAccessPoHost) port-channel configurations on switches within a fabric.
 - Each config item represents one port-channel interface. Member ethernet interfaces are listed in
   O(config[].config_data.network_os.policy.ports) and inherit access-mode configuration from the port-channel policy.
 - Member interface field mutability is restricted while members of a port-channel; only description, admin_state, and
   extra_config can be modified on members via the C(nd_interface_ethernet_access) module.
+- A port-channel that lists a member ethernet already belonging to a different port-channel is rejected before any
+  change is made (also in check mode); remove the member from its current port-channel first.
+- Supports NX-OS (C(accessPoHost)) and IOS-XE (C(iosXeAccessPoHost)) port-channels; select the platform with
+  O(config[].config_data.network_os.network_os_type).
+- On IOS-XE the members named in O(config[].config_data.network_os.policy.ports) must already be access-host interfaces
+  (C(iosXeAccess)); convert them with M(cisco.nd.nd_interface_ethernet_access) first. The module fails before any change
+  when they are not.
 author:
 - Allen Robel (@allenrobel)
 options:
@@ -30,13 +37,15 @@ options:
     required: true
   config:
     description:
-    - The list of port-channel accessPoHost interfaces to configure.
+    - The list of port-channel (accessPoHost) interfaces to configure.
     - Each item specifies the target switch, the port-channel interface name, and its configuration.
     - Multiple switches can be configured in a single task.
     - The structure mirrors the ND Manage Interfaces API payload.
+    - Required for O(state=merged), O(state=replaced), O(state=overridden), and O(state=deleted).
+    - Omit for O(state=gathered). This module currently supports gather-all only; gathered filtering is not supported.
     type: list
     elements: dict
-    required: true
+    required: false
     suboptions:
       switch_ip:
         description:
@@ -47,6 +56,8 @@ options:
       interface_name:
         description:
         - The port-channel interface name (e.g. C(port-channel501)).
+        - A bare port-channel ID is also accepted and expanded, so V(501) means C(port-channel501).
+        - The port-channel ID must be in the range 1-4096.
         type: str
         required: true
       config_data:
@@ -59,156 +70,277 @@ options:
             - Network OS specific configuration.
             type: dict
             suboptions:
+              network_os_type:
+                description:
+                - The network OS (platform) type of the target switch. This is a discriminator that determines which
+                  policy templates are applicable.
+                - Use V(nx-os) for Nexus switches and V(ios-xe) for Catalyst IOS-XE switches.
+                type: str
+                default: nx-os
+                choices: [ nx-os, ios-xe ]
               policy:
                 description:
-                - The policy configuration for the accessPoHost port-channel.
+                - The policy configuration for the port-channel.
+                - The policy fields present depend on O(config[].config_data.network_os.policy.policy_type).
+                - Where a suboption names an ND default, that is the value Nexus Dashboard applies when the suboption is omitted on create;
+                  existing values are left unchanged in O(state=merged).
                 type: dict
                 suboptions:
+                  policy_type:
+                    description:
+                    - The port-channel policy template to apply. This is a discriminator that determines which of the
+                      remaining C(policy) suboptions are applicable.
+                    - Optional. When omitted it is derived from O(config[].config_data.network_os.network_os_type),
+                      V(accessPoHost) for C(nx-os) and V(iosXeAccessPoHost) for C(ios-xe).
+                    type: str
+                    choices: [ accessPoHost, iosXeAccessPoHost ]
                   admin_state:
                     description:
                     - The administrative state of the port-channel.
+                    - The ND default is V(true).
+                    - Applies to all policy_type values.
                     type: bool
                   access_vlan:
                     description:
                     - The access VLAN for the port-channel.
                     - Valid range is 1-4094.
+                    - Applies to all policy_type values.
+                    type: int
+                  bandwidth:
+                    description:
+                    - Interface bandwidth in kilobits per second.
+                    - Valid range is 1-100000000.
+                    - Applies when policy_type is C(accessPoHost).
                     type: int
                   bpdu_filter:
                     description:
                     - BPDU filter setting for the port-channel.
+                    - The ND default is V(default).
+                    - Applies when policy_type is C(accessPoHost).
                     type: str
                     choices: [ enable, disable, default ]
                   bpdu_guard:
                     description:
                     - BPDU guard setting for the port-channel.
+                    - The ND default is V(enable) for C(accessPoHost) and V(default) for C(iosXeAccessPoHost).
+                    - Applies to all policy_type values.
                     type: str
                     choices: [ enable, disable, default ]
                   cdp:
                     description:
                     - Whether Cisco Discovery Protocol is enabled on the port-channel.
+                    - The ND default is V(true).
+                    - Applies when policy_type is C(accessPoHost).
                     type: bool
                   copy_description:
                     description:
                     - Whether to propagate the port-channel description to all member interfaces.
+                    - The ND default is V(false).
+                    - Applies when policy_type is C(accessPoHost).
                     type: bool
                   description:
                     description:
                     - The description of the port-channel.
-                    - Maximum 254 characters.
+                    - Maximum length is 254 characters for C(accessPoHost), 200 for C(iosXeAccessPoHost).
+                    - Applies to all policy_type values.
                     type: str
                   duplex_mode:
                     description:
                     - The duplex mode of the port-channel.
+                    - The ND default is V(auto).
+                    - Applies when policy_type is C(accessPoHost).
                     type: str
                     choices: [ auto, full, half ]
                   extra_config:
                     description:
                     - Additional CLI configuration commands to apply to the port-channel.
+                    - Applies to all policy_type values.
                     type: str
+                  inherit_bandwidth:
+                    description:
+                    - Inherited interface bandwidth in kilobits per second.
+                    - Valid range is 1-100000000.
+                    - Applies when policy_type is C(accessPoHost).
+                    type: int
                   lacp_port_priority:
                     description:
                     - LACP port priority.
-                    - Valid range is 1-65535. Default 32768.
+                    - Valid range is 1-65535.
+                    - The ND default is V(32768).
+                    - Applies when policy_type is C(accessPoHost).
                     type: int
                   lacp_rate:
                     description:
                     - LACP rate (PDU transmit interval).
                     - V(normal) = 30 seconds, V(fast) = 1 second.
+                    - The ND default is V(normal).
+                    - Applies when policy_type is C(accessPoHost).
                     type: str
                     choices: [ normal, fast ]
                   lacp_suspend:
                     description:
                     - Whether to suspend the port if LACP PDUs are not received.
+                    - The ND default is V(false).
+                    - Applies when policy_type is C(accessPoHost).
                     type: bool
+                  link_type:
+                    description:
+                    - Spanning-tree link type for the port-channel.
+                    - The ND default is V(auto).
+                    - Applies when policy_type is C(accessPoHost).
+                    type: str
+                    choices: [ auto, pointToPoint, shared ]
                   monitor:
                     description:
                     - Whether the port-channel is configured as a SPAN/ERSPAN monitor source.
+                    - The ND default is V(false).
+                    - Applies when policy_type is C(accessPoHost).
                     type: bool
                   mtu:
                     description:
                     - The MTU setting for the port-channel.
+                    - For C(accessPoHost), one of C(default) or C(jumbo).
+                    - For C(iosXeAccessPoHost), an integer in the range 1500-9198 (for example C(8000)).
+                    - A value outside the selected policy_type's form is rejected by the module.
+                    - The ND default is V(jumbo) for C(accessPoHost); C(iosXeAccessPoHost) has none.
+                    - Applies to all policy_type values.
                     type: str
-                    choices: [ default, jumbo ]
+                  negotiate_auto:
+                    description:
+                    - Whether link auto-negotiation is enabled.
+                    - The ND default is V(true).
+                    - Applies when policy_type is C(accessPoHost).
+                    type: bool
                   netflow:
                     description:
                     - Whether netflow is enabled on the port-channel.
+                    - The ND default is V(false).
+                    - Applies when policy_type is C(accessPoHost).
                     type: bool
                   netflow_monitor:
                     description:
                     - The netflow Layer-2 monitor name for the port-channel.
+                    - Required when O(config[].config_data.network_os.policy.netflow=true).
+                    - Applies when policy_type is C(accessPoHost).
                     type: str
                   netflow_sampler:
                     description:
                     - The netflow Layer-2 sampler name for the port-channel.
+                    - Applies when policy_type is C(accessPoHost).
                     type: str
+                  orphan_port:
+                    description:
+                    - Configure the port-channel as a vPC orphan port.
+                    - When V(true), the port is suspended by the secondary peer on vPC failure.
+                    - The ND default is V(false).
+                    - Applies when policy_type is C(accessPoHost).
+                    type: bool
+                  pfc:
+                    description:
+                    - Whether Priority Flow Control is enabled on the port-channel.
+                    - The ND default is V(false).
+                    - Applies when policy_type is C(accessPoHost).
+                    type: bool
                   port_channel_mode:
                     description:
-                    - The port-channel mode.
+                    - The port-channel (channel-group) mode.
+                    - For C(accessPoHost), one of C(on), C(active) or C(passive).
+                    - For C(iosXeAccessPoHost), additionally C(auto) or C(desirable) (PAgP).
+                    - A value outside the selected policy_type's subset is rejected by the module.
+                    - The ND default is V(active).
+                    - Applies to all policy_type values.
                     type: str
-                    choices: [ 'on', active, passive ]
+                    choices: [ 'on', active, passive, auto, desirable ]
+                  port_type_edge_trunk:
+                    description:
+                    - Configure the port-channel as an edge trunk port (PortFast on trunk).
+                    - The ND default is V(true).
+                    - Applies when policy_type is C(accessPoHost).
+                    type: bool
                   ports:
                     description:
                     - The list of member ethernet interface names for this port-channel.
                     - Each name should be in the format C(Ethernet1/1), C(Ethernet1/2), etc.
+                    - On IOS-XE, member names such as C(GigabitEthernet1/0/2); abbreviations such as C(gi1/0/2) are expanded.
+                    - With O(state=merged), omitting this option preserves the current membership; setting V([]) explicitly removes
+                      every member. With O(state=replaced) or O(state=overridden), omission is a full-state reset to V([]).
+                    - When O(config_actions.deploy=true), a membership clear is deployed to the switch and can detach live links.
                     - The port-channel policy is the single source of truth for member configuration; member
                       interfaces inherit access-mode settings from this policy.
+                    - Applies to all policy_type values.
                     type: list
                     elements: str
                   qos:
                     description:
                     - Whether a QoS policy is applied to the port-channel.
+                    - The ND default is V(false).
+                    - Applies when policy_type is C(accessPoHost).
                     type: bool
                   qos_policy:
                     description:
                     - Custom QoS policy name associated with the port-channel.
+                    - Applies when policy_type is C(accessPoHost).
                     type: str
                   queuing_policy:
                     description:
                     - Custom queuing policy name associated with the port-channel.
+                    - Applies when policy_type is C(accessPoHost).
                     type: str
                   speed:
                     description:
                     - The speed setting for the port-channel.
+                    - The ND default is V(auto).
+                    - Applies when policy_type is C(accessPoHost).
                     type: str
                     choices: [ auto, 10Mb, 100Mb, 1Gb, 2.5Gb, 5Gb, 10Gb, 25Gb, 40Gb, 50Gb, 100Gb, 200Gb, 400Gb, 800Gb ]
                   storm_control:
                     description:
                     - Whether traffic storm control is enabled on the port-channel.
+                    - The ND default is V(false).
+                    - Applies when policy_type is C(accessPoHost).
                     type: bool
                   storm_control_action:
                     description:
                     - Storm control action on threshold violation.
+                    - The ND default is V(default).
+                    - Applies when policy_type is C(accessPoHost).
                     type: str
                     choices: [ shutdown, trap, default ]
                   storm_control_broadcast_level:
                     description:
                     - Broadcast storm control level in percentage (0.00-100.00).
                     - Mutually exclusive with O(config[].config_data.network_os.policy.storm_control_broadcast_level_pps).
+                    - Applies when policy_type is C(accessPoHost).
                     type: float
                   storm_control_broadcast_level_pps:
                     description:
                     - Broadcast storm control level in packets per second (0-200000000).
                     - Mutually exclusive with O(config[].config_data.network_os.policy.storm_control_broadcast_level).
+                    - Applies when policy_type is C(accessPoHost).
                     type: int
                   storm_control_multicast_level:
                     description:
                     - Multicast storm control level in percentage (0.00-100.00).
                     - Mutually exclusive with O(config[].config_data.network_os.policy.storm_control_multicast_level_pps).
+                    - Applies when policy_type is C(accessPoHost).
                     type: float
                   storm_control_multicast_level_pps:
                     description:
                     - Multicast storm control level in packets per second (0-200000000).
                     - Mutually exclusive with O(config[].config_data.network_os.policy.storm_control_multicast_level).
+                    - Applies when policy_type is C(accessPoHost).
                     type: int
                   storm_control_unicast_level:
                     description:
                     - Unicast storm control level in percentage (0.00-100.00).
                     - Mutually exclusive with O(config[].config_data.network_os.policy.storm_control_unicast_level_pps).
+                    - Applies when policy_type is C(accessPoHost).
                     type: float
                   storm_control_unicast_level_pps:
                     description:
                     - Unicast storm control level in packets per second (0-200000000).
                     - Mutually exclusive with O(config[].config_data.network_os.policy.storm_control_unicast_level).
+                    - Applies when policy_type is C(accessPoHost).
                     type: int
   config_actions:
     description:
@@ -219,11 +351,18 @@ options:
         description:
         - Whether to deploy port-channel changes after mutations are complete.
         - When V(true), all queued port-channel changes are deployed in a single bulk API call at the end of module
-          execution via the C(interfaceActions/deploy) API. Only the port-channels modified by this task are deployed.
+          execution via the C(interfaceActions/deploy) API. An explicitly named interface can also be deployed when this task
+          makes no ND intent change, but only if its preview shows pending switch configuration (possibly staged by another task or operator).
         - When V(false), changes are staged but not deployed. Use a separate deploy module or task to deploy later.
+        - When V(true) and the module fails after the controller accepts a subset of the requested changes, the module attempts
+          to deploy that subset and names any unconfirmed targets in the failure message.
+        - Replaying the same port-channel config with V(true) previews unchanged intent and deploys it when pending switch
+          configuration remains. For an accepted deletion whose controller intent is already absent, replay the exact identifiers
+          with O(state=deleted); an O(state=overridden) omission alone cannot identify an already-absent target on a later run.
         - Setting O(config_actions.deploy=false) is useful when batching changes across multiple interface tasks before a single deploy.
+        - Deployment is opt-in. Set O(config_actions.deploy=true) explicitly to push changes to switches.
         type: bool
-        default: true
+        default: false
   state:
     description:
     - The desired state of the network resources on the Cisco Nexus Dashboard.
@@ -235,17 +374,26 @@ options:
       Any resource existing on ND but not present in the configuration will be deleted. Use with extra caution.
     - Use O(state=deleted) to remove the specified port-channels via the C(interfaceActions/remove) API.
       Member ethernet interfaces are reverted to their fabric default configuration.
+    - Use O(state=gathered) to read all accessPoHost port-channels across the fabric without making changes.
+      O(config) must be omitted or empty.
     type: str
     default: merged
-    choices: [ merged, replaced, overridden, deleted ]
+    choices: [ merged, replaced, overridden, deleted, gathered ]
 extends_documentation_fragment:
 - cisco.nd.modules
 - cisco.nd.check_mode
 notes:
 - This module is only supported on Nexus Dashboard.
-- This module manages NX-OS port-channel accessPoHost interfaces only (interface_type C(portChannel), mode C(access),
-  network_os_type C(nx-os), policy_type C(accessPoHost)). These values are hardcoded by the module and are not user-configurable.
+- This module supports both NX-OS and IOS-XE access-mode port-channel interfaces (interface_type C(portChannel), mode
+  C(access)), selected via O(config[].config_data.network_os.network_os_type).
+- This module manages the C(accessPoHost) (NX-OS) and C(iosXeAccessPoHost) (IOS-XE) policy templates. Port-channels
+  carrying any other policy type are never read or modified by this module.
 - The port-channel policy is the source of truth for member interface configuration.
+- Removing a port-channel (O(state=deleted), or O(state=overridden) for a port-channel absent from O(config)) also releases its
+  member interfaces, which the controller returns to its own default policy for the platform. This module does not set a policy on
+  released members; configure them with the C(nd_interface_ethernet_*) modules afterwards.
+- The ND 4.3.1 C(deviceTrackingPolicy) and C(flowMonitors) properties of the C(iosXeAccessPoHost) policy are intentionally not exposed.
+  The module writes one policy shape that both ND 4.2.1 and ND 4.3.1 accept, so these properties cannot be configured through it.
 """
 
 EXAMPLES = r"""
@@ -266,8 +414,31 @@ EXAMPLES = r"""
               port_channel_mode: active
               lacp_rate: fast
               description: Server bundle
+    config_actions:
+      deploy: true
     state: merged
   register: result
+
+- name: Create an IOS-XE access port-channel on a Catalyst leaf (members must already be iosXeAccess)
+  cisco.nd.nd_interface_port_channel_access:
+    fabric_name: CAMPUS1
+    config:
+      - switch_ip: 192.168.12.181
+        interface_name: port-channel101
+        config_data:
+          network_os:
+            network_os_type: ios-xe
+            policy:
+              admin_state: true
+              access_vlan: 100
+              port_channel_mode: active
+              ports:
+                - GigabitEthernet1/0/2
+                - GigabitEthernet1/0/3
+              description: "Catalyst access EtherChannel"
+    config_actions:
+      deploy: true
+    state: merged
 
 - name: Add a third member to an existing port-channel
   cisco.nd.nd_interface_port_channel_access:
@@ -282,6 +453,8 @@ EXAMPLES = r"""
                 - Ethernet1/1
                 - Ethernet1/2
                 - Ethernet1/3
+    config_actions:
+      deploy: true
     state: merged
 
 - name: Delete a port-channel
@@ -290,6 +463,8 @@ EXAMPLES = r"""
     config:
       - switch_ip: 192.168.1.1
         interface_name: port-channel501
+    config_actions:
+      deploy: true
     state: deleted
 
 - name: Stage port-channel changes without deploying
@@ -327,6 +502,8 @@ EXAMPLES = r"""
               ports:
                 - Ethernet1/1
               port_channel_mode: active
+    config_actions:
+      deploy: true
     state: replaced
 
 # WARNING: state=overridden is FABRIC-WIDE. Every accessPoHost port-channel on
@@ -348,7 +525,15 @@ EXAMPLES = r"""
                 - Ethernet1/1
                 - Ethernet1/2
               port_channel_mode: active
+    config_actions:
+      deploy: true
     state: overridden
+
+- name: Gather all accessPoHost port-channels in the fabric
+  cisco.nd.nd_interface_port_channel_access:
+    fabric_name: my_fabric
+    state: gathered
+  register: gathered_port_channel_access
 """
 
 RETURN = r"""
@@ -364,7 +549,9 @@ output_level:
   sample: normal
 before:
   description:
-  - The existing configuration of the targeted interfaces before the module ran, structured the same as the O(config) parameter.
+  - The existing matching port-channel configuration in the module's query scope before the module ran, structured like O(config).
+  - The list can include matching interfaces on the selected switches that were not explicitly listed in O(config); O(state=overridden)
+    uses fabric-wide scope.
   - An empty list when no matching interface configuration existed.
   returned: always
   type: list
@@ -383,7 +570,8 @@ before:
           port_channel_mode: active
 after:
   description:
-  - The configuration of the targeted interfaces after the module ran, structured the same as the O(config) parameter.
+  - The matching port-channel configuration in the same query scope after the module ran, structured like O(config).
+  - Successfully deleted interfaces are absent. The list can include matching interfaces not explicitly listed in O(config).
   - In check mode, the configuration that would result had the module run outside of check mode.
   returned: always
   type: list
@@ -393,7 +581,9 @@ after:
     interface_name: port-channel501
     config_data:
       network_os:
+        network_os_type: nx-os
         policy:
+          policy_type: accessPoHost
           admin_state: true
           access_vlan: 200
           ports:
@@ -401,20 +591,16 @@ after:
           - Ethernet1/2
           port_channel_mode: active
 diff:
-  description: The per-interface difference between C(before) and C(after).
-  returned: always
+  description:
+  - Reserved for the per-interface difference between C(before) and C(after).
+  - Currently always an empty list for this module family; compare C(before) and C(after) directly.
+  returned: when O(state) is not V(gathered)
   type: list
   elements: dict
-  sample:
-  - switch_ip: 192.168.1.1
-    interface_name: port-channel501
-    config_data:
-      network_os:
-        policy:
-          access_vlan: 200
+  sample: []
 proposed:
   description: The configuration the module proposed to apply, before reconciliation with the controller.
-  returned: when O(output_level) is V(info) or V(debug)
+  returned: when O(state) is not V(gathered) and O(output_level) is V(info) or V(debug)
   type: list
   elements: dict
   sample:
@@ -424,13 +610,22 @@ proposed:
       network_os:
         policy:
           access_vlan: 200
+gathered:
+  description:
+  - All accessPoHost port-channels across the fabric.
+  - Returned in reusable Ansible configuration format.
+  returned: when O(state=gathered)
+  type: list
+  elements: dict
 logs:
-  description: Internal diagnostic log messages collected during the run.
+  description:
+  - Reserved for internal diagnostic log messages collected during the run.
+  - Currently always an empty list for this module family; use the C(ND_LOGGING_CONFIG) file-based logging
+    described in the collection docs instead.
   returned: when O(output_level) is V(debug)
   type: list
   elements: str
-  sample:
-  - "Querying existing port-channel interface configuration"
+  sample: []
 msg:
   description: A human-readable error message, present only when the module fails.
   returned: on failure
@@ -440,21 +635,16 @@ msg:
 
 # pylint: disable=wrong-import-position
 import logging
-import traceback
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
 from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import require_pydantic
-from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.port_channel_access_interface import (
-    PortChannelAccessInterfaceModel,
-)
-from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
+from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.port_channel_access_interface import PortChannelAccessInterfaceModel
+from ansible_collections.cisco.nd.plugins.module_utils.module_failure import fail_from_exception
+from ansible_collections.cisco.nd.plugins.module_utils.nd_argument_specs import config_actions_spec, nd_argument_spec
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import NDBaseInterfaceOrchestrator
-from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.port_channel_access_interface import (
-    PortChannelAccessInterfaceOrchestrator,
-)
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.port_channel_access_interface import PortChannelAccessInterfaceOrchestrator
 
 
 def main():
@@ -470,22 +660,25 @@ def main():
     """
     argument_spec = nd_argument_spec()
     argument_spec.update(PortChannelAccessInterfaceModel.get_argument_spec())
-    argument_spec.update(
-        config_actions={
-            "type": "dict",
-            "options": {
-                "deploy": {"type": "bool", "default": True},
-            },
-        },
-    )
+    argument_spec.update(config_actions_spec(include=("deploy",)))
 
     module = AnsibleModule(
         argument_spec=argument_spec,
         supports_check_mode=True,
+        required_if=[
+            ("state", "merged", ["config"]),
+            ("state", "replaced", ["config"]),
+            ("state", "overridden", ["config"]),
+            ("state", "deleted", ["config"]),
+        ],
     )
     require_pydantic(module)
     setup_logging(module)
     module_log = logging.getLogger("nd.nd_interface_port_channel_access")
+    if module.params["state"] == "gathered" and module.params.get("config"):
+        module.fail_json(
+            msg=("config is not supported when state is gathered because this module " "currently supports gather-all only; omit config or use an empty list.")
+        )
 
     nd_state_machine = None
 
@@ -496,9 +689,7 @@ def main():
         )
         if not isinstance(nd_state_machine.model_orchestrator, NDBaseInterfaceOrchestrator):
             raise AssertionError(f"Expected NDBaseInterfaceOrchestrator, got {type(nd_state_machine.model_orchestrator)}")
-        config_actions = module.params.get("config_actions") or {}
-        deploy = config_actions.get("deploy", True)
-        nd_state_machine.model_orchestrator.deploy = deploy
+        deploy = nd_state_machine.model_orchestrator.apply_config_actions(module.params)
 
         module_log.debug(
             "manage_state begin state=%s check_mode=%s deploy=%s",
@@ -509,27 +700,14 @@ def main():
         nd_state_machine.manage_state()
         module_log.debug("manage_state end")
 
-        if not module.check_mode:
+        if not module.check_mode and module.params["state"] != "gathered":
             nd_state_machine.model_orchestrator.remove_pending()
             nd_state_machine.model_orchestrator.deploy_pending()
 
         module.exit_json(**nd_state_machine.output.format())
 
-    except NDStateMachineError as e:
-        module_log.exception("NDStateMachineError during module execution")
-        output = nd_state_machine.output.format() if nd_state_machine else {}
-        error_msg = f"Module execution failed: {str(e)}"
-        if module.params.get("output_level") == "debug":
-            error_msg += f"\nTraceback:\n{traceback.format_exc()}"
-        module.fail_json(msg=error_msg, **output)
-
     except Exception as e:  # pylint: disable=broad-except
-        module_log.exception("Unhandled exception during module execution")
-        output = nd_state_machine.output.format() if nd_state_machine else {}
-        error_msg = f"Module failed: {str(e)}"
-        if module.params.get("output_level") == "debug":
-            error_msg += f"\nTraceback:\n{traceback.format_exc()}"
-        module.fail_json(msg=error_msg, **output)
+        fail_from_exception(module, module_log, nd_state_machine, e)
 
 
 if __name__ == "__main__":

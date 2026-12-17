@@ -40,8 +40,9 @@ def _build_rest_send(
 ) -> RestSend:
     """Build a `RestSend` wired to a file-based `Sender` and `ResponseHandler`.
 
-    `state` and `config` populate `rest_send.params` so `query_all`'s `_switches_to_query` scoping
-    (fabric-wide for `overridden`, config-scoped otherwise) can be exercised.
+    `state` and `config` populate `rest_send.params` so `query_all` switch
+    scoping can be exercised. Overridden and gathered are fabric-wide;
+    other mutation states are scoped to switches in config.
     """
     sender = Sender()
     sender.ansible_module = MockAnsibleModule()
@@ -64,61 +65,6 @@ def _build_rest_send(
     rest_send.unit_test = True
     rest_send.timeout = 1
     return rest_send
-
-
-# =============================================================================
-# Test: _raise_on_multi_status_failures
-# =============================================================================
-
-
-@pytest.mark.parametrize(
-    "payload, expected_raise",
-    [
-        ({"results": [{"name": "Ethernet1/3.20", "status": "success", "message": "ok"}]}, False),
-        ({"results": [{"name": "Ethernet1/3.20", "status": "failed", "message": "parent not routed"}]}, True),
-        ({"results": [{"name": "Ethernet1/3.20", "status": "error", "message": "validation"}]}, True),
-        ({"results": [{"name": "Ethernet1/3.20", "status": "Failed", "message": "parent not routed"}]}, True),
-        ({"results": [{"name": "Ethernet1/3.20", "status": " ERROR ", "message": "validation"}]}, True),
-        ({"results": [{"name": "Ethernet1/3.20", "status": None, "message": "no status key"}]}, False),
-        ({"results": []}, False),
-        ({}, False),
-        (None, False),
-        ("not a dict", False),
-    ],
-    ids=[
-        "success",
-        "failed-raises",
-        "error-raises",
-        "failed-mixed-case-raises",
-        "error-padded-uppercase-raises",
-        "none-status-no-raise",
-        "empty-results",
-        "missing-results",
-        "none-input",
-        "non-dict-input",
-    ],
-)
-def test_subinterface_unmanaged_interface_00010(payload, expected_raise) -> None:
-    """
-    # Summary
-
-    Verify `_raise_on_multi_status_failures` behavior across the matrix.
-
-    ## Test
-
-    - Various 207-body shapes are passed
-    - `RuntimeError` is raised iff any item carries `status` of `"failed"`/`"error"` (case-insensitive, whitespace-tolerant)
-
-    ## Classes and Methods
-
-    - SubinterfaceUnmanagedInterfaceOrchestrator._raise_on_multi_status_failures()
-    """
-    if expected_raise:
-        with pytest.raises(RuntimeError, match=r"ND rejected"):
-            SubinterfaceUnmanagedInterfaceOrchestrator._raise_on_multi_status_failures(payload)
-    else:
-        with does_not_raise():
-            SubinterfaceUnmanagedInterfaceOrchestrator._raise_on_multi_status_failures(payload)
 
 
 # =============================================================================
@@ -185,11 +131,13 @@ def test_subinterface_unmanaged_interface_00101(monkeypatch) -> None:
     ## Test
 
     - POST returns 207 with `results[0].status = "failed"`
-    - `_raise_on_multi_status_failures` raises; `create` wraps it in a `RuntimeError` matching `Create failed.*ND rejected`
+    - `_request` raises via the centralized `NdV1Strategy` 207 handling; `create` wraps it in a `RuntimeError` that
+      surfaces the per-item failure message
 
     ## Classes and Methods
 
     - SubinterfaceUnmanagedInterfaceOrchestrator.create()
+    - NdV1Strategy.is_success()
     """
     method_name = inspect.stack()[0][3]
 
@@ -203,7 +151,7 @@ def test_subinterface_unmanaged_interface_00101(monkeypatch) -> None:
     orchestrator = SubinterfaceUnmanagedInterfaceOrchestrator(rest_send=rest_send)
     model = SubinterfaceUnmanagedInterfaceModel(switch_ip="192.168.12.151", interface_name="Ethernet1/3.20")
 
-    with pytest.raises(RuntimeError, match=r"Create failed.*ND rejected"):
+    with pytest.raises(RuntimeError, match=r"Create failed.*Parent interface Ethernet1/3 is not in routed mode"):
         orchestrator.create(model)
 
     assert orchestrator._pending_deploys == []
@@ -623,17 +571,18 @@ def test_subinterface_unmanaged_interface_00601(monkeypatch) -> None:
 # =============================================================================
 
 
-def test_subinterface_unmanaged_interface_00700(monkeypatch) -> None:
+@pytest.mark.parametrize("state", ["overridden", "gathered"])
+def test_subinterface_unmanaged_interface_00700(monkeypatch, state: str) -> None:
     """
     # Summary
 
-    Verify `query_all` validates prerequisites, iterates all switches in the fabric (`state: overridden` is
-    fabric-wide per `_switches_to_query`), filters for `monitorSubinterface` policyType, and enriches each
-    result with `switchIp`.
+    Verify `query_all` validates prerequisites and queries all switches for
+    `state: overridden` and `state: gathered`. Both paths filter for
+    `monitorSubinterface` policyType and enrich each result with `switchIp`.
 
     ## Test
 
-    - state is `overridden`, so `_switches_to_query` returns the full switch map
+    - Overridden and gathered both query the complete fabric switch map
     - Fabric summary fetched once (validate_prerequisites)
     - Switches-list fetched once (switch_map)
     - Switch A returns a mix: one managed subinterface (policyType=subinterface) + one unmanaged (policyType=monitorSubinterface)
@@ -655,7 +604,7 @@ def test_subinterface_unmanaged_interface_00700(monkeypatch) -> None:
         yield responses_subinterface_unmanaged_interface(f"{method_name}d")
 
     gen = ResponseGenerator(responses())
-    rest_send = _build_rest_send(gen, state="overridden")
+    rest_send = _build_rest_send(gen, state=state)
 
     orchestrator = SubinterfaceUnmanagedInterfaceOrchestrator(rest_send=rest_send)
 
@@ -776,8 +725,8 @@ def test_subinterface_unmanaged_interface_00704(monkeypatch) -> None:
     """
     # Summary
 
-    Verify `query_all` skips a switch whose interface-list DATA is a non-dict (e.g. ND returns a bare JSON array
-    instead of `{"interfaces": [...]}`) instead of raising `AttributeError` on `.get()`.
+    Verify `query_all` fails closed when interface-list DATA is a non-dict (for example, ND returns a bare JSON
+    array instead of `{"interfaces": [...]}`), rather than publishing an incomplete inventory.
 
     ## Test
 
@@ -785,7 +734,7 @@ def test_subinterface_unmanaged_interface_00704(monkeypatch) -> None:
     - Fabric summary returns valid (local, default)
     - Switches list returns one switch
     - That switch's interfaces GET returns a bare list as DATA
-    - `query_all` returns [] without raising
+    - `query_all` raises a diagnostic error before publishing any interface state
 
     ## Classes and Methods
 
@@ -804,10 +753,8 @@ def test_subinterface_unmanaged_interface_00704(monkeypatch) -> None:
 
     orchestrator = SubinterfaceUnmanagedInterfaceOrchestrator(rest_send=rest_send)
 
-    with does_not_raise():
-        result = orchestrator.query_all()
-
-    assert result == []
+    with pytest.raises(RuntimeError, match=r"invalid response type list.*offset=0.*pages_fetched=1"):
+        orchestrator.query_all()
 
 
 def test_subinterface_unmanaged_interface_00705(monkeypatch) -> None:

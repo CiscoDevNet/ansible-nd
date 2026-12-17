@@ -52,10 +52,10 @@ class RMASwitchModel(NDBaseModel):
         alias="softwareVersion",
         description="Software version of the bootstrap switch",
     )
-    image_policy: str | None = Field(
+    software_image: str | None = Field(
         default=None,
-        alias="imagePolicy",
-        description="Image policy associated with the switch during bootstrap",
+        alias="softwareImage",
+        description="Software image file for the bootstrap switch",
     )
     switch_role: SwitchRole | None = Field(default=None, alias="switchRole")
 
@@ -64,6 +64,11 @@ class RMASwitchModel(NDBaseModel):
     discovery_auth_protocol: SnmpV3AuthProtocol = Field(alias="discoveryAuthProtocol")
     discovery_username: str | None = Field(default=None, alias="discoveryUsername")
     discovery_password: str | None = Field(default=None, alias="discoveryPassword")
+    use_credential_for_write: bool = Field(
+        default=False,
+        alias="useCredentialForWrite",
+        description="Use the discovery credential for LAN access and configuration deployment",
+    )
     remote_credential_store: RemoteCredentialStore = Field(default=RemoteCredentialStore.LOCAL, alias="remoteCredentialStore")
     remote_credential_store_key: str | None = Field(default=None, alias="remoteCredentialStoreKey")
 
@@ -120,7 +125,16 @@ class RMASwitchModel(NDBaseModel):
 
     @model_validator(mode="after")
     def validate_rma_credentials(self) -> "RMASwitchModel":
-        """Validate RMA credential configuration logic."""
+        """
+        # Summary
+
+        Validate RMA credential configuration.
+
+        ## Raises
+
+        - `ValueError`: Raised when new local credentials are incomplete, or when
+            CyberArk credentials omit the required credential-store key.
+        """
         if self.use_new_credentials:
             if self.remote_credential_store == RemoteCredentialStore.CYBERARK:
                 if not self.remote_credential_store_key:
@@ -134,7 +148,7 @@ class RMASwitchModel(NDBaseModel):
 
     def to_payload(self) -> dict[str, Any]:
         """Convert to API payload format."""
-        return self.model_dump(by_alias=True, exclude_none=True)
+        return self.model_dump(by_alias=True, exclude_none=True, exclude={"old_switch_id"})
 
     @classmethod
     def from_response(cls, response: dict[str, Any]) -> "RMASwitchModel":

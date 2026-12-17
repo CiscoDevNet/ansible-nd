@@ -4,20 +4,21 @@
 
 from __future__ import absolute_import, division, print_function
 
-from typing import List, Dict, Any, Optional, ClassVar, Literal
+from typing import Any, ClassVar, Dict, List, Literal, Optional
+
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     Field,
+    FieldSerializationInfo,
     SecretStr,
-    model_serializer,
+    SerializationInfo,
     field_serializer,
     field_validator,
+    model_serializer,
     model_validator,
-    FieldSerializationInfo,
-    SerializationInfo,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.constants import NDConstantMapping
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.nested import NDNestedModel
-from ansible_collections.cisco.nd.plugins.module_utils.constants import NDConstantMapping
 
 USER_ROLES_MAPPING = NDConstantMapping(
     {
@@ -77,9 +78,41 @@ class LocalUserModel(NDBaseModel):
     identifiers: ClassVar[Optional[List[str]]] = ["login_id"]
     identifier_strategy: ClassVar[Optional[Literal["single", "composite", "hierarchical", "singleton"]]] = "single"
 
+    # --- Gathered Filtering Configuration ---
+
+    supports_gathered_filtering: ClassVar[bool] = True
+    gathered_filter_properties: ClassVar[tuple[str, ...]] = (
+        "login_id",
+        "email",
+        "first_name",
+        "last_name",
+    )
+
+    @classmethod
+    def normalize_gathered_filter(cls, filter_item: dict) -> dict:
+        normalized = dict(filter_item)
+
+        for field_name in cls.gathered_filter_properties:
+            value = normalized.get(field_name)
+            if isinstance(value, str):
+                normalized[field_name] = value.strip()
+
+        return normalized
+
     # --- Serialization Configuration ---
 
     exclude_from_diff: ClassVar[set] = {"user_password"}
+
+    # TODO(4.2.1) get-echoes-schema-defaults-for-unset-fields
+    # ND echoes these falsy defaults for a user created without the corresponding options set (lab-verified on
+    # 4.2.1; the module's integration tests assert exactly these `before` values). `False`/`0` are not "effectively
+    # empty", so without this table the reverse pass of `get_diff` (issue #410) would count each echo as a removal
+    # on every replaced run, breaking idempotency for playbooks that omit these options.
+    reverse_diff_defaults: ClassVar[Dict[str, Any]] = {
+        "xLaunch": False,
+        "reuseLimitation": 0,
+        "timeIntervalLimitation": 0,
+    }
     unwanted_keys: ClassVar[List] = [
         ["passwordPolicy", "passwordChangeTime"],
         ["userID"],
@@ -96,7 +129,11 @@ class LocalUserModel(NDBaseModel):
     email: Optional[str] = Field(default=None, alias="email")
     first_name: Optional[str] = Field(default=None, alias="firstName")
     last_name: Optional[str] = Field(default=None, alias="lastName")
-    user_password: Optional[SecretStr] = Field(default=None, alias="password")
+    user_password: Optional[SecretStr] = Field(
+        default=None,
+        alias="password",
+        json_schema_extra={"secret": True},
+    )
     reuse_limitation: Optional[int] = Field(default=None, alias="reuseLimitation")
     time_interval_limitation: Optional[int] = Field(default=None, alias="timeIntervalLimitation")
     security_domains: Optional[List[LocalUserSecurityDomainModel]] = Field(default=None, alias="rbac")
@@ -140,6 +177,9 @@ class LocalUserModel(NDBaseModel):
         """
         if not isinstance(data, dict):
             return data
+
+        # Pydantic before-validators should not mutate the caller's dictionary.
+        data = dict(data)
 
         policy = data.pop("passwordPolicy", None)
         if isinstance(policy, dict):
@@ -187,10 +227,10 @@ class LocalUserModel(NDBaseModel):
             config=dict(
                 type="list",
                 elements="dict",
-                required=True,
+                required=False,
                 options=dict(
                     email=dict(type="str"),
-                    login_id=dict(type="str", required=True),
+                    login_id=dict(type="str"),
                     first_name=dict(type="str"),
                     last_name=dict(type="str"),
                     user_password=dict(type="str", no_log=True),
@@ -223,6 +263,6 @@ class LocalUserModel(NDBaseModel):
             state=dict(
                 type="str",
                 default="merged",
-                choices=["merged", "replaced", "overridden", "deleted"],
+                choices=["merged", "replaced", "overridden", "deleted", "gathered"],
             ),
         )

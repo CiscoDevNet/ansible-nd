@@ -15,13 +15,14 @@ import copy
 import inspect
 import json
 import logging
-from time import sleep
-from typing import Any, Optional
+from time import monotonic, process_time, sleep
+from typing import Any, Optional, Union
 
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.response_handler import ResponseHandlerProtocol
 from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.sender import SenderProtocol
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
+from ansible_collections.cisco.nd.plugins.module_utils.rest.read_history import compact_consumed_get_response
 
 
 class RestSend:  # pylint: disable=too-many-public-methods
@@ -113,13 +114,17 @@ class RestSend:  # pylint: disable=too-many-public-methods
 
         self.params = params
         msg = "ENTERED RestSend(): "
-        msg += f"params: {self.params}"
+        msg += "parameters withheld" if self.params.get("_sensitive_fabric_settings") else f"params: {self.params}"
         self.log.debug(msg)
 
         self._check_mode: bool = False
-        self._committed_payload: Optional[dict] = None
+        self._committed_payload: Optional[Union[dict, list]] = None
+        self._controller_build_version: Optional[str] = None
+        self._controller_build_version_resolved: bool = False
+        self._controller_product_version: Optional[str] = None
+        self._controller_product_version_resolved: bool = False
         self._path: Optional[str] = None
-        self._payload: Optional[dict] = None
+        self._payload: Optional[Union[dict, list]] = None
         self._response: list[dict[str, Any]] = []
         self._response_current: dict[str, Any] = {}
         self._response_handler: Optional[ResponseHandlerProtocol] = None
@@ -128,8 +133,13 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self._send_interval: int = 5
         self._sender: Optional[SenderProtocol] = None
         self._timeout: int = 300
+        self._max_attempts: int | None = None
         self._unit_test: bool = False
         self._verb: HttpVerbEnum = HttpVerbEnum.GET
+        # Counts dispatches even if the transport raises before recording a response.
+        self.mutation_attempt_count = 0
+        self.deployment_attempt_count = 0
+        self.performance_profile = None
 
         # See save_settings() and restore_settings()
         self.saved_timeout: Optional[int] = None
@@ -255,6 +265,8 @@ class RestSend:  # pylint: disable=too-many-public-methods
             else:
                 self._commit_normal_mode()
         except (TypeError, ValueError) as error:
+            if self.params.get("_sensitive_fabric_settings"):
+                raise
             msg = f"{self.class_name}.{method_name}: "
             msg += "Error during commit. "
             msg += f"Error details: {error}"
@@ -319,7 +331,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
         """
         # Summary
 
-        Call sender.commit() with retries until successful response or timeout is exceeded.
+        Call sender.commit() with retries until a successful response, a terminal (non-retryable) failure, or timeout.
 
         ## Raises
 
@@ -337,45 +349,85 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self.sender.path = self.path
         self.sender.verb = self.verb
         self.sender.payload = self.payload
+        sensitive = getattr(self.sender, "sensitive_payload", False)
         success = False
+        attempts = 0
         while timeout > 0 and success is False:
             msg = f"{self.class_name}.{method_name}: "
             msg += "Calling sender.commit(): "
             msg += f"timeout {timeout}, success {success}, verb {self.verb}, path {self.path}."
             self.log.debug(msg)
 
+            profile = None if sensitive else self.performance_profile
+            start_wall, start_cpu = (monotonic(), process_time()) if profile is not None else (0.0, 0.0)
+            if self.verb != HttpVerbEnum.GET:
+                request_path = str(self.path or "")
+                if "interfaceActions/deploy" in request_path:
+                    self.deployment_attempt_count += 1
+                elif "interfaceActions/preview" not in request_path:
+                    self.mutation_attempt_count += 1
             try:
+                attempts += 1
                 self.sender.commit()
             except ValueError as error:
+                if profile is not None:
+                    profile.record_request(
+                        verb=self.verb.value, path=self.path, payload=self._payload, response=None, start_wall=start_wall, start_cpu=start_cpu
+                    )
+                if sensitive:
+                    raise
                 raise ValueError(error) from error
+            except Exception:  # pylint: disable=broad-except
+                if profile is not None:
+                    profile.record_request(
+                        verb=self.verb.value, path=self.path, payload=self._payload, response=None, start_wall=start_wall, start_cpu=start_cpu
+                    )
+                raise
 
-            self.response_current = self.sender.response
+            response = self.sender.response
+            if profile is not None:
+                profile.record_request(
+                    verb=self.verb.value, path=self.path, payload=self._payload, response=response, start_wall=start_wall, start_cpu=start_cpu
+                )
+            self.response_current = response
             # Handle controller response and derive result
             try:
                 self.response_handler.response = self.response_current
                 self.response_handler.verb = self.verb
+                if sensitive:
+                    self.response_handler.sensitive_response = True
                 self.response_handler.commit()
                 self.result_current = self.response_handler.result
             except (TypeError, ValueError) as error:
                 msg = f"{self.class_name}.{method_name}: "
                 msg += "Error building response/result. "
-                msg += f"Error detail: {error}"
+                if not sensitive:
+                    msg += f"Error detail: {error}"
                 self.log.debug(msg)
                 raise ValueError(msg) from error
 
-            msg = f"{self.class_name}.{method_name}: "
-            msg += f"timeout: {timeout}. "
-            msg += f"result_current: {json.dumps(self.result_current, indent=4, sort_keys=True)}."
-            self.log.debug(msg)
+            if not sensitive and self.log.isEnabledFor(logging.DEBUG):
+                msg = f"{self.class_name}.{method_name}: "
+                msg += f"timeout: {timeout}. "
+                msg += f"result_current: {json.dumps(self.result_current, indent=4, sort_keys=True)}."
+                self.log.debug(msg)
 
-            msg = f"{self.class_name}.{method_name}: "
-            msg += f"timeout: {timeout}. "
-            msg += "response_current: "
-            msg += f"{json.dumps(self.response_current, indent=4, sort_keys=True)}."
-            self.log.debug(msg)
+                msg = f"{self.class_name}.{method_name}: "
+                msg += f"timeout: {timeout}. "
+                msg += "response_current: "
+                msg += f"{json.dumps(self.response_current, indent=4, sort_keys=True)}."
+                self.log.debug(msg)
 
             success = self.result_current["success"]
             if success is False:
+                if self.max_attempts is not None and attempts >= self.max_attempts:
+                    break
+                if self.result_current.get("retryable", True) is False:
+                    msg = f"{self.class_name}.{method_name}: "
+                    msg += "Terminal failure (retryable=False). Not retrying. "
+                    msg += f"verb {self.verb}, path {self.path}."
+                    self.log.debug(msg)
+                    break
                 if self.unit_test is False:
                     sleep(self.send_interval)
                 timeout -= self.send_interval
@@ -388,6 +440,17 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self._result.append(self.result_current)
         self._committed_payload = copy.deepcopy(self._payload)
         self._payload = None
+
+    @property
+    def max_attempts(self) -> int | None:
+        """Limit request-loop sends without altering the default retry policy."""
+        return self._max_attempts
+
+    @max_attempts.setter
+    def max_attempts(self, value: int | None) -> None:
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+            raise ValueError("max_attempts must be a positive integer or None")
+        self._max_attempts = value
 
     @property
     def success(self) -> bool:
@@ -529,24 +592,28 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self._path = value
 
     @property
-    def payload(self) -> Optional[dict]:
+    def payload(self) -> Optional[Union[dict, list]]:
         """
         # Summary
 
         Return the payload to send to the controller, or None.
 
+        Most endpoints take a JSON object (``dict``). A few ND action
+        endpoints (e.g. access/ToR associate/disassociate) take a top-level
+        JSON array, so a ``list`` is also accepted.
+
         ## Raises
 
-        -   setter: `TypeError` if value is not a `dict`
+        -   setter: `TypeError` if value is not a `dict` or `list`
         """
         return self._payload
 
     @payload.setter
-    def payload(self, value: dict):
+    def payload(self, value: Union[dict, list]):
         method_name = "payload"
-        if not isinstance(value, dict):
+        if not isinstance(value, (dict, list)):
             msg = f"{self.class_name}.{method_name}: "
-            msg += f"{method_name} must be a dict. Got {value}."
+            msg += f"{method_name} must be a dict or list. Got {value}."
             raise TypeError(msg)
         self._payload = value
 
@@ -585,6 +652,49 @@ class RestSend:  # pylint: disable=too-many-public-methods
         `commit()` must be called first.
         """
         return copy.deepcopy(self._response)
+
+    def iter_request_outcomes(self):
+        """Yield immutable accounting metadata without copying controller bodies."""
+        for response, result in zip(self._response, self._result):
+            yield (
+                str(response.get("METHOD") or "").upper(),
+                str(response.get("REQUEST_PATH") or ""),
+                result.get("changed") is True,
+            )
+
+    def compact_successful_read_history(self, response_start: int, *, path: str) -> None:
+        """Drop only consumed successful read bodies for an explicit internal caller.
+
+        Current response, response count, error bodies, mutations and result
+        records remain intact. Ordinary and standalone callers do not opt in.
+        """
+        for index in range(response_start, len(self._response)):
+            response = self._response[index]
+            result = self._result[index] if index < len(self._result) else {}
+            if result.get("success") is True and result.get("changed") is not True:
+                self._response[index] = compact_consumed_get_response(response, path=path)
+
+    def history_since(self, response_start: int, result_start: int) -> tuple[list[dict], list[dict]]:
+        """Return isolated new records without copying the entire accumulated history."""
+        if response_start < 0 or result_start < 0:
+            raise ValueError("History offsets must be non-negative")
+        return copy.deepcopy(self._response[response_start:]), copy.deepcopy(self._result[result_start:])
+
+    @property
+    def response_count(self) -> int:
+        """
+        # Summary
+
+        The number of responses accumulated so far, read without copying them. The list only ever grows (it is never cleared or
+        replaced after `__init__`), so the count is a freshness token: snapshot it before a request and, if it has not grown afterwards,
+        the sender raised before the controller answered and `response_current` still holds the previous request's response (issue #554).
+        Use this instead of `len(responses)`, which deep-copies the whole history on every read.
+
+        ## Raises
+
+        None
+        """
+        return len(self._response)
 
     def add_response(self, value: dict) -> None:
         """
@@ -673,6 +783,23 @@ class RestSend:  # pylint: disable=too-many-public-methods
         `commit()` must be called first.
         """
         return copy.deepcopy(self._result)
+
+    @property
+    def result_count(self) -> int:
+        """
+        # Summary
+
+        Return the number of accumulated result records without copying the result history.
+
+        Like `response_count`, this is a cheap freshness token. Callers can snapshot both counts before a request and read
+        `response_current` / `result_current` only when the corresponding count grew, avoiding both stale-current attribution and
+        repeated deep copies of an ever-growing history.
+
+        ## Raises
+
+        None
+        """
+        return len(self._result)
 
     def add_result(self, value: dict) -> None:
         """
@@ -794,6 +921,63 @@ class RestSend:  # pylint: disable=too-many-public-methods
             msg += f"Got type {type(value).__name__}."
             raise TypeError(msg)
         self._sender = value
+        if self._controller_build_version is None:
+            self._controller_build_version_resolved = False
+        if self._controller_product_version is None:
+            self._controller_product_version_resolved = False
+
+    @property
+    def controller_build_version(self) -> Optional[str]:
+        """
+        Controller build version string (e.g. ``"4.2.1.10"``), or ``None`` when unknown.
+
+        Fetched once using the sender's ``get_build_version`` or legacy ``get_version``
+        method and cached. Not all senders expose a connection, so callers may also
+        set this directly to drive version-gated behavior in unit tests.
+        """
+        if not self._controller_build_version_resolved:
+            self._controller_build_version_resolved = True
+            getter = getattr(self._sender, "get_build_version", None)
+            if not callable(getter):
+                getter = getattr(self._sender, "get_version", None)
+            if callable(getter):
+                try:
+                    self._controller_build_version = getter()
+                except Exception:  # pragma: no cover - connection failures fall back to None
+                    self._controller_build_version = None
+        return self._controller_build_version
+
+    @controller_build_version.setter
+    def controller_build_version(self, value: Optional[str]):
+        self._controller_build_version = value
+        self._controller_build_version_resolved = True
+
+    @property
+    def controller_version(self) -> Optional[str]:
+        """Return the controller build version for legacy callers."""
+        return self.controller_build_version
+
+    @controller_version.setter
+    def controller_version(self, value: Optional[str]):
+        self.controller_build_version = value
+
+    @property
+    def controller_product_version(self) -> Optional[str]:
+        """ND product release (e.g. ``4.3.1a``), cached separately from build version."""
+        if not self._controller_product_version_resolved:
+            self._controller_product_version_resolved = True
+            getter = getattr(self._sender, "get_product_version", None)
+            if callable(getter):
+                try:
+                    self._controller_product_version = getter()
+                except Exception:  # pragma: no cover - connection failures fall back to None
+                    self._controller_product_version = None
+        return self._controller_product_version
+
+    @controller_product_version.setter
+    def controller_product_version(self, value: Optional[str]):
+        self._controller_product_version = value
+        self._controller_product_version_resolved = True
 
     @property
     def timeout(self) -> int:

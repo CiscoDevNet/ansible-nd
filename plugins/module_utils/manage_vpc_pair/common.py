@@ -16,6 +16,8 @@ DEFAULT_VERIFY_TIMEOUT = 10
 DEFAULT_VERIFY_RETRIES = 5
 DEFAULT_CONFIG_ACTION_TYPE = "switch"
 CONFIG_ACTION_TYPE_CHOICES = ("switch", "global")
+# Action types whose deploy is scoped per-switch via .../switchActions/deploy.
+SWITCH_DEPLOY_ACTION_TYPES = ("switch",)
 
 
 def _collection_to_list_flex(collection: Any) -> list[dict[str, Any]]:
@@ -84,6 +86,27 @@ def _canonicalize_for_compare(value: Any) -> Any:
     return value
 
 
+def _normalize_pair_identity_for_compare(want: dict[str, Any], have: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Compare an undirected pair without changing its wire orientation.
+
+    Authored template details can assign different values to each peer, so
+    preserve their orientation-sensitive comparison. Controller-only details
+    do not make an otherwise undirected requested pair order-sensitive.
+    Missing mode data is deliberately left missing.
+    """
+    if want.get("vpcPairDetails"):
+        return want, have
+
+    normalized = []
+    for payload in (want, have):
+        payload = dict(payload)
+        first, second = payload.get("switchId"), payload.get("peerSwitchId")
+        if isinstance(first, str) and isinstance(second, str):
+            payload["switchId"], payload["peerSwitchId"] = sorted((first, second))
+        normalized.append(payload)
+    return normalized[0], normalized[1]
+
+
 def _is_update_needed(want: dict[str, Any], have: dict[str, Any]) -> bool:
     """
     Determine if an update is needed by comparing want and have.
@@ -107,6 +130,7 @@ def _is_update_needed(want: dict[str, Any], have: dict[str, Any]) -> bool:
         >>> _is_update_needed(want, have)
         True
     """
+    want, have = _normalize_pair_identity_for_compare(want, have)
     normalized_want = _canonicalize_for_compare(want)
     normalized_have = _canonicalize_for_compare(have)
     return normalized_want != normalized_have
@@ -204,7 +228,7 @@ def get_config_actions(module: Any) -> dict[str, Any]:
     raw_actions = module.params.get("config_actions")
     if isinstance(raw_actions, dict):
         save = raw_actions.get("save", True)
-        deploy = raw_actions.get("deploy", True)
+        deploy = raw_actions.get("deploy", False)
         action_type_raw = raw_actions.get("type", DEFAULT_CONFIG_ACTION_TYPE)
         action_type = str(action_type_raw).strip().lower() if action_type_raw is not None else DEFAULT_CONFIG_ACTION_TYPE
         if action_type not in CONFIG_ACTION_TYPE_CHOICES:
@@ -228,7 +252,7 @@ def get_config_actions(module: Any) -> dict[str, Any]:
 
     return {
         "save": True,
-        "deploy": True,
+        "deploy": False,
         "type": DEFAULT_CONFIG_ACTION_TYPE,
     }
 

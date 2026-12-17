@@ -41,6 +41,8 @@ class SubinterfaceUnmanagedInterfaceOrchestrator(NDBaseInterfaceOrchestrator[Sub
     `SubinterfaceManagedInterfaceOrchestrator` for the architectural notes; this is its sibling for the
     `monitorSubinterface` policy.
 
+    For `state: overridden` and `state: gathered`, `query_all` queries all switches in the fabric.
+
     ## Raises
 
     ### RuntimeError
@@ -49,7 +51,13 @@ class SubinterfaceUnmanagedInterfaceOrchestrator(NDBaseInterfaceOrchestrator[Sub
     """
 
     model_class: ClassVar[type[NDBaseModel]] = SubinterfaceUnmanagedInterfaceModel
+    # TODO(4.2.1) staged-subinterface-delete-echo
+    # ND 4.2.1 and 4.3.1 can retype a removed subinterface as structural `ethernet` while it keeps the `userDefined` /
+    # `interface_delete` row, so the staged-delete tombstone is accepted under either type. The lookup is by the exact subinterface
+    # name and the replay still requires a preview with pending lines for that name.
+    staged_delete_echo_interface_types: ClassVar[frozenset[str]] = frozenset({"subInterface", "ethernet"})
     supports_bulk_create: ClassVar[bool] = True
+    supports_bulk_modify_create: ClassVar[bool] = True
     supports_bulk_delete: ClassVar[bool] = True
 
     create_endpoint: type[NDEndpointBaseModel] = EpManageInterfacesPost
@@ -59,35 +67,6 @@ class SubinterfaceUnmanagedInterfaceOrchestrator(NDBaseInterfaceOrchestrator[Sub
     query_all_endpoint: type[NDEndpointBaseModel] = EpManageInterfacesListGet
     create_bulk_endpoint: type[NDEndpointBaseModel] | None = EpManageInterfacesPost
     delete_bulk_endpoint: type[NDEndpointBaseModel] | None = EpManageInterfacesRemove
-
-    # TODO(4.2.1) multi-status-207-status-field-inconsistent
-    # ND returns HTTP 207 Multi-Status on subinterface POST with per-item `status: "failed"` when the parent
-    # interface is not in routed mode (or other policy validation fails). Our RestSend response_handler treats 207 as
-    # success and returns the body without raising, so without this check the orchestrator would silently report
-    # "changed" when nothing was actually created. Remove this workaround once CiscoDevNet/ansible-nd#295 lands the
-    # 207-aware response handling at the RestSend layer.
-    @staticmethod
-    def _raise_on_multi_status_failures(response: ResponseType) -> None:
-        """
-        # Summary
-
-        Inspect a 207 Multi-Status body and raise if any item carries `status: "failed"` or `status: "error"`. The
-        comparison is case-insensitive and whitespace-tolerant because ND is inconsistent about the casing of the
-        per-item `status` value across endpoints (see the `multi-status-207-status-field-inconsistent` vault note).
-
-        ## Raises
-
-        ### RuntimeError
-
-        - If `response["results"]` contains any item whose `status` is `"failed"` or `"error"` (any casing).
-        """
-        if not isinstance(response, dict):
-            return
-        results = response.get("results") or []
-        failed = [r for r in results if isinstance(r, dict) and str(r.get("status") or "").strip().lower() in ("failed", "error")]
-        if failed:
-            summary = "; ".join(f"{r.get('name')}: {r.get('message')}" for r in failed)
-            raise RuntimeError(f"ND rejected {len(failed)} interface(s): {summary}")
 
     def create(self, model_instance: SubinterfaceUnmanagedInterfaceModel, **kwargs) -> ResponseType:
         """
@@ -110,7 +89,6 @@ class SubinterfaceUnmanagedInterfaceOrchestrator(NDBaseInterfaceOrchestrator[Sub
             payload["switchId"] = switch_id
             request_body = {"interfaces": [payload]}
             result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=request_body)
-            self._raise_on_multi_status_failures(result)
             self._queue_deploy(model_instance.interface_name, switch_id)
             return result
         except Exception as e:
@@ -186,7 +164,6 @@ class SubinterfaceUnmanagedInterfaceOrchestrator(NDBaseInterfaceOrchestrator[Sub
                 api_endpoint = self._configure_endpoint(self.create_bulk_endpoint(), switch_sn=switch_id)  # pyright: ignore[reportOptionalCall]
                 request_body = {"interfaces": [payload for interface_name, payload in items]}
                 result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=request_body)
-                self._raise_on_multi_status_failures(result)
                 results.append(result)
                 for interface_name, payload in items:
                     self._queue_deploy(interface_name, switch_id)
@@ -239,11 +216,11 @@ class SubinterfaceUnmanagedInterfaceOrchestrator(NDBaseInterfaceOrchestrator[Sub
         (`monitorSubinterface`). The managed variant (`subinterface`) is managed by a separate orchestrator and is
         excluded here.
 
-        The set of switches queried is determined by `_switches_to_query`: fabric-wide for `state: overridden`,
-        and limited to switches named in the user config for all other states.
+        The query is fabric-wide for `state: overridden` and `state: gathered`.
+        Other states are limited to switches named in the user configuration.
 
-        Runs `validate_prerequisites` on first call to ensure the fabric exists and is modifiable before returning
-        any data.
+        Runs `validate_prerequisites` on first call to ensure the fabric exists
+        and the requested operation is permitted.
 
         Each returned interface dict is enriched with a `switchIp` field so that
         `SubinterfaceUnmanagedInterfaceModel` can be constructed with the composite identifier
@@ -254,14 +231,18 @@ class SubinterfaceUnmanagedInterfaceOrchestrator(NDBaseInterfaceOrchestrator[Sub
         ### RuntimeError
 
         - If the fabric does not exist on the target ND node.
-        - If the fabric is in deployment-freeze mode.
+        - If the fabric is in deployment-freeze mode and the state mutates configuration.
         - If the query API request fails.
         """
         unmanaged_policy_types = {e.value for e in SubinterfaceUnmanagedPolicyTypeEnum}
         try:
             self.validate_prerequisites()
             all_subifs = []
-            for switch_ip, switch_id in self._switches_to_query().items():
+            if self.rest_send.params.get("state") == "gathered":
+                switches_to_query = self.fabric_context.switch_map
+            else:
+                switches_to_query = self._switches_to_query()
+            for switch_ip, switch_id in switches_to_query.items():
                 interfaces = list(self._switch_interfaces(switch_id).values())
                 subifs = [iface for iface in interfaces if iface.get("interfaceType") == "subInterface"]
                 unmanaged = [

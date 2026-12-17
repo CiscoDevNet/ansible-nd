@@ -19,8 +19,8 @@ use the ND-native `peer1_*` / `peer2_*` naming where `peer1` corresponds to `swi
 ## Model Hierarchy
 
 - `TrunkVpcHostInterfaceModel` (top-level, `NDBaseModel`)
-    - `switch_ip` (routing field; excluded from diff/payload)
-    - `interface_name` (identifier; e.g. `vpc100`)
+    - `switch_ip` (composite identifier; routing field excluded from diff/payload)
+    - `interface_name` (composite identifier; e.g. `vpc100`)
     - `interface_type` (frozen: "vpc")
     - `config_data` -> `TrunkVpcHostConfigDataModel`
         - `mode` (frozen: "trunk")
@@ -38,10 +38,10 @@ use the ND-native `peer1_*` / `peer2_*` naming where `peer1` corresponds to `swi
 from __future__ import annotations
 
 import re
-from typing import Annotated, ClassVar, Literal, Optional  # Optional needed for Annotated runtime expr (see types.py)
+from copy import deepcopy
+from typing import Any, ClassVar, Literal
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
-    BeforeValidator,
     Field,
     SerializationInfo,
     field_validator,
@@ -61,13 +61,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.enums i
     TrunkVpcHostPolicyTypeEnum,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.storm_control import StormControlMutexMixin
-from ansible_collections.cisco.nd.plugins.module_utils.models.nested import NDNestedModel
-from ansible_collections.cisco.nd.plugins.module_utils.models.types import AsciiDescription
-
-# Shape regex: "none", "all", or comma-separated VLAN ids/ranges. Range bounds are validated separately.
-_ALLOWED_VLANS_SHAPE = re.compile(r"^(none|all|(\d+(-\d+)?)(,\d+(-\d+)?)*)$")
-# Single VLAN id or range token (e.g. "100" or "100-200"). Range bounds are validated separately.
-_VLAN_ID_OR_RANGE_SHAPE = re.compile(r"^\d+(-\d+)?$")
+from ansible_collections.cisco.nd.plugins.module_utils.models.nested import NDNestedModel, VlanMappingEntryModel
+from ansible_collections.cisco.nd.plugins.module_utils.models.types import AllowedVlans, AsciiDescription, VlanId
 
 # Splits an interface name into its leading alphabetic prefix and the rest (digits/separators).
 _INTERFACE_NAME_PREFIX_RE = re.compile(r"^([A-Za-z]+)(.*)$")
@@ -76,128 +71,6 @@ _INTERFACE_NAME_PREFIX_RE = re.compile(r"^([A-Za-z]+)(.*)$")
 # "Ethernet". Any case-insensitive NX-OS abbreviation (e.g. "e", "eth", "ether") expands to the full form so
 # user input matches the wire key and idempotency holds.
 _CANONICAL_MEMBER_TYPE = "Ethernet"
-
-
-def _validate_vlan_id_or_range(token: str, field_name: str) -> None:
-    """
-    # Summary
-
-    Validate a single VLAN id or range token (e.g. `"100"` or `"100-200"`) and confirm every id is in 1..4094 and any range has start <= end.
-
-    ## Raises
-
-    ### ValueError
-
-    - If `token` does not match `\\d+(-\\d+)?`.
-    - If any VLAN id is outside 1..4094.
-    - If a range has start greater than end.
-    """
-    if not _VLAN_ID_OR_RANGE_SHAPE.match(token):
-        raise ValueError(f"{field_name} entry {token!r} must be a VLAN id or range (e.g. '100' or '100-200')")
-    if "-" in token:
-        start_str, end_str = token.split("-", 1)
-        start, end = int(start_str), int(end_str)
-        if not 1 <= start <= 4094 or not 1 <= end <= 4094:
-            raise ValueError(f"{field_name} range {token!r} is out of bounds; VLAN ids must be in 1..4094")
-        if start > end:
-            raise ValueError(f"{field_name} range {token!r} has start greater than end")
-    else:
-        vid = int(token)
-        if not 1 <= vid <= 4094:
-            raise ValueError(f"{field_name} id {vid} is out of bounds; VLAN ids must be in 1..4094")
-
-
-def _validate_allowed_vlans(value):
-    """
-    # Summary
-
-    Validate `allowed_vlans` matches `"none"`, `"all"`, or a comma-separated list of VLAN ids/ranges where every id is in 1..4094 and every range start <= end.
-    ND returns single-id values as JSON ints (e.g. `250`) but accepts both forms on input; this validator coerces int -> str so round-trips and idempotency
-    comparisons are stable.
-
-    ## Raises
-
-    ### ValueError
-
-    - If `value` is a non-empty string that does not match the expected shape.
-    - If any VLAN id is outside 1..4094.
-    - If any range has start greater than end.
-    """
-    if value is None or value == "":
-        return value
-    # TODO(4.2.1) interface-get-field-normalization
-    # ND echoes a single-id allowed_vlans as a JSON int (e.g. 250) on GET even though POST/PUT accept (and the
-    # spec types it as) a string. We coerce int -> str here so a GET response round-trips against the str the
-    # user supplied and idempotency comparisons stay stable. Remove when the GET-side retype is fixed.
-    if isinstance(value, int) and not isinstance(value, bool):
-        value = str(value)
-    if not isinstance(value, str):
-        return value
-    if value in ("none", "all"):
-        return value
-    if not _ALLOWED_VLANS_SHAPE.match(value):
-        raise ValueError(f"allowed_vlans must be 'none', 'all', or a comma-separated list of VLAN ids/ranges (e.g. '1-200,500-2000,3000'); got {value!r}")
-    for token in value.split(","):
-        _validate_vlan_id_or_range(token, "allowed_vlans")
-    return value
-
-
-def _validate_customer_vlan_id_list(value):
-    """
-    # Summary
-
-    Validate `customer_vlan_id` is a list of non-empty VLAN id or range strings where every id is in 1..4094 and every range start <= end.
-
-    ## Raises
-
-    ### ValueError
-
-    - If any list entry is not a non-empty string.
-    - If any entry is not a VLAN id or range, has an id outside 1..4094, or has a reversed range.
-    """
-    if value is None:
-        return value
-    if not isinstance(value, list):
-        return value
-    for entry in value:
-        if not isinstance(entry, str) or not entry:
-            raise ValueError(f"customer_vlan_id entries must be non-empty strings (VLAN id or range); got {entry!r}")
-        _validate_vlan_id_or_range(entry, "customer_vlan_id")
-    return value
-
-
-# TODO: After all per-policy interface modules merge to develop, consolidate AllowedVlans, CustomerVlanIdList,
-# and _validate_vlan_id_or_range into models/types.py so siblings share a single source of truth. This module
-# carries its own copy to keep the vpc stack self-contained. Tracked in CiscoDevNet/ansible-nd#347.
-AllowedVlans = Annotated[Optional[str], BeforeValidator(_validate_allowed_vlans)]
-"""Trunk allowed-VLANs spec (`str | None`): 'none', 'all', or comma-separated VLAN ids/ranges in 1..4094."""
-
-CustomerVlanIdList = Annotated[Optional[list[str]], BeforeValidator(_validate_customer_vlan_id_list)]
-"""Customer VLAN id list (`list[str] | None`): each entry is a VLAN id or range in 1..4094 (e.g. `['100', '200-300']`)."""
-
-
-class TrunkVpcHostVlanMappingEntryModel(NDNestedModel):
-    """
-    # Summary
-
-    A single VLAN mapping entry for a vPC trunk host. Maps to one element of `policy.vlanMappingEntries` in the
-    ND API. Entries translate customer VLAN ids to a provider VLAN id, optionally using selective dot1q-tunnel mode.
-
-    ## Raises
-
-    None
-    """
-
-    customer_inner_vlan_id: int | None = Field(
-        default=None, alias="customerInnerVlanId", ge=1, le=4094, description="Inner customer VLAN id (selective dot1q-tunnel only)"
-    )
-    customer_vlan_id: CustomerVlanIdList = Field(
-        default=None,
-        alias="customerVlanId",
-        description="Customer VLAN id list; each entry is a VLAN id or range string in 1..4094 (e.g. ['100', '200-300'])",
-    )
-    dot1q_tunnel: bool | None = Field(default=None, alias="dot1qTunnel", description="Use selective dot1q-tunnel mode for this entry")
-    provider_vlan_id: int | None = Field(default=None, alias="providerVlanId", ge=1, le=4094, description="Provider VLAN id")
 
 
 class TrunkVpcHostPolicyModel(StormControlMutexMixin):
@@ -223,7 +96,58 @@ class TrunkVpcHostPolicyModel(StormControlMutexMixin):
     - If `allowed_vlans` is set and does not match `none`, `all`, or comma-separated VLAN ranges.
     """
 
+    # `peerSwitchId` is orchestrator-injected (resolved from the vPC pair record; not in the argspec), so the
+    # proposed config can never express it. ND echoes it on reads; without this exclusion the reverse pass of
+    # `get_diff` would count it as a removal on every replaced/overridden run, breaking idempotency.
+    reverse_diff_exclude: ClassVar[set[str]] = {"peerSwitchId"}
+
+    # TODO(4.2.1) get-echoes-schema-defaults-for-unset-fields
+    # ND 4.2.1 `int_vpc_trunk_host` template defaults (schema-sourced via nd-openapi `intVpcTrunkHostTemplate`). ND echoes these
+    # for every field the user never set; the reverse pass of `get_diff` normalizes existing-side matches to absent
+    # so replaced/overridden removal detection (issue #410) stays idempotent against default echoes.
+    reverse_diff_defaults: ClassVar[dict[str, Any]] = {
+        "adminState": True,
+        # Dumped-form keys: the write-side dump fans the single user-facing `allowed_vlans` out to the per-peer
+        # wire keys (vpc-interface-peer-vlan-collapse), so the reverse pass sees peer1/peer2AllowedVlans, never
+        # the collapsed `allowedVlans` that ND echoes on GET.
+        "peer1AllowedVlans": "none",
+        "peer2AllowedVlans": "none",
+        "bpduFilter": "default",
+        "bpduGuard": "enable",
+        "cdp": True,
+        "copyDescription": False,
+        "duplexMode": "auto",
+        "lacpPortPriority": 32768,
+        "lacpRate": "normal",
+        "lacpSuspend": False,
+        "lacpVpcConvergence": False,
+        "linkType": "auto",
+        "mirrorConfig": False,
+        "mtu": "jumbo",
+        "negotiateAuto": True,
+        "netflow": False,
+        "pfc": False,
+        "peer1MemberPorts": [],
+        "peer2MemberPorts": [],
+        "portChannelMode": "active",
+        "portTypeEdgeTrunk": True,
+        "qos": False,
+        "speed": "auto",
+        "stormControl": False,
+        "stormControlAction": "default",
+        "vlanMapping": False,
+    }
+
     # --- Policy Discriminator ---
+
+    # TODO(4.3.1) vpc-trunk-allowedvlans-required-431
+    # ND 4.3.1 rejects a trunkVpcHost POST (207 item failed) and PUT (400) that omit the allowed-VLAN keys ("Validation failed
+    # for following fields: [peer2AllowedVlans, peer1AllowedVlans]") where 4.2.1 defaulted them to "none" (spec marks nothing
+    # required). Always emit the template default on the wire, on update as well as create; 4.2.1 stores "none" either way, so
+    # idempotency is unchanged on both releases. Declared under the single user-facing key: `expand_per_peer_fields` applies this
+    # table before its fan-out, so the wire carries `peer1AllowedVlans` / `peer2AllowedVlans`. `nativeVlan` has no template
+    # default and is still accepted when omitted. Payload-only: see `NDBaseModel.payload_defaults`.
+    payload_defaults: ClassVar[dict[str, Any]] = {"allowedVlans": "none"}
 
     policy_type: TrunkVpcHostPolicyTypeEnum = Field(
         default=TrunkVpcHostPolicyTypeEnum.TRUNK_VPC_HOST,
@@ -252,11 +176,11 @@ class TrunkVpcHostPolicyModel(StormControlMutexMixin):
         alias="allowedVlans",
         description="Trunk allowed VLANs ('none', 'all', or comma-separated VLAN ids/ranges in 1..4094, e.g. '100-200,300')",
     )
-    native_vlan: int | None = Field(default=None, alias="nativeVlan", ge=1, le=4094, description="Trunk native VLAN id")
+    native_vlan: VlanId | None = Field(default=None, alias="nativeVlan", description="Trunk native VLAN id")
 
     # --- Per-Peer Fields (peer1 = switch_ip, peer2 = peer_switch_id) ---
 
-    peer1_member_ports: list[str] | None = Field(default=None, alias="peer1MemberPorts", description="Member interface names on Peer-1")
+    peer1_member_ports: list[str] = Field(default_factory=list, alias="peer1MemberPorts", description="Member interface names on Peer-1")
     peer1_port_channel_configuration: str | None = Field(
         default=None, alias="peer1PortChannelConfiguration", description="Additional CLI for Peer-1's port-channel"
     )
@@ -264,7 +188,7 @@ class TrunkVpcHostPolicyModel(StormControlMutexMixin):
         default=None, alias="peer1PortChannelDescription", max_length=254, description="Description for Peer-1's port-channel"
     )
     peer1_port_channel_id: int | None = Field(default=None, alias="peer1PortChannelId", ge=1, le=4096, description="Peer-1 vPC port-channel number")
-    peer2_member_ports: list[str] | None = Field(default=None, alias="peer2MemberPorts", description="Member interface names on Peer-2")
+    peer2_member_ports: list[str] = Field(default_factory=list, alias="peer2MemberPorts", description="Member interface names on Peer-2")
     peer2_port_channel_configuration: str | None = Field(
         default=None, alias="peer2PortChannelConfiguration", description="Additional CLI for Peer-2's port-channel"
     )
@@ -276,7 +200,7 @@ class TrunkVpcHostPolicyModel(StormControlMutexMixin):
     # --- VLAN Mapping ---
 
     vlan_mapping: bool | None = Field(default=None, alias="vlanMapping", description="Enable VLAN mapping on the trunk")
-    vlan_mapping_entries: list[TrunkVpcHostVlanMappingEntryModel] | None = Field(
+    vlan_mapping_entries: list[VlanMappingEntryModel] | None = Field(
         default=None, alias="vlanMappingEntries", description="VLAN mapping entries (used when vlan_mapping is enabled)"
     )
 
@@ -382,7 +306,8 @@ class TrunkVpcHostPolicyModel(StormControlMutexMixin):
         Single wrap-mode model serializer for the policy block, applying two ND-specific adjustments keyed off the
         serialization `mode` context:
 
-        - On payload serialization (`mode == "payload"`), split the single user-facing `allowedVlans` / `nativeVlan`
+        - On payload serialization (`mode == "payload"`), apply `payload_defaults` (issue #564: `allowedVlans: "none"` when
+          the user set nothing) and then split the single user-facing `allowedVlans` / `nativeVlan`
           into the per-peer `peer1AllowedVlans` / `peer2AllowedVlans` and `peer1NativeVlan` / `peer2NativeVlan` keys the
           ND create/update schema requires. ND collapses each pair back to a single field on read, so config / diff
           modes leave the fields as-is and the diff stays symmetric.
@@ -402,6 +327,9 @@ class TrunkVpcHostPolicyModel(StormControlMutexMixin):
             raise AssertionError(f"Expected dict from model serialization, got {type(data).__name__}")
         mode = (info.context or {}).get("mode", "payload")
         if mode == "payload":
+            # Base-class payload defaults (issue #564) before the fan-out, so an injected `allowedVlans: "none"` reaches both
+            # per-peer keys. The helper gates on an EXPLICIT payload context, so the contextless diff dump still never injects.
+            self._apply_payload_defaults(data, info)
             if "allowedVlans" in data:
                 vlans = data.pop("allowedVlans")
                 data["peer1AllowedVlans"] = vlans
@@ -439,6 +367,8 @@ class TrunkVpcHostPolicyModel(StormControlMutexMixin):
 
         None
         """
+        if value is None:
+            return []
         if not isinstance(value, list):
             return value
         return [cls._normalize_member_name(name) for name in value]
@@ -464,6 +394,16 @@ class TrunkVpcHostPolicyModel(StormControlMutexMixin):
         if _CANONICAL_MEMBER_TYPE.lower().startswith(prefix.lower()):
             return _CANONICAL_MEMBER_TYPE + rest
         return prefix[0].upper() + prefix[1:].lower() + rest
+
+
+class TrunkVpcHostGatheredPolicyFilterModel(NDNestedModel):
+    """Validate policy fields supported by partial gathered filters."""
+
+    admin_state: bool | None = Field(default=None, alias="adminState")
+    allowed_vlans: AllowedVlans = Field(default=None, alias="allowedVlans")
+    native_vlan: int | None = Field(default=None, alias="nativeVlan", ge=1, le=4094)
+    peer1_port_channel_id: int | None = Field(default=None, alias="peer1PortChannelId", ge=1, le=4096)
+    peer2_port_channel_id: int | None = Field(default=None, alias="peer2PortChannelId", ge=1, le=4096)
 
 
 class TrunkVpcHostNetworkOSModel(NDNestedModel):
@@ -502,10 +442,11 @@ class TrunkVpcHostInterfaceModel(NDBaseModel):
 
     vPC `trunkVpcHost` interface configuration for Nexus Dashboard.
 
-    The nested model structure mirrors the ND Manage Interfaces API payload, so `to_payload()` and `from_response()`
-    work via standard Pydantic serialization. The `interface_name` is the vPC's own name (e.g. `vpc100`), not a member
-    interface. Member interfaces are listed per-peer in `config_data.network_os.policy.peer1_member_ports` and
-    `peer2_member_ports`.
+    Uses a composite identifier (`switch_ip`, `interface_name`). The nested model structure mirrors the ND Manage
+    Interfaces API payload, so `to_payload()` and `from_response()` work via standard Pydantic serialization.
+
+    The `interface_name` is the vPC's own name (e.g. `vpc100`), not a member interface. Member interfaces are listed
+    per-peer in `config_data.network_os.policy.peer1_member_ports` and `peer2_member_ports`.
 
     ## Raises
 
@@ -514,14 +455,29 @@ class TrunkVpcHostInterfaceModel(NDBaseModel):
 
     # --- Identifier Configuration ---
     # TODO(4.2.1) vpc-interface-dual-peer-duplicate
-    # A vPC interface is a single fabric-level resource, but ND echoes it from BOTH peer switches in
-    # the per-switch `/interfaces` GET (with identical `configData` and only `switchId` / `peerSwitchId` swapping).
-    # Using a composite (switch_ip, interface_name) identifier caused `_manage_override_deletions` to delete the
-    # peer-side duplicate. The identifier is therefore `interface_name` only; `switch_ip` is kept as a field for
-    # routing (URL-path resolution + peer-resolution) but is excluded from diff and dedup'd in `query_all`.
+    # A vPC interface is a single fabric-level resource, but ND echoes it from BOTH peer switches in the per-switch
+    # `/interfaces` GET (identical `configData`; only `switchId` / `peerSwitchId` swap). Standalone reads dedupe that
+    # echo in `VpcInterfaceBaseOrchestrator.query_all`; the aggregate workflow selects one echo using its authoritative
+    # unordered peer-pair inventory. Both key on `interfaceName` plus the pair set, so the composite identifier below
+    # stays safe: two vPC pairs in one fabric may legally reuse the same vPC id (ND's `vpcId` resource pool is
+    # devicePair-scoped; issue #356), which a name-only identity cannot represent. `switch_ip` remains excluded from
+    # payload and diff because it is routing-only on the wire.
 
-    identifiers: ClassVar[list[str] | None] = ["interface_name"]
-    identifier_strategy: ClassVar[Literal["single", "composite", "hierarchical", "singleton"] | None] = "single"
+    identifiers: ClassVar[list[str] | None] = ["switch_ip", "interface_name"]
+    identifier_strategy: ClassVar[Literal["single", "composite", "hierarchical", "singleton"] | None] = "composite"
+
+    # --- Gathered Filtering Configuration ---
+
+    supports_gathered_filtering: ClassVar[bool] = True
+    gathered_filter_properties: ClassVar[tuple[str, ...]] = (
+        "switch_ip",
+        "interface_name",
+        "config_data.network_os.policy.admin_state",
+        "config_data.network_os.policy.allowed_vlans",
+        "config_data.network_os.policy.native_vlan",
+        "config_data.network_os.policy.peer1_port_channel_id",
+        "config_data.network_os.policy.peer2_port_channel_id",
+    )
 
     # --- Serialization Configuration ---
 
@@ -551,6 +507,54 @@ class TrunkVpcHostInterfaceModel(NDBaseModel):
             return value.lower()
         return value
 
+    @classmethod
+    def normalize_gathered_filter(cls, filter_item: dict) -> dict:
+        """
+        # Summary
+
+        Normalize a partial gathered-state filter.
+
+        Gathered filters are not complete TrunkVpcHostInterfaceModel instances, so
+        the normal Pydantic interface_name validator does not run against them.
+
+        ## Raises
+
+        None
+        """
+        normalized = deepcopy(filter_item)
+
+        switch_ip = normalized.get("switch_ip")
+        if isinstance(switch_ip, str):
+            normalized["switch_ip"] = switch_ip.strip()
+
+        interface_name = normalized.get("interface_name")
+        if isinstance(interface_name, str):
+            normalized["interface_name"] = interface_name.strip().lower()
+
+        config_data = normalized.get("config_data")
+        if not isinstance(config_data, dict):
+            return normalized
+
+        network_os = config_data.get("network_os")
+        if not isinstance(network_os, dict):
+            return normalized
+
+        policy = network_os.get("policy")
+        if not isinstance(policy, dict):
+            return normalized
+
+        validated_policy = TrunkVpcHostGatheredPolicyFilterModel.model_validate(
+            policy,
+            by_name=True,
+            context={"mode": "config", "state": "gathered"},
+        )
+        network_os["policy"] = validated_policy.model_dump(
+            by_alias=False,
+            exclude_none=True,
+            context={"mode": "config"},
+        )
+        return normalized
+
     # --- Argument Spec ---
 
     @classmethod
@@ -571,10 +575,10 @@ class TrunkVpcHostInterfaceModel(NDBaseModel):
             config=dict(
                 type="list",
                 elements="dict",
-                required=True,
+                required=False,
                 options=dict(
-                    switch_ip=dict(type="str", required=True),
-                    interface_name=dict(type="str", required=True),
+                    switch_ip=dict(type="str", required=False),
+                    interface_name=dict(type="str", required=False),
                     config_data=dict(
                         type="dict",
                         options=dict(
@@ -650,6 +654,6 @@ class TrunkVpcHostInterfaceModel(NDBaseModel):
             state=dict(
                 type="str",
                 default="merged",
-                choices=["merged", "replaced", "overridden", "deleted"],
+                choices=["merged", "replaced", "overridden", "deleted", "gathered"],
             ),
         )

@@ -2,34 +2,74 @@
 
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
-from __future__ import absolute_import, division, print_function
+from __future__ import absolute_import, annotations, division, print_function
 
-from typing import Dict, Any, Optional, List, Union
+from typing import Any
 from ansible_collections.cisco.nd.plugins.module_utils.nd_config_collection import NDConfigCollection
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
+from ansible_collections.cisco.nd.plugins.module_utils.utils import prune_to_spec
 
 
 class NDOutput:
-    def __init__(self, output_level: str):
+    def __init__(self, output_level: str, state: str = ""):
         self._output_level: str = output_level
+        self._state: str = state
         self._changed: bool = False
-        self._before: Union[NDConfigCollection, List] = []
-        self._after: Union[NDConfigCollection, List] = []
-        self._diff: Union[NDConfigCollection, List] = []
-        self._proposed: Union[NDConfigCollection, List] = []
-        self._logs: List = []
-        self._extra: Dict[str, Any] = {}
+        self._explicit_changed: bool | None = None
+        self._after_unknown: bool = False
+        self._before: NDConfigCollection | list = []
+        self._after: NDConfigCollection | list = []
+        self._diff: NDConfigCollection | list = []
+        self._proposed: NDConfigCollection | list = []
+        self._logs: list = []
+        self._extra: dict[str, Any] = {}
+        # Argument-spec ``config.options`` mapping used to prune gathered output
+        # down to valid module arguments so it round-trips as ``config``.
+        self._gathered_spec: dict[str, Any] = {}
 
-    def format(self, **kwargs) -> Dict[str, Any]:
-        if isinstance(self._before, NDConfigCollection) and isinstance(self._after, NDConfigCollection) and self._before.get_diff_collection(self._after):
+    def mark_changed(self) -> None:
+        """Record an execution-side change that is not represented by before/after intent.
+
+        Actions such as deploying previously staged interface intent can change
+        switch running configuration while controller intent remains identical.
+        Keep that signal explicit instead of manufacturing a configuration diff.
+        """
+
+        self._changed = True
+
+    def format(self, **kwargs) -> dict[str, Any]:
+        # Read-only gathered state returns fetched objects under ``gathered``.
+        # Keep empty before/after snapshots for a consistent result shape, but
+        # omit diff/proposed because no reconciliation is performed.
+        if self._state == "gathered":
+            gathered_items = self._after.to_gathered_config() if isinstance(self._after, NDConfigCollection) else self._after
+            if self._gathered_spec and isinstance(gathered_items, list):
+                gathered_items = [prune_to_spec(item, self._gathered_spec) for item in gathered_items]
+            gathered_output = {
+                "output_level": self._output_level,
+                "changed": False,
+                "before": [],
+                "after": [],
+                "gathered": gathered_items,
+            }
+            if self._output_level == "debug":
+                gathered_output["logs"] = self._logs
+            if self._extra:
+                gathered_output.update(self._extra)
+            gathered_output.update(**kwargs)
+            return gathered_output
+
+        if self._explicit_changed is not None:
+            self._changed = self._explicit_changed
+        elif isinstance(self._before, NDConfigCollection) and isinstance(self._after, NDConfigCollection) and self._before.get_diff_collection(self._after):
             self._changed = True
 
         output = {
             "output_level": self._output_level,
             "changed": self._changed,
-            "after": self._after.to_ansible_config() if isinstance(self._after, NDConfigCollection) else self._after,
-            "before": self._before.to_ansible_config() if isinstance(self._before, NDConfigCollection) else self._before,
-            "diff": self._diff.to_ansible_config() if isinstance(self._diff, NDConfigCollection) else self._diff,
+            "after": (self._after.to_ansible_config() if isinstance(self._after, NDConfigCollection) else self._after),
+            "before": (self._before.to_ansible_config() if isinstance(self._before, NDConfigCollection) else self._before),
+            "diff": (self._diff.to_ansible_config() if isinstance(self._diff, NDConfigCollection) else self._diff),
         }
 
         if self._output_level in ("debug", "info"):
@@ -42,9 +82,13 @@ class NDOutput:
 
         output.update(**kwargs)
 
+        if self._after_unknown:
+            output.pop("after", None)
+            output.pop("diff", None)
+
         return output
 
-    def format_with_verbosity(self, verbosity: int, results: Optional[Results] = None, **kwargs) -> Dict[str, Any]:
+    def format_with_verbosity(self, verbosity: int, results: Results | None = None, **kwargs) -> dict[str, Any]:
         """
         Build output dict filtered by CLI verbosity level.
 
@@ -67,7 +111,7 @@ class NDOutput:
         final = results.final_result
 
         # Merge changed/failed from Results (API-level) with NDOutput (config-level).
-        if final.get("changed"):
+        if self._explicit_changed is None and final.get("changed"):
             output["changed"] = True
         if final.get("failed"):
             output["failed"] = True
@@ -89,27 +133,45 @@ class NDOutput:
         # Level 3+ (-vvv): full controller detail for qualifying tasks.
         if verbosity >= 3:
             for key in ("response", "result", "diff", "metadata", "payload"):
-                output["api_{0}".format(key)] = final.get(key, [])
+                output["api_{0}".format(key)] = [final.get(key, [])[i] for i in indices]
 
         return output
 
     def assign(
         self,
-        after: Optional[NDConfigCollection] = None,
-        before: Optional[NDConfigCollection] = None,
-        diff: Optional[NDConfigCollection] = None,
-        proposed: Optional[NDConfigCollection] = None,
-        logs: Optional[List] = None,
-        **kwargs
+        after: NDConfigCollection | None = None,
+        before: NDConfigCollection | None = None,
+        diff: NDConfigCollection | dict[str, Any] | list | None = None,
+        proposed: NDConfigCollection | None = None,
+        logs: list | None = None,
+        gathered_spec: dict[str, Any] | None = None,
+        **kwargs,
     ) -> None:
         if isinstance(after, NDConfigCollection):
             self._after = after
         if isinstance(before, NDConfigCollection):
             self._before = before
-        if isinstance(diff, NDConfigCollection):
+        if isinstance(diff, (NDConfigCollection, dict, list)):
             self._diff = diff
         if isinstance(proposed, NDConfigCollection):
             self._proposed = proposed
-        if isinstance(logs, List):
+        if isinstance(logs, list):
             self._logs = logs
+        if isinstance(gathered_spec, dict):
+            self._gathered_spec = gathered_spec
         self._extra.update(**kwargs)
+
+    def set_changed(self, changed: bool) -> None:
+        """Override prospective/API-level change with explicit mutation evidence."""
+        self._explicit_changed = bool(changed)
+        self._changed = bool(changed)
+
+    def set_after_state(self, after: NDConfigCollection, *, status: str = "confirmed") -> None:
+        """Publish a known snapshot, explicitly distinguishing check-mode plans."""
+        self._after_unknown = False
+        self.assign(after=after, after_status=status, diff_status=status)
+
+    def mark_after_unknown(self) -> None:
+        """Suppress complete final-state claims when any effect remains uncertain."""
+        self._after_unknown = True
+        self.assign(after_status="unknown", diff_status="unknown")

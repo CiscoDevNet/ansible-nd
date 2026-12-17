@@ -36,7 +36,8 @@ use the ND-native `peer1_*` / `peer2_*` naming where `peer1` corresponds to `swi
 from __future__ import annotations
 
 import re
-from typing import ClassVar, Literal
+from copy import deepcopy
+from typing import Any, ClassVar, Literal
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     Field,
@@ -59,7 +60,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.enums i
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.storm_control import StormControlMutexMixin
 from ansible_collections.cisco.nd.plugins.module_utils.models.nested import NDNestedModel
-from ansible_collections.cisco.nd.plugins.module_utils.models.types import AsciiDescription
+from ansible_collections.cisco.nd.plugins.module_utils.models.types import AsciiDescription, VlanId
 
 # Splits an interface name into its leading alphabetic prefix and the rest (digits/separators).
 _INTERFACE_NAME_PREFIX_RE = re.compile(r"^([A-Za-z]+)(.*)$")
@@ -86,6 +87,42 @@ class AccessVpcHostPolicyModel(StormControlMutexMixin):
     None
     """
 
+    # `peerSwitchId` is orchestrator-injected (resolved from the vPC pair record; not in the argspec), so the
+    # proposed config can never express it. ND echoes it on reads; without this exclusion the reverse pass of
+    # `get_diff` would count it as a removal on every replaced/overridden run, breaking idempotency.
+    reverse_diff_exclude: ClassVar[set[str]] = {"peerSwitchId"}
+
+    # TODO(4.2.1) get-echoes-schema-defaults-for-unset-fields
+    # ND 4.2.1 `int_vpc_access_host` template defaults (schema-sourced via nd-openapi `intVpcAccessHostTemplate`). ND echoes these
+    # for every field the user never set; the reverse pass of `get_diff` normalizes existing-side matches to absent
+    # so replaced/overridden removal detection (issue #410) stays idempotent against default echoes.
+    reverse_diff_defaults: ClassVar[dict[str, Any]] = {
+        "adminState": True,
+        "bpduFilter": "default",
+        "bpduGuard": "enable",
+        "cdp": True,
+        "copyDescription": False,
+        "duplexMode": "auto",
+        "lacpPortPriority": 32768,
+        "lacpRate": "normal",
+        "lacpSuspend": False,
+        "lacpVpcConvergence": False,
+        "linkType": "auto",
+        "mirrorConfig": False,
+        "mtu": "jumbo",
+        "negotiateAuto": True,
+        "netflow": False,
+        "pfc": False,
+        "peer1MemberPorts": [],
+        "peer2MemberPorts": [],
+        "portChannelMode": "active",
+        "portTypeEdgeTrunk": True,
+        "qos": False,
+        "speed": "auto",
+        "stormControl": False,
+        "stormControlAction": "default",
+    }
+
     # --- Policy Discriminator ---
 
     policy_type: AccessVpcHostPolicyTypeEnum = Field(
@@ -107,11 +144,11 @@ class AccessVpcHostPolicyModel(StormControlMutexMixin):
     # TODO(4.2.1) vpc-interface-peer-vlan-collapse
     # ND accessVpcHost wire echoes a single `accessVlan` even though the create schema requires per-peer
     # `peer1AccessVlan` / `peer2AccessVlan`. See `serialize_policy` below for the split-on-write workaround.
-    access_vlan: int | None = Field(default=None, alias="accessVlan", ge=1, le=4094, description="VLAN for the access port on both peers")
+    access_vlan: VlanId | None = Field(default=None, alias="accessVlan", description="VLAN for the access port on both peers")
 
     # --- Per-Peer Fields (peer1 = switch_ip, peer2 = peer_switch_id) ---
 
-    peer1_member_ports: list[str] | None = Field(default=None, alias="peer1MemberPorts", description="Member interface names on Peer-1")
+    peer1_member_ports: list[str] = Field(default_factory=list, alias="peer1MemberPorts", description="Member interface names on Peer-1")
     peer1_port_channel_configuration: str | None = Field(
         default=None, alias="peer1PortChannelConfiguration", description="Additional CLI for Peer-1's port-channel"
     )
@@ -119,7 +156,7 @@ class AccessVpcHostPolicyModel(StormControlMutexMixin):
         default=None, alias="peer1PortChannelDescription", max_length=254, description="Description for Peer-1's port-channel"
     )
     peer1_port_channel_id: int | None = Field(default=None, alias="peer1PortChannelId", ge=1, le=4096, description="Peer-1 vPC port-channel number")
-    peer2_member_ports: list[str] | None = Field(default=None, alias="peer2MemberPorts", description="Member interface names on Peer-2")
+    peer2_member_ports: list[str] = Field(default_factory=list, alias="peer2MemberPorts", description="Member interface names on Peer-2")
     peer2_port_channel_configuration: str | None = Field(
         default=None, alias="peer2PortChannelConfiguration", description="Additional CLI for Peer-2's port-channel"
     )
@@ -278,6 +315,8 @@ class AccessVpcHostPolicyModel(StormControlMutexMixin):
 
         None
         """
+        if value is None:
+            return []
         if not isinstance(value, list):
             return value
         return [cls._normalize_member_name(name) for name in value]
@@ -303,6 +342,15 @@ class AccessVpcHostPolicyModel(StormControlMutexMixin):
         if _CANONICAL_MEMBER_TYPE.lower().startswith(prefix.lower()):
             return _CANONICAL_MEMBER_TYPE + rest
         return prefix[0].upper() + prefix[1:].lower() + rest
+
+
+class AccessVpcHostGatheredPolicyFilterModel(NDNestedModel):
+    """Validate policy fields supported by partial gathered filters."""
+
+    admin_state: bool | None = Field(default=None, alias="adminState")
+    access_vlan: int | None = Field(default=None, alias="accessVlan", ge=1, le=4094)
+    peer1_port_channel_id: int | None = Field(default=None, alias="peer1PortChannelId", ge=1, le=4096)
+    peer2_port_channel_id: int | None = Field(default=None, alias="peer2PortChannelId", ge=1, le=4096)
 
 
 class AccessVpcHostNetworkOSModel(NDNestedModel):
@@ -355,13 +403,27 @@ class AccessVpcHostInterfaceModel(NDBaseModel):
     # --- Identifier Configuration ---
     # TODO(4.2.1) vpc-interface-dual-peer-duplicate
     # A vPC interface is a single fabric-level resource, but ND echoes it from BOTH peer switches in the per-switch
-    # `/interfaces` GET (with identical `configData` and only `switchId` / `peerSwitchId` swapping). Using a composite
-    # (switch_ip, interface_name) identifier caused `_manage_override_deletions` to delete the peer-side duplicate. The
-    # identifier is therefore `interface_name` only; `switch_ip` is kept as a field for routing (URL-path resolution +
-    # peer-resolution) but is excluded from diff and dedup'd in `query_all`.
+    # `/interfaces` GET (identical `configData`; only `switchId` / `peerSwitchId` swap). Standalone reads dedupe that
+    # echo in `VpcInterfaceBaseOrchestrator.query_all`; the aggregate workflow selects one echo using its authoritative
+    # unordered peer-pair inventory. Both key on `interfaceName` plus the pair set, so the composite identifier below
+    # stays safe: two vPC pairs in one fabric may legally reuse the same vPC id (ND's `vpcId` resource pool is
+    # devicePair-scoped; issue #356), which a name-only identity cannot represent. `switch_ip` remains excluded from
+    # payload and diff because it is routing-only on the wire.
 
-    identifiers: ClassVar[list[str] | None] = ["interface_name"]
-    identifier_strategy: ClassVar[Literal["single", "composite", "hierarchical", "singleton"] | None] = "single"
+    identifiers: ClassVar[list[str] | None] = ["switch_ip", "interface_name"]
+    identifier_strategy: ClassVar[Literal["single", "composite", "hierarchical", "singleton"] | None] = "composite"
+
+    # --- Gathered Filtering Configuration ---
+
+    supports_gathered_filtering: ClassVar[bool] = True
+    gathered_filter_properties: ClassVar[tuple[str, ...]] = (
+        "switch_ip",
+        "interface_name",
+        "config_data.network_os.policy.admin_state",
+        "config_data.network_os.policy.access_vlan",
+        "config_data.network_os.policy.peer1_port_channel_id",
+        "config_data.network_os.policy.peer2_port_channel_id",
+    )
 
     # --- Serialization Configuration ---
 
@@ -391,6 +453,54 @@ class AccessVpcHostInterfaceModel(NDBaseModel):
             return value.lower()
         return value
 
+    @classmethod
+    def normalize_gathered_filter(cls, filter_item: dict) -> dict:
+        """
+        # Summary
+
+        Normalize a partial gathered-state filter.
+
+        Gathered filters are not complete AccessVpcHostInterfaceModel instances, so
+        the normal Pydantic interface_name validator does not run against them.
+
+        ## Raises
+
+        None
+        """
+        normalized = deepcopy(filter_item)
+
+        switch_ip = normalized.get("switch_ip")
+        if isinstance(switch_ip, str):
+            normalized["switch_ip"] = switch_ip.strip()
+
+        interface_name = normalized.get("interface_name")
+        if isinstance(interface_name, str):
+            normalized["interface_name"] = interface_name.strip().lower()
+
+        config_data = normalized.get("config_data")
+        if not isinstance(config_data, dict):
+            return normalized
+
+        network_os = config_data.get("network_os")
+        if not isinstance(network_os, dict):
+            return normalized
+
+        policy = network_os.get("policy")
+        if not isinstance(policy, dict):
+            return normalized
+
+        validated_policy = AccessVpcHostGatheredPolicyFilterModel.model_validate(
+            policy,
+            by_name=True,
+            context={"mode": "config", "state": "gathered"},
+        )
+        network_os["policy"] = validated_policy.model_dump(
+            by_alias=False,
+            exclude_none=True,
+            context={"mode": "config"},
+        )
+        return normalized
+
     # --- Argument Spec ---
 
     @classmethod
@@ -411,10 +521,10 @@ class AccessVpcHostInterfaceModel(NDBaseModel):
             config=dict(
                 type="list",
                 elements="dict",
-                required=True,
+                required=False,
                 options=dict(
-                    switch_ip=dict(type="str", required=True),
-                    interface_name=dict(type="str", required=True),
+                    switch_ip=dict(type="str", required=False),
+                    interface_name=dict(type="str", required=False),
                     config_data=dict(
                         type="dict",
                         options=dict(
@@ -478,6 +588,6 @@ class AccessVpcHostInterfaceModel(NDBaseModel):
             state=dict(
                 type="str",
                 default="merged",
-                choices=["merged", "replaced", "overridden", "deleted"],
+                choices=["merged", "replaced", "overridden", "deleted", "gathered"],
             ),
         )

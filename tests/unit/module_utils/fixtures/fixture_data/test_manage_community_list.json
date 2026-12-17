@@ -1,0 +1,233 @@
+{
+    "TEST_NOTES": [
+        "Fixture data for test_manage_community_list.py.",
+        "Keys follow test_manage_community_list_NNNNN[a|b|c]."
+    ],
+    "test_manage_community_list_00030a": {
+        "TEST_NOTES": ["query_all happy path"],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "OK",
+        "DATA": {
+            "communityLists": [
+                {
+                    "name": "CL1",
+                    "type": "standard",
+                    "entries": [
+                        {
+                            "sequenceNumber": 10,
+                            "action": "permit",
+                            "communityNumbers": ["100:200"]
+                        }
+                    ]
+                }
+            ]
+        }
+    },
+    "test_manage_community_list_00100a": {
+        "TEST_NOTES": ["create_bulk happy path"],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "CL1",
+                    "status": "success",
+                    "message": "Successfully created community list CL1"
+                }
+            ]
+        }
+    },
+    "test_manage_community_list_00110a": {
+        "TEST_NOTES": ["create_bulk per-item failure"],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "CL1",
+                    "status": "failed",
+                    "message": "duplicate name"
+                }
+            ]
+        }
+    },
+    "test_manage_community_list_00200a": {
+        "TEST_NOTES": ["update happy path"],
+        "RETURN_CODE": 204,
+        "METHOD": "PUT",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists/CL1",
+        "MESSAGE": "No Content",
+        "DATA": {}
+    },
+    "test_manage_community_list_00300a": {
+        "TEST_NOTES": ["delete_bulk happy path"],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityListActions/remove",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {
+                    "name": "CL1",
+                    "status": "success",
+                    "message": "Successfully deleted community list CL1"
+                }
+            ]
+        }
+    },
+
+    "test_manage_community_list_00110b": {
+        "TEST_NOTES": [
+            "create_bulk per-item failure: the failure-path re-read finds nothing created"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "OK",
+        "DATA": {
+            "communityLists": [],
+            "meta": {
+                "counts": {
+                    "remaining": 0,
+                    "total": 0
+                },
+                "links": {}
+            }
+        }
+    },
+
+    "test_manage_community_list_00130a": {
+        "TEST_NOTES": [
+            "create_bulk flat 403 on [A, BAD, C] (issue #646): ND names only the failing item and carries no results[]",
+            "Lab-captured shape, ND 4.2.1.10 / 4.3.1.175 2026-10-23"
+        ],
+        "RETURN_CODE": 403,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "Forbidden",
+        "DATA": {
+            "code": 403,
+            "description": "",
+            "message": "Tenant name 'tenantA' is not valid in fabric 'fabric_1'"
+        }
+    },
+
+    "test_manage_community_list_00130b": {
+        "TEST_NOTES": [
+            "failure-path re-read after 00130a: only A, the item ahead of the failing one, exists"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "OK",
+        "DATA": {
+            "communityLists": [
+                {
+                    "name": "A",
+                    "type": "standard",
+                    "entries": [
+                        {
+                            "sequenceNumber": 10,
+                            "action": "permit",
+                            "communityNumbers": [
+                                "100:200"
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "meta": {
+                "counts": {
+                    "remaining": 0,
+                    "total": 1
+                },
+                "links": {}
+            }
+        }
+    },
+
+    "test_manage_community_list_00140a": {
+        "TEST_NOTES": [
+            "create_bulk flat 403; the re-read in 00140b fails"
+        ],
+        "RETURN_CODE": 403,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "Forbidden",
+        "DATA": {
+            "code": 403,
+            "description": "",
+            "message": "Tenant name 'tenantA' is not valid in fabric 'fabric_1'"
+        }
+    },
+
+    "test_manage_community_list_00140b": {
+        "TEST_NOTES": [
+            "failure-path re-read fails: nothing may be reported as created"
+        ],
+        "RETURN_CODE": 500,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {
+            "code": 500,
+            "message": "internal error"
+        }
+    },
+
+    "test_manage_community_list_00150a": {
+        "TEST_NOTES": [
+            "create_bulk flat 403 with a tenant-scoped item ahead of the failing one"
+        ],
+        "RETURN_CODE": 403,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "Forbidden",
+        "DATA": {
+            "code": 403,
+            "description": "",
+            "message": "Tenant name 'tenantA' is not valid in fabric 'fabric_1'"
+        }
+    },
+
+    "test_manage_community_list_00150b": {
+        "TEST_NOTES": [
+            "failure-path re-read: the tenant-scoped list is echoed under its qualified API name"
+        ],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/fabrics/fabric_1/communityLists",
+        "MESSAGE": "OK",
+        "DATA": {
+            "communityLists": [
+                {
+                    "name": "tenantA~A",
+                    "type": "standard",
+                    "entries": [
+                        {
+                            "sequenceNumber": 10,
+                            "action": "permit",
+                            "communityNumbers": [
+                                "100:200"
+                            ]
+                        }
+                    ],
+                    "tenantName": "tenantA"
+                }
+            ],
+            "meta": {
+                "counts": {
+                    "remaining": 0,
+                    "total": 1
+                },
+                "links": {}
+            }
+        }
+    }
+}

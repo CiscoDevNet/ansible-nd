@@ -147,6 +147,14 @@
             "error": "Invalid request data"
         }
     },
+    "test_rest_send_00510b": {
+        "TEST_NOTES": ["Sentinel success. Must NOT be consumed after the terminal 400 response."],
+        "RETURN_CODE": 200,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/test/badrequest",
+        "MESSAGE": "OK",
+        "DATA": {"status": "unexpected retry"}
+    },
     "test_rest_send_00520a": {
         "TEST_NOTES": ["500 Internal Server Error response"],
         "RETURN_CODE": 500,
@@ -229,5 +237,74 @@
         "DATA": {
             "status": "success"
         }
+    },
+    "test_rest_send_01100a": {
+        "TEST_NOTES": ["Mixed 207: one success + one failed item. Terminal - RestSend must submit exactly once."],
+        "RETURN_CODE": 207,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/test/multistatus",
+        "MESSAGE": "Multi-Status",
+        "DATA": {
+            "results": [
+                {"name": "acl_new", "status": "success", "message": "created successfully"},
+                {"name": "acl_seed", "status": "failed", "message": "ACL already exists"}
+            ]
+        }
+    },
+    "test_rest_send_01100b": {
+        "TEST_NOTES": ["Sentinel success. Must NOT be consumed - if the retry loop replays the terminal 207, this turns the result green and fails the test."],
+        "RETURN_CODE": 200,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/test/multistatus",
+        "MESSAGE": "OK",
+        "DATA": {"results": [{"name": "acl_seed", "status": "success"}]}
+    },
+    "test_rest_send_01110a": {
+        "TEST_NOTES": ["Transient 500. Retryable - the loop must consume the follow-up 200 in 01110b."],
+        "RETURN_CODE": 500,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/test/transient",
+        "MESSAGE": "Internal Server Error",
+        "DATA": {"error": "backend unavailable"}
+    },
+    "test_rest_send_01110b": {
+        "TEST_NOTES": ["Recovery response consumed by the retry of 01110a."],
+        "RETURN_CODE": 200,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/test/transient",
+        "MESSAGE": "OK",
+        "DATA": {"results": [{"name": "acl_new", "status": "success"}]}
+    },
+    "test_rest_send_01120a": {
+        "TEST_NOTES": ["Transient GET 409 (ND OpenAPI documents 409 on safe GETs, e.g. /links, while the resource state is reconciling). Retryable - the loop must consume the follow-up 200 in 01120b."],
+        "RETURN_CODE": 409,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/links",
+        "MESSAGE": "Conflict",
+        "DATA": {"code": 409, "message": "The request could not be completed due to a conflict with the current state of the resource."}
+    },
+    "test_rest_send_01120b": {
+        "TEST_NOTES": ["Recovery response consumed by the retry of 01120a - reconciliation finished."],
+        "RETURN_CODE": 200,
+        "METHOD": "GET",
+        "REQUEST_PATH": "/api/v1/manage/links",
+        "MESSAGE": "OK",
+        "DATA": {"links": [{"linkId": "link-1"}]}
+    },
+    "test_rest_send_01130a": {
+        "TEST_NOTES": ["POST 400 under a legacy injected strategy with no is_terminal_client_error(). The handler cannot classify it, so it keeps the historical retryable=True and the loop must consume the follow-up 200 in 01130b."],
+        "RETURN_CODE": 400,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/test/legacy",
+        "MESSAGE": "Bad Request",
+        "DATA": {"code": 400, "message": "Transient validation failure"}
+    },
+    "test_rest_send_01130b": {
+        "TEST_NOTES": ["Recovery response consumed by the retry of 01130a."],
+        "RETURN_CODE": 200,
+        "METHOD": "POST",
+        "REQUEST_PATH": "/api/v1/test/legacy",
+        "MESSAGE": "OK",
+        "DATA": {"results": [{"name": "item", "status": "success"}]}
     }
 }

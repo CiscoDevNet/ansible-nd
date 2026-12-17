@@ -9,7 +9,7 @@ This module provides mixin classes that can be composed to add common
 fields to endpoint models without duplication.
 """
 
-from __future__ import absolute_import, annotations, division, print_function
+from __future__ import annotations
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     BaseModel,
@@ -64,6 +64,12 @@ class InterfaceNameMixin(BaseModel):
     """Mixin for endpoints that require interface_name parameter."""
 
     interface_name: str | None = Field(default=None, min_length=1, description="Interface name")
+
+
+class InterfaceGroupNameMixin(BaseModel):
+    """Mixin for endpoints that require interface_group_name parameter."""
+
+    interface_group_name: str | None = Field(default=None, min_length=1, description="Interface group name")
 
 
 class LinkUuidMixin(BaseModel):
@@ -132,6 +138,18 @@ class RouteMapNameMixin(BaseModel):
     route_map_name: str | None = Field(default=None, min_length=1, max_length=115, description="Route map name")
 
 
+class CommunityListNameMixin(BaseModel):
+    """Mixin for endpoints that require community_list_name parameter."""
+
+    community_list_name: str | None = Field(default=None, min_length=1, max_length=115, description="Community list name")
+
+
+class ExtendedCommunityListNameMixin(BaseModel):
+    """Mixin for endpoints that require extended_community_list_name parameter."""
+
+    extended_community_list_name: str | None = Field(default=None, min_length=1, max_length=115, description="Extended community list name")
+
+
 class TenantNameMixin(BaseModel):
     """Mixin for endpoints that require tenant_name parameter."""
 
@@ -196,4 +214,25 @@ class PolicyGroupIdMixin(BaseModel):
         default=None,
         min_length=1,
         description="Policy Group ID (e.g., POLICY-GROUP-143310)",
+    )
+
+
+class SrcClusterNameMixin(BaseModel):
+    """Mixin for endpoints that require src_cluster_name parameter."""
+
+    src_cluster_name: str | None = Field(default=None, min_length=1, description="Source cluster name")
+
+
+class DstClusterNameMixin(BaseModel):
+    """Mixin for endpoints that require dst_cluster_name parameter."""
+
+    dst_cluster_name: str | None = Field(default=None, min_length=1, description="Destination cluster name")
+
+
+class IsLogicalLinkMixin(BaseModel):
+    """Mixin for endpoints that accept isLogicalLink parameter."""
+
+    is_logical_link: BooleanStringEnum = Field(
+        default=BooleanStringEnum.FALSE,
+        description="Indicates if the link is a logical link",
     )

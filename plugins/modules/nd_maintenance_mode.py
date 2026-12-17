@@ -97,8 +97,8 @@ notes:
 - When O(config.deploy=true) and O(config.blocking=true), ND holds the HTTP response open for the duration of the deploy
   (often several minutes per switch). Ansible's C(persistent_command_timeout) defaults to 30 seconds and will reap the
   C(ansible-connection) socket mid-request, surfacing as a confusing C(ConnectionError ... socket path ... does not exist).
-  Raise C(ansible_command_timeout) in your inventory C([nd:vars]) section (e.g. V(3600)) AND set a generous module-level
-  C(timeout) via C(module_defaults). The Examples section below shows the recommended play-level pattern.
+  Raise C(ansible_command_timeout) in your inventory C([nd:vars]) section or as a play variable (e.g. V(3600)). The
+  Examples section below shows the recommended play-level pattern.
 """
 
 EXAMPLES = r"""
@@ -125,14 +125,12 @@ EXAMPLES = r"""
       switches:
         - switch_ip: 192.168.12.151
 
-# Recommended pattern for blocking deploys: bump the per-task timeout via module_defaults at the
-# play level, and set `ansible_command_timeout=3600` in your inventory's [nd:vars] section so the
+# Recommended pattern for blocking deploys: set ansible_command_timeout as a play variable so the
 # persistent connection survives the wait.
 - name: Maintenance mode with extended timeout for a blocking deploy
   hosts: nd
-  module_defaults:
-    cisco.nd.nd_maintenance_mode:
-      timeout: 1800
+  vars:
+    ansible_command_timeout: 1800
   tasks:
     - name: Place switches into maintenance mode and block until ND finishes deploying
       cisco.nd.nd_maintenance_mode:
@@ -152,13 +150,12 @@ RETURN = r"""
 # pylint: disable=wrong-import-position
 
 import logging
-import traceback
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
 from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import require_pydantic
 from ansible_collections.cisco.nd.plugins.module_utils.models.maintenance_mode.maintenance_mode import MaintenanceModeModel
+from ansible_collections.cisco.nd.plugins.module_utils.module_failure import fail_from_exception
 from ansible_collections.cisco.nd.plugins.module_utils.nd import nd_argument_spec
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.maintenance_mode import MaintenanceModeOrchestrator
@@ -215,21 +212,8 @@ def main():
 
         module.exit_json(**nd_state_machine.output.format())
 
-    except NDStateMachineError as e:
-        module_log.exception("NDStateMachineError during module execution")
-        output = nd_state_machine.output.format() if nd_state_machine else {}
-        error_msg = f"Module execution failed: {str(e)}"
-        if module.params.get("output_level") == "debug":
-            error_msg += f"\nTraceback:\n{traceback.format_exc()}"
-        module.fail_json(msg=error_msg, **output)
-
     except Exception as e:  # pylint: disable=broad-except
-        module_log.exception("Unhandled exception during module execution")
-        output = nd_state_machine.output.format() if nd_state_machine else {}
-        error_msg = f"Module failed: {str(e)}"
-        if module.params.get("output_level") == "debug":
-            error_msg += f"\nTraceback:\n{traceback.format_exc()}"
-        module.fail_json(msg=error_msg, **output)
+        fail_from_exception(module, module_log, nd_state_machine, e)
 
 
 if __name__ == "__main__":

@@ -26,8 +26,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.vpc_tru
     TrunkVpcHostInterfaceModel,
     TrunkVpcHostNetworkOSModel,
     TrunkVpcHostPolicyModel,
-    TrunkVpcHostVlanMappingEntryModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.models.nested import VlanMappingEntryModel
 from pydantic import ValidationError
 
 
@@ -98,12 +98,12 @@ def test_vpc_trunk_host_interface_00100():
     """
     # Summary
 
-    Verify every policy field defaults to None except the frozen policy_type.
+    Verify every policy field defaults to None except the frozen policy_type and canonical empty member lists.
 
     ## Test
 
     - Instantiate with no arguments
-    - Every per-peer and shared field is None
+    - Every per-peer and shared field is None except the member lists, which default to `[]`
     - policy_type defaults to "trunkVpcHost"
 
     ## Classes and Methods
@@ -118,11 +118,11 @@ def test_vpc_trunk_host_interface_00100():
     assert instance.allowed_vlans is None
     assert instance.native_vlan is None
     # Per-peer
-    assert instance.peer1_member_ports is None
+    assert instance.peer1_member_ports == []
     assert instance.peer1_port_channel_configuration is None
     assert instance.peer1_port_channel_description is None
     assert instance.peer1_port_channel_id is None
-    assert instance.peer2_member_ports is None
+    assert instance.peer2_member_ports == []
     assert instance.peer2_port_channel_configuration is None
     assert instance.peer2_port_channel_description is None
     assert instance.peer2_port_channel_id is None
@@ -282,7 +282,7 @@ def test_vpc_trunk_host_interface_00150_allowed_vlans_accepts(value, expected):
 
     ## Classes and Methods
 
-    - TrunkVpcHostPolicyModel._validate_allowed_vlans()
+    - types.validate_allowed_vlans()
     """
     with does_not_raise():
         instance = TrunkVpcHostPolicyModel(allowed_vlans=value)
@@ -330,7 +330,7 @@ def test_vpc_trunk_host_interface_00155_allowed_vlans_rejects(value):
 
     ## Classes and Methods
 
-    - TrunkVpcHostPolicyModel._validate_allowed_vlans()
+    - types.validate_allowed_vlans()
     """
     with pytest.raises(ValidationError):
         TrunkVpcHostPolicyModel(allowed_vlans=value)
@@ -352,7 +352,7 @@ def test_vpc_trunk_host_interface_00155_allowed_vlans_rejects(value):
         # Any casing of the full prefix canonicalizes to "Ethernet".
         (["ETHERNET1/2", "etHernet1/3"], ["Ethernet1/2", "Ethernet1/3"]),
         ([], []),
-        (None, None),
+        (None, []),
         (["ethernet1/1/1"], ["Ethernet1/1/1"]),
     ],
     ids=[
@@ -376,7 +376,7 @@ def test_vpc_trunk_host_interface_00180_peer1(value, expected):
 
     - Lowercase and abbreviated member names (`e1/1`, `eth1/1`, `et1/1`) expand to `Ethernet...`
     - Any casing of the full prefix canonicalizes to `Ethernet`
-    - Already-canonical values pass through; empty list and None pass through; breakout suffixes are preserved
+    - Already-canonical values pass through; empty list passes through; None becomes an empty member list; breakout suffixes are preserved
 
     ## Classes and Methods
 
@@ -394,7 +394,7 @@ def test_vpc_trunk_host_interface_00180_peer1(value, expected):
         (["ethernet1/1", "ethernet1/2"], ["Ethernet1/1", "Ethernet1/2"]),
         (["Ethernet1/1"], ["Ethernet1/1"]),
         (["eth1/1"], ["Ethernet1/1"]),
-        (None, None),
+        (None, []),
     ],
     ids=["lowercase_to_canonical", "already_canonical_passthrough", "abbreviation_expanded", "none_passthrough"],
 )
@@ -481,7 +481,7 @@ def test_vpc_trunk_host_interface_00210_policy_type_frozen():
 
 
 # =============================================================================
-# Test: TrunkVpcHostVlanMappingEntryModel
+# Test: VlanMappingEntryModel
 # =============================================================================
 
 
@@ -498,9 +498,9 @@ def test_vpc_trunk_host_interface_00250_vlan_mapping_entry_construction():
 
     ## Classes and Methods
 
-    - TrunkVpcHostVlanMappingEntryModel.__init__()
+    - VlanMappingEntryModel.__init__()
     """
-    entry = TrunkVpcHostVlanMappingEntryModel(
+    entry = VlanMappingEntryModel(
         customer_vlan_id=["100", "200-300"],
         provider_vlan_id=1000,
         dot1q_tunnel=True,
@@ -536,10 +536,69 @@ def test_vpc_trunk_host_interface_00255_customer_vlan_id_rejects(value):
 
     ## Classes and Methods
 
-    - TrunkVpcHostPolicyModel._validate_customer_vlan_id_list()
+    - types.validate_customer_vlan_id_list()
     """
     with pytest.raises(ValidationError):
-        TrunkVpcHostVlanMappingEntryModel(customer_vlan_id=value)
+        VlanMappingEntryModel(customer_vlan_id=value)
+
+
+def test_vpc_trunk_host_interface_00256_customer_vlan_id_int_coercion():
+    """
+    # Summary
+
+    Verify a JSON-int `customer_vlan_id` entry (ND GET echo of a single id) is coerced to its string form through the full interface model, so a
+    GET response round-trips against the string the user supplied and idempotency comparisons stay stable. Before issue #347 the vPC copy of the
+    validator rejected ints while the ethernet copy coerced them; the shared `CustomerVlanIdList` type now coerces for every trunk model.
+
+    ## Test
+
+    - `vlan_mapping_entries: [{customer_vlan_id: [100, "200-300"]}]` -> payload `customerVlanId == ["100", "200-300"]`
+
+    ## Classes and Methods
+
+    - TrunkVpcHostInterfaceModel.to_payload()
+    - types.CustomerVlanIdList
+    """
+    cfg = copy.deepcopy(SAMPLE_ANSIBLE_CONFIG)
+    cfg["config_data"]["network_os"]["policy"]["vlan_mapping"] = True
+    cfg["config_data"]["network_os"]["policy"]["vlan_mapping_entries"] = [{"customer_vlan_id": [100, "200-300"], "provider_vlan_id": 1000}]
+    with does_not_raise():
+        instance = TrunkVpcHostInterfaceModel(**cfg)
+    entry = instance.to_payload()["configData"]["networkOS"]["policy"]["vlanMappingEntries"][0]
+    assert entry["customerVlanId"] == ["100", "200-300"]
+
+
+def test_vpc_trunk_host_interface_00257_customer_vlan_id_int_echo_from_response():
+    """
+    # Summary
+
+    Verify a GET echo whose `customerVlanId` carries a JSON int is read through `from_response` into the same string form `from_config`
+    produces, so the two compare equal and a merged replay is a no-op (PR #619 review: test 00256 covered the config path only). No claim is
+    made that ND emits an int echo for this family; the ethernet family has been observed doing so and the shared type must behave the same.
+
+    ## Test
+
+    - `from_response` with `vlanMappingEntries: [{customerVlanId: [100], providerVlanId: 1000}]` -> `customer_vlan_id == ["100"]`
+    - `get_diff` (merge-path subset comparison) against `from_config` with `customer_vlan_id: ["100"]` is `True`, i.e. no difference
+
+    ## Classes and Methods
+
+    - TrunkVpcHostInterfaceModel.from_response()
+    - TrunkVpcHostInterfaceModel.get_diff()
+    - types.CustomerVlanIdList
+    """
+    response = copy.deepcopy(SAMPLE_API_RESPONSE)
+    response["configData"]["networkOS"]["policy"]["vlanMapping"] = True
+    response["configData"]["networkOS"]["policy"]["vlanMappingEntries"] = [{"customerVlanId": [100], "providerVlanId": 1000}]
+    with does_not_raise():
+        existing = TrunkVpcHostInterfaceModel.from_response(response)
+    assert existing.config_data.network_os.policy.vlan_mapping_entries[0].customer_vlan_id == ["100"]
+
+    cfg = copy.deepcopy(SAMPLE_ANSIBLE_CONFIG)
+    cfg["config_data"]["network_os"]["policy"]["vlan_mapping"] = True
+    cfg["config_data"]["network_os"]["policy"]["vlan_mapping_entries"] = [{"customer_vlan_id": ["100"], "provider_vlan_id": 1000}]
+    proposed = TrunkVpcHostInterfaceModel.from_config(cfg)
+    assert existing.get_diff(proposed, exclude_unset=True) is True
 
 
 # =============================================================================
@@ -551,26 +610,26 @@ def test_vpc_trunk_host_interface_00300_identifier():
     """
     # Summary
 
-    Verify the identifier is `interface_name` only (single strategy). A vPC interface is one fabric-level resource;
-    ND echoes it from both peers but it must collapse to one identity for diff/override-deletion correctness.
+    Verify the identifier is the composite (`switch_ip`, `interface_name`), matching the other interface modules. Two vPC pairs in one
+    fabric may legally reuse the same vPC id (ND's `vpcId` resource pool is devicePair-scoped; issue #356), so name-only identity cannot
+    represent them. Standalone and aggregate consumers dedupe the dual-peer GET echo by authoritative peer-pair identity before
+    collection construction; the identity itself does not collapse the echoes.
 
     ## Test
 
-    - Identifier is `["interface_name"]`
-    - Identifier strategy is `"single"`
-    - get_identifier_value returns the interface name string
-    - `switch_ip` is excluded from the diff dict (routing-only field)
+    - identifiers is ["switch_ip", "interface_name"]
+    - identifier_strategy is "composite"
+    - get_identifier_value returns the (switch_ip, interface_name) tuple
+    - switchIp stays excluded from the diff (exclude_from_diff)
 
     ## Classes and Methods
 
     - TrunkVpcHostInterfaceModel.get_identifier_value()
-    - TrunkVpcHostInterfaceModel.to_diff_dict()
     """
     instance = TrunkVpcHostInterfaceModel(switch_ip="192.168.1.1", interface_name="vpc500")
-    assert instance.identifiers == ["interface_name"]
-    assert instance.identifier_strategy == "single"
-    assert instance.get_identifier_value() == "vpc500"
-    # switch_ip is for routing only; it must not appear in the diff dict so two peers' echoes diff-equal.
+    assert instance.identifiers == ["switch_ip", "interface_name"]
+    assert instance.identifier_strategy == "composite"
+    assert instance.get_identifier_value() == (instance.switch_ip, "vpc500")
     assert "switchIp" not in instance.to_diff_dict()
 
 
@@ -750,7 +809,7 @@ def test_vpc_trunk_host_interface_00430_payload_with_vlan_mapping():
     ## Classes and Methods
 
     - TrunkVpcHostInterfaceModel.to_payload()
-    - TrunkVpcHostVlanMappingEntryModel
+    - VlanMappingEntryModel
     """
     cfg = copy.deepcopy(SAMPLE_ANSIBLE_CONFIG)
     cfg["config_data"]["network_os"]["policy"]["vlan_mapping"] = True
@@ -799,7 +858,7 @@ def test_vpc_trunk_host_interface_00500_argument_spec_shape():
     spec = TrunkVpcHostInterfaceModel.get_argument_spec()
     assert set(spec) == {"fabric_name", "config", "state"}
     assert spec["fabric_name"]["required"] is True
-    assert set(spec["state"]["choices"]) == {"merged", "replaced", "overridden", "deleted"}
+    assert set(spec["state"]["choices"]) == {"merged", "replaced", "overridden", "deleted", "gathered"}
 
     config_options = spec["config"]["options"]
     assert "switch_ip" in config_options
@@ -882,3 +941,271 @@ def test_vpc_trunk_host_interface_00600_nested_defaults():
     config = TrunkVpcHostConfigDataModel(network_os=network_os)
     assert config.mode == "trunk"
     assert config.network_os.network_os_type == "nx-os"
+
+
+# =============================================================================
+# Test: payload_defaults (issue #564)
+# =============================================================================
+
+
+def test_vpc_trunk_host_interface_00610():
+    """
+    # Summary
+
+    Verify the `trunkVpcHost` payload always carries the per-peer allowed-VLAN keys: when the user set no `allowed_vlans`, the
+    template default (`none`) is injected and fanned out to `peer1AllowedVlans` / `peer2AllowedVlans`. ND 4.3.1 rejects both the
+    POST and the PUT body when they are absent, where 4.2.1 defaulted them (issue #564, vault `vpc-trunk-allowedvlans-required-431`).
+    `nativeVlan` has no template default and is never injected.
+
+    ## Test
+
+    - `from_config` with no `allowed_vlans` -> `to_payload()` policy carries `peer1AllowedVlans` and `peer2AllowedVlans` as `"none"`,
+      no single `allowedVlans` key, and no `peer1NativeVlan` / `peer2NativeVlan`
+    - `from_config` with `allowed_vlans: "100-200"` -> both per-peer keys carry `"100-200"`
+    - `to_diff_dict()` of the unset model carries no allowed-VLAN key in any spelling, and `to_config()` carries no `allowed_vlans`
+      (payload-only injection; the contextless diff dump still fans out but never injects)
+
+    ## Classes and Methods
+
+    - TrunkVpcHostPolicyModel.payload_defaults
+    - TrunkVpcHostPolicyModel.expand_per_peer_fields()
+    - NDBaseModel.to_payload()
+    """
+    config = {
+        "switch_ip": "192.168.1.1",
+        "interface_name": "vpc500",
+        "config_data": {"network_os": {"policy": {"peer1_port_channel_id": 500, "peer2_port_channel_id": 500}}},
+    }
+    unset = TrunkVpcHostInterfaceModel.from_config(config)
+    policy = unset.to_payload()["configData"]["networkOS"]["policy"]
+    assert policy["peer1AllowedVlans"] == "none"
+    assert policy["peer2AllowedVlans"] == "none"
+    assert "allowedVlans" not in policy
+    assert "peer1NativeVlan" not in policy
+    assert "peer2NativeVlan" not in policy
+    diff_policy = unset.to_diff_dict()["configData"]["networkOS"]["policy"]
+    assert not {"allowedVlans", "peer1AllowedVlans", "peer2AllowedVlans"} & set(diff_policy)
+    assert "allowed_vlans" not in unset.to_config()["config_data"]["network_os"]["policy"]
+
+    explicit_config = copy.deepcopy(config)
+    explicit_config["config_data"]["network_os"]["policy"]["allowed_vlans"] = "100-200"
+    explicit = TrunkVpcHostInterfaceModel.from_config(explicit_config)
+    explicit_policy = explicit.to_payload()["configData"]["networkOS"]["policy"]
+    assert explicit_policy["peer1AllowedVlans"] == "100-200"
+    assert explicit_policy["peer2AllowedVlans"] == "100-200"
+
+
+# =============================================================================
+# Gathered state and filtering tests
+# =============================================================================
+
+
+def test_vpc_trunk_host_interface_00700_gathered_state_in_choices():
+    """
+    # Summary
+
+    Verify state choices include ``gathered`` and default is ``merged``.
+
+    ## Test
+
+    - state choices: ["merged", "replaced", "overridden", "deleted", "gathered"]
+    - state default: "merged"
+
+    ## Classes and Methods
+
+    - TrunkVpcHostInterfaceModel.get_argument_spec()
+    """
+    spec = TrunkVpcHostInterfaceModel.get_argument_spec()
+    state_spec = spec["state"]
+    assert state_spec["choices"] == [
+        "merged",
+        "replaced",
+        "overridden",
+        "deleted",
+        "gathered",
+    ]
+    assert state_spec["default"] == "merged"
+
+
+def test_vpc_trunk_host_interface_00710_config_optional_for_gathered():
+    """
+    # Summary
+
+    Verify ``config`` is optional so ``state=gathered`` can run without input.
+
+    ## Test
+
+    - config required is False
+
+    ## Classes and Methods
+
+    - TrunkVpcHostInterfaceModel.get_argument_spec()
+    """
+    spec = TrunkVpcHostInterfaceModel.get_argument_spec()
+    assert spec["config"].get("required", False) is False
+
+
+def test_vpc_trunk_host_interface_00720_identifiers_optional_for_gathered():
+    """
+    # Summary
+
+    Verify gathered filters may omit both identifiers (``switch_ip``, ``interface_name``).
+
+    ## Test
+
+    - switch_ip required is False
+    - interface_name required is False
+
+    ## Classes and Methods
+
+    - TrunkVpcHostInterfaceModel.get_argument_spec()
+    """
+    config_options = TrunkVpcHostInterfaceModel.get_argument_spec()["config"]["options"]
+    assert config_options["switch_ip"].get("required", False) is False
+    assert config_options["interface_name"].get("required", False) is False
+
+
+def test_vpc_trunk_host_interface_00730_supports_gathered_filtering():
+    """
+    # Summary
+
+    Verify ``supports_gathered_filtering`` is ``True`` on ``TrunkVpcHostInterfaceModel``
+    and ``False`` on the base ``NDBaseModel``.
+
+    ## Test
+
+    - NDBaseModel.supports_gathered_filtering is False
+    - TrunkVpcHostInterfaceModel.supports_gathered_filtering is True
+
+    ## Classes and Methods
+
+    - NDBaseModel.supports_gathered_filtering
+    - TrunkVpcHostInterfaceModel.supports_gathered_filtering
+    """
+    from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
+
+    assert NDBaseModel.supports_gathered_filtering is False
+    assert TrunkVpcHostInterfaceModel.supports_gathered_filtering is True
+
+
+def test_vpc_trunk_host_interface_00740_gathered_filter_properties():
+    """
+    # Summary
+
+    Verify ``gathered_filter_properties`` contains the expected 7 properties.
+
+    ## Test
+
+    - gathered_filter_properties tuple has exactly 7 entries
+    - Each entry matches the expected dot-path
+
+    ## Classes and Methods
+
+    - TrunkVpcHostInterfaceModel.gathered_filter_properties
+    """
+    assert TrunkVpcHostInterfaceModel.gathered_filter_properties == (
+        "switch_ip",
+        "interface_name",
+        "config_data.network_os.policy.admin_state",
+        "config_data.network_os.policy.allowed_vlans",
+        "config_data.network_os.policy.native_vlan",
+        "config_data.network_os.policy.peer1_port_channel_id",
+        "config_data.network_os.policy.peer2_port_channel_id",
+    )
+
+
+def test_vpc_trunk_host_interface_00750_normalize_gathered_filter_lowercase():
+    """
+    # Summary
+
+    Verify ``normalize_gathered_filter`` lowercases vPC interface names
+    (matching the Pydantic ``normalize_interface_name`` validator).
+
+    ## Test
+
+    - ``Vpc500`` normalizes to ``vpc500``
+    - ``VPC600`` normalizes to ``vpc600``
+    - ``vpc700`` is idempotent
+
+    ## Classes and Methods
+
+    - TrunkVpcHostInterfaceModel.normalize_gathered_filter()
+    """
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({"interface_name": "Vpc500"}) == {"interface_name": "vpc500"}
+
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({"interface_name": "VPC600"}) == {"interface_name": "vpc600"}
+
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({"interface_name": "vpc700"}) == {"interface_name": "vpc700"}
+
+
+def test_vpc_trunk_host_interface_00760_normalize_gathered_filter_passthrough():
+    """
+    # Summary
+
+    Verify ``normalize_gathered_filter`` passes through filters without ``interface_name``
+    unchanged.
+
+    ## Test
+
+    - Filter with only switch_ip is returned unchanged
+    - Filter with only policy fields is returned unchanged
+    - Empty filter is returned unchanged
+
+    ## Classes and Methods
+
+    - TrunkVpcHostInterfaceModel.normalize_gathered_filter()
+    """
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({"switch_ip": "10.1.1.1"}) == {"switch_ip": "10.1.1.1"}
+
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({"config_data": {"network_os": {"policy": {"allowed_vlans": "100-200"}}}}) == {
+        "config_data": {"network_os": {"policy": {"allowed_vlans": "100-200"}}}
+    }
+
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({}) == {}
+
+
+def test_vpc_trunk_host_interface_00770_normalize_gathered_filter_edge_cases():
+    """
+    # Summary
+
+    Verify ``normalize_gathered_filter`` handles edge cases for ``interface_name``:
+    ``None``, empty string, and non-string values.
+
+    ## Test
+
+    - interface_name=None is passed through
+    - interface_name="" is passed through
+    - interface_name=123 is passed through
+
+    ## Classes and Methods
+
+    - TrunkVpcHostInterfaceModel.normalize_gathered_filter()
+    """
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({"interface_name": None}) == {"interface_name": None}
+
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({"interface_name": ""}) == {"interface_name": ""}
+
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({"interface_name": 123}) == {"interface_name": 123}
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"allowed_vlans": "4095"},
+        {"native_vlan": 4095},
+        {"peer1_port_channel_id": 0},
+        {"peer2_port_channel_id": 4097},
+    ],
+)
+def test_vpc_trunk_host_interface_00780_invalid_gathered_policy_filter(policy):
+    """Verify invalid supported policy values fail during filter normalization."""
+    with pytest.raises(ValidationError):
+        TrunkVpcHostInterfaceModel.normalize_gathered_filter({"config_data": {"network_os": {"policy": policy}}})
+
+
+def test_vpc_trunk_host_interface_00790_gathered_filter_trims_identifiers():
+    """Verify gathered routing identifiers are normalized before query planning."""
+    assert TrunkVpcHostInterfaceModel.normalize_gathered_filter({"switch_ip": " 192.0.2.10 ", "interface_name": " VPC200 "}) == {
+        "switch_ip": "192.0.2.10",
+        "interface_name": "vpc200",
+    }

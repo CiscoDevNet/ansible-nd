@@ -36,6 +36,9 @@
     - name: Run merged state tests
       ansible.builtin.include_tasks: merged.yaml
 
+    - name: Run gathered state tests
+      ansible.builtin.include_tasks: gathered.yaml
+
     - name: Run replaced state tests
       ansible.builtin.include_tasks: replaced.yaml
 
@@ -47,6 +50,5 @@
 
     - name: Run auto-assign (propose) tests
       ansible.builtin.include_tasks: auto_assign.yaml
-  module_defaults:
-    cisco.nd.nd_fabric_update_group:
-      timeout: 300
+  vars:
+    ansible_command_timeout: 300

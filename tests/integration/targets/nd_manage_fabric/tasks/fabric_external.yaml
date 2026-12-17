@@ -15,19 +15,6 @@
       output_level: '{{ api_key_output_level | default("debug") }}'
 
 #############################################################################
-# CLEANUP - Ensure clean state before tests
-#############################################################################
-- name: Clean up any existing test fabrics before starting tests
-  cisco.nd.nd_manage_fabric_external:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ ext_test_fabric_merged }}"
-      - fabric_name: "{{ ext_test_fabric_replaced }}"
-      - fabric_name: "{{ ext_test_fabric_deleted }}"
-  tags: always
-
-#############################################################################
 # TEST 1: STATE MERGED - Create fabric using merged state
 #############################################################################
 - name: "TEST 1a: Create fabric using state merged (first run)"
@@ -76,7 +63,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -113,6 +99,216 @@
     success_msg: "Fabric successfully updated with state merged"
   tags: [test_merged, test_merged_update]
 
+
+#############################################################################
+# TEST GATHERED: Read-only state and supported filtering
+#############################################################################
+- name: "GATHERED: Read all External Connectivity fabrics"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+  register: ext_gathered_all
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify gather-all output is read-only"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_all is not changed
+      - ext_gathered_all.gathered is defined
+      - ext_gathered_all.gathered | type_debug == "list"
+      - ext_gathered_all.gathered | length > 0
+      - ext_gathered_all.before == []
+      - ext_gathered_all.after == []
+      - ext_gathered_all.diff is not defined
+      - ext_gathered_all.proposed is not defined
+  tags: [test_gathered]
+
+- name: "GATHERED: Select an existing External Connectivity fabric for exact filters"
+  ansible.builtin.set_fact:
+    ext_gathered_fabric_name: "{{ ext_gathered_all.gathered[0].fabric_name }}"
+  tags: [test_gathered]
+
+- name: "GATHERED: Read all fabrics with explicit empty config"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+    config: []
+  register: ext_gathered_empty_config
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify explicit empty config matches omitted config"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_empty_config is not changed
+      - >-
+        ext_gathered_empty_config.gathered | map(attribute='fabric_name') | sort | list
+        == ext_gathered_all.gathered | map(attribute='fabric_name') | sort | list
+  tags: [test_gathered]
+
+- name: "GATHERED: Filter by exact fabric name"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+    config:
+      - fabric_name: "{{ ext_gathered_fabric_name }}"
+  register: ext_gathered_exact
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify exact-name filter"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_exact is not changed
+      - ext_gathered_exact.gathered | length == 1
+      - ext_gathered_exact.gathered[0].fabric_name == ext_gathered_fabric_name
+  tags: [test_gathered]
+
+- name: "GATHERED: Filter with all five supported properties"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+    config:
+      - fabric_name: "{{ ext_gathered_exact.gathered[0].fabric_name }}"
+        license_tier: "{{ ext_gathered_exact.gathered[0].license_tier }}"
+        security_domain: "{{ ext_gathered_exact.gathered[0].security_domain }}"
+        telemetry_collection: "{{ ext_gathered_exact.gathered[0].telemetry_collection }}"
+  register: ext_gathered_all_fields
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify all supported properties use AND semantics"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_all_fields is not changed
+      - ext_gathered_all_fields.gathered | length == 1
+      - ext_gathered_all_fields.gathered[0].fabric_name == ext_gathered_fabric_name
+  tags: [test_gathered]
+
+- name: "GATHERED: Apply overlapping filters"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+    config:
+      - fabric_name: "{{ ext_gathered_fabric_name }}"
+      - fabric_name: "{{ ext_gathered_exact.gathered[0].fabric_name }}"
+        license_tier: "{{ ext_gathered_exact.gathered[0].license_tier }}"
+  register: ext_gathered_overlapping
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify OR semantics and deduplication"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_overlapping is not changed
+      - ext_gathered_overlapping.gathered | length == 1
+      - ext_gathered_overlapping.gathered[0].fabric_name == ext_gathered_fabric_name
+  tags: [test_gathered]
+
+- name: "GATHERED: Bound more than three exact-name queries"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+    config:
+      - fabric_name: "{{ ext_gathered_fabric_name }}"
+      - fabric_name: nonexistent_external_fallback_1
+      - fabric_name: nonexistent_external_fallback_2
+      - fabric_name: nonexistent_external_fallback_3
+  register: ext_gathered_fallback
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify bounded-query fallback preserves the matching OR item"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_fallback is not changed
+      - ext_gathered_fallback.gathered | length == 1
+      - ext_gathered_fallback.gathered[0].fabric_name == ext_gathered_fabric_name
+  tags: [test_gathered]
+
+- name: "GATHERED: Filter by a non-existent fabric name"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+    config:
+      - fabric_name: nonexistent_external_fabric_999
+  register: ext_gathered_no_match
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify no-match filter returns an empty list"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_no_match is not changed
+      - ext_gathered_no_match.gathered == []
+  tags: [test_gathered]
+
+- name: "GATHERED: Reject an empty filter item"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+    config:
+      - {}
+  register: ext_gathered_empty_filter
+  ignore_errors: true
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify empty filter rejection"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_empty_filter is failed
+      - "'must contain at least one filtering criterion' in ext_gathered_empty_filter.msg"
+  tags: [test_gathered]
+
+- name: "GATHERED: Reject an unsupported location filter"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+    config:
+      - location:
+          latitude: 0.0
+          longitude: 0.0
+  register: ext_gathered_unsupported_filter
+  ignore_errors: true
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify unsupported filter rejection"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_unsupported_filter is failed
+      - "'unsupported properties' in ext_gathered_unsupported_filter.msg"
+      - "'location.latitude' in ext_gathered_unsupported_filter.msg"
+      - "'location.longitude' in ext_gathered_unsupported_filter.msg"
+  tags: [test_gathered]
+
+- name: "GATHERED: Reject an invalid supported fabric-name value"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: gathered
+    config:
+      - fabric_name: invalid/name
+  register: ext_gathered_invalid_value
+  ignore_errors: true
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify invalid supported value rejection"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_invalid_value is failed
+      - "'Invalid fabric name' in ext_gathered_invalid_value.msg"
+  tags: [test_gathered]
+
+- name: "GATHERED: Reuse exact gathered output as config in check mode"
+  cisco.nd.nd_manage_fabric_external:
+    <<: *nd_info
+    state: merged
+    config: "{{ ext_gathered_exact.gathered }}"
+  check_mode: true
+  register: ext_gathered_round_trip
+  tags: [test_gathered]
+
+- name: "GATHERED: Verify gathered output round-trips without drift"
+  ansible.builtin.assert:
+    that:
+      - ext_gathered_round_trip is not changed
+      - ext_gathered_round_trip.proposed | length == 1
+      - ext_gathered_round_trip.proposed[0].fabric_name == ext_gathered_fabric_name
+  tags: [test_gathered]
+
 #############################################################################
 # VALIDATION: Query ext_test_fabric_merged and validate expected changes
 #############################################################################
@@ -132,6 +328,7 @@
     status_code:
       - 200
   register: nd_auth_response
+  no_log: true
   tags: [test_merged, test_merged_validation]
   delegate_to: localhost
 
@@ -148,6 +345,7 @@
       - 200
       - 404
   register: ext_merged_fabric_query
+  no_log: true
   tags: [test_merged, test_merged_validation]
   delegate_to: localhost
 
@@ -216,7 +414,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -271,7 +468,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -326,7 +522,6 @@
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -362,6 +557,7 @@
     status_code:
       - 200
   register: nd_auth_response_2
+  no_log: true
   tags: [test_replaced, test_replaced_validation]
   delegate_to: localhost
 
@@ -378,6 +574,7 @@
       - 200
       - 404
   register: ext_replaced_fabric_query
+  no_log: true
   tags: [test_replaced, test_replaced_validation]
   delegate_to: localhost
 
@@ -578,12 +775,11 @@
     <<: *nd_info
     state: merged
     config:
-      - fabric_name: "ext_multi_fabric_1"
+      - fabric_name: "{{ ext_multi_fabric_1 }}"
         location:
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -607,12 +803,11 @@
           dhcp_end_address: ""
           management_gateway: ""
           management_ipv4_prefix: 24
-      - fabric_name: "ext_multi_fabric_2"
+      - fabric_name: "{{ ext_multi_fabric_2 }}"
         location:
           latitude: 37.7749
           longitude: -122.4194
         license_tier: premier
-        alert_suspend: disabled
         security_domain: all
         telemetry_collection: false
         management:
@@ -684,7 +879,7 @@
     that:
       - config_actions_first_run is failed
       - config_actions_first_run is not changed
-      - "'deploy=True requires save=True' in config_actions_first_run.msg"
+      - "'config_actions.deploy=true requires config_actions.save=true' in config_actions_first_run.msg"
     fail_msg: "Invalid config_actions did not fail before mutation on the first run"
     success_msg: "Invalid config_actions failed before mutation without changing the fabric"
   tags: [test_config_actions]
@@ -708,7 +903,7 @@
     that:
       - config_actions_second_run is failed
       - config_actions_second_run is not changed
-      - "'deploy=True requires save=True' in config_actions_second_run.msg"
+      - "'config_actions.deploy=true requires config_actions.save=true' in config_actions_second_run.msg"
     fail_msg: "Invalid config_actions was skipped on the idempotent no-drift second run"
     success_msg: "Invalid config_actions fails consistently regardless of drift"
   tags: [test_config_actions]
@@ -729,31 +924,6 @@
     fail_msg: "interface_statistics_load_interval was mutated by an invalid config_actions run"
     success_msg: "interface_statistics_load_interval remained 10 - invalid config_actions never mutated ND"
   tags: [test_config_actions]
-
-- name: "TEST 4 CLEANUP: Delete config_actions test fabric"
-  cisco.nd.nd_manage_fabric_external:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ ext_test_fabric_config_actions }}"
-  ignore_errors: true
-  tags: [test_config_actions, cleanup, always]
-
-#############################################################################
-# FINAL CLEANUP - Clean up all test fabrics
-#############################################################################
-- name: "CLEANUP: Delete all test fabrics"
-  cisco.nd.nd_manage_fabric_external:
-    <<: *nd_info
-    state: deleted
-    config:
-      - fabric_name: "{{ ext_test_fabric_merged }}"
-      - fabric_name: "{{ ext_test_fabric_replaced }}"
-      - fabric_name: "{{ ext_test_fabric_deleted }}"
-      - fabric_name: "ext_multi_fabric_1"
-      - fabric_name: "ext_multi_fabric_2"
-  ignore_errors: true
-  tags: [cleanup, always]
 
 #############################################################################
 # TEST SUMMARY
@@ -792,4 +962,4 @@
       - Idempotency: All operations are idempotent when run multiple times
       - Difference: Merged preserves existing config, replaced overwrites completely
       ========================================
-  tags: [summary, always]
+  tags: [summary]

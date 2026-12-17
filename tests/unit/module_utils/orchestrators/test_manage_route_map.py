@@ -295,12 +295,15 @@ def test_manage_route_map_orchestrator_00215() -> None:
     """
     # Summary
 
-    Verify create_bulk tolerates non-failure per-item 207 statuses.
+    Verify create_bulk raises on a 207 whose per-item statuses are not exact `success`. This test originally pinned the
+    denylist behavior (soft/empty/omitted statuses tolerated); inverted for the 207 exact-success allowlist (issue #397,
+    PR #403 review): on a 207 only an exact `success` is trusted, so `accepted`, empty, and omitted statuses all classify
+    as failure and the error names every non-success item.
 
     ## Classes and Methods
 
     - ManageRouteMapOrchestrator.create_bulk()
-    - ManageRouteMapOrchestrator._raise_on_bulk_errors()
+    - NdV1Strategy.is_success()
     """
     model = _route_map_model("RM_CREATE_ONE")
 
@@ -320,7 +323,8 @@ def test_manage_route_map_orchestrator_00215() -> None:
     rest_send = _build_rest_send(ResponseGenerator(responses()))
     instance = ManageRouteMapOrchestrator(rest_send=rest_send)
 
-    with does_not_raise():
+    match = r"Bulk create failed.*RM_CREATE_ONE: queued.*RM_CREATE_TWO: no status.*RM_CREATE_THREE: status omitted"
+    with pytest.raises(Exception, match=match):
         instance.create_bulk([model])
 
 
@@ -333,7 +337,7 @@ def test_manage_route_map_orchestrator_00220() -> None:
     ## Classes and Methods
 
     - ManageRouteMapOrchestrator.create_bulk()
-    - ManageRouteMapOrchestrator._raise_on_bulk_errors()
+    - NdV1Strategy.is_success()
     """
     model = _route_map_model("RM_EXISTS")
 
@@ -345,7 +349,7 @@ def test_manage_route_map_orchestrator_00220() -> None:
     rest_send = _build_rest_send(ResponseGenerator(responses()))
     instance = ManageRouteMapOrchestrator(rest_send=rest_send)
 
-    with pytest.raises(Exception, match=r"Bulk create failed: Route map bulk create failed for RM_EXISTS: failed: Route map already exists\."):
+    with pytest.raises(Exception, match=r"Bulk create failed.*ND Error: RM_EXISTS: Route map already exists\."):
         instance.create_bulk([model])
 
 
@@ -488,7 +492,7 @@ def test_manage_route_map_orchestrator_00420() -> None:
     ## Classes and Methods
 
     - ManageRouteMapOrchestrator.delete_bulk()
-    - ManageRouteMapOrchestrator._raise_on_bulk_errors()
+    - NdV1Strategy.is_success()
     """
     model = RouteMapModel.from_config({"name": "RM_MISSING"})
 
@@ -498,7 +502,7 @@ def test_manage_route_map_orchestrator_00420() -> None:
     rest_send = _build_rest_send(ResponseGenerator(responses()))
     instance = ManageRouteMapOrchestrator(rest_send=rest_send)
 
-    with pytest.raises(Exception, match=r"Bulk delete failed: Route map bulk delete failed for RM_MISSING: failed: Route map not found\."):
+    with pytest.raises(Exception, match=r"Bulk delete failed.*ND Error: RM_MISSING: Route map not found\."):
         instance.delete_bulk([model])
 
 
@@ -532,3 +536,155 @@ def test_manage_route_map_orchestrator_00500() -> None:
 
     instance.delete_bulk([model])
     assert rest_send.path == "/api/v1/manage/fabrics/SITE1/routeMapActions/remove?clusterName=CLUSTER-1"
+
+
+# =============================================================================
+# Gathered-state filtering
+# =============================================================================
+
+
+def test_manage_route_map_orchestrator_00600() -> None:
+    """Verify route-map name matching remains local for tenant safety."""
+    assert ManageRouteMapOrchestrator.supports_gathered_server_filtering is False
+
+
+def test_manage_route_map_orchestrator_00610() -> None:
+    """Verify gathered kwargs cannot narrow the tenant-qualified collection."""
+    route_map = _route_map_model("Test").to_payload()
+
+    def responses():
+        yield _response({"routeMaps": [route_map]})
+
+    rest_send = _build_rest_send(
+        ResponseGenerator(responses()),
+        cluster_name="CLUSTER-1",
+    )
+    instance = ManageRouteMapOrchestrator(rest_send=rest_send)
+
+    result = instance.query_all(gathered_filters=[{"name": "Test"}])
+
+    assert result == [route_map]
+    assert rest_send.path == "/api/v1/manage/fabrics/SITE1/routeMaps?clusterName=CLUSTER-1&max=100&offset=0"
+
+
+def test_manage_route_map_orchestrator_00620(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify multiple gathered names still use one complete collection scan."""
+    first = _route_map_model("Test").to_payload()
+    second = _route_map_model("Other").to_payload()
+    expressions = []
+
+    def responses():
+        yield _response()
+
+    rest_send = _build_rest_send(ResponseGenerator(responses()))
+    instance = ManageRouteMapOrchestrator(rest_send=rest_send)
+
+    def fake_query(
+        self,
+        expression: str | None = None,
+    ) -> list[dict]:
+        expressions.append(expression)
+        return [first, second]
+
+    monkeypatch.setattr(
+        ManageRouteMapOrchestrator,
+        "_query_all_for_management_states",
+        fake_query,
+    )
+
+    result = instance.query_all(
+        gathered_filters=[
+            {"name": "Test"},
+            {"name": "Other"},
+        ]
+    )
+
+    assert expressions == [None]
+    assert result == [first, second]
+
+
+def test_manage_route_map_orchestrator_00630(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify gathered with omitted/empty config uses an unfiltered query."""
+    route_map = _route_map_model("Test").to_payload()
+    expressions = []
+
+    def responses():
+        yield _response()
+
+    rest_send = _build_rest_send(ResponseGenerator(responses()))
+    instance = ManageRouteMapOrchestrator(rest_send=rest_send)
+
+    def fake_query(
+        self,
+        expression: str | None = None,
+    ) -> list[dict]:
+        expressions.append(expression)
+        return [route_map]
+
+    monkeypatch.setattr(
+        ManageRouteMapOrchestrator,
+        "_query_all_for_management_states",
+        fake_query,
+    )
+
+    result = instance.query_all(gathered_filters=[])
+
+    assert expressions == [None]
+    assert result == [route_map]
+
+
+def test_manage_route_map_orchestrator_00640(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify one unsafe expression collapses the request set to one full scan."""
+    first = _route_map_model("Test").to_payload()
+    second = _route_map_model("RM-Gathered-Test").to_payload()
+    expressions = []
+
+    def responses():
+        yield _response()
+
+    rest_send = _build_rest_send(ResponseGenerator(responses()))
+    instance = ManageRouteMapOrchestrator(rest_send=rest_send)
+
+    def fake_query(
+        self,
+        expression: str | None = None,
+    ) -> list[dict]:
+        expressions.append(expression)
+        return [first, second]
+
+    monkeypatch.setattr(
+        ManageRouteMapOrchestrator,
+        "_query_all_for_management_states",
+        fake_query,
+    )
+
+    result = instance.query_all(
+        gathered_filters=[
+            {"name": "Test"},
+            {"name": "RM-Gathered-Test"},
+        ]
+    )
+
+    assert expressions == [None]
+    assert result == [first, second]
+
+
+def test_manage_route_map_pagination_limit_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify reaching the page cap cannot return an incomplete route-map inventory."""
+    monkeypatch.setattr(ManageRouteMapOrchestrator, "query_all_page_size", 1)
+    monkeypatch.setattr(ManageRouteMapOrchestrator, "query_all_max_pages", 1)
+    route_map = _route_map_model("Test").to_payload()
+
+    def responses():
+        yield _response({"routeMaps": [route_map]})
+
+    instance = ManageRouteMapOrchestrator(rest_send=_build_rest_send(ResponseGenerator(responses())))
+
+    with pytest.raises(Exception, match="Pagination limit reached"):
+        instance.query_all()

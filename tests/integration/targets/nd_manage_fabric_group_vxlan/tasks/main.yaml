@@ -1,0 +1,58 @@
+---
+# Test code for the nd_manage_fabric_group_vxlan module
+# Copyright: (c) 2026, Matt Tarkington (@mtarking)
+
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+- name: Generate a collision-resistant fabric integration run identifier
+  ansible.builtin.set_fact:
+    nd_fabric_test_run_id: "{{ lookup('ansible.builtin.password', '/dev/null', length=10, chars=['ascii_lowercase', 'digits']) }}"
+  when: nd_fabric_test_run_id is not defined
+  tags: [always]
+
+- name: Run VXLAN fabric group integration scenarios
+  vars:
+    ansible_network_os: nd_fabric_test_guard
+  block:
+    - name: Test that we have a Nexus Dashboard host, username and password
+      ansible.builtin.fail:
+        msg: 'Please define the following variables: ansible_host, ansible_user and ansible_password.'
+      when: ansible_host is not defined or ansible_user is not defined or ansible_password is not defined
+      tags: [always]
+
+    - name: Reset the persistent connection before starting the guarded run
+      ansible.builtin.meta: reset_connection
+      tags: [always]
+
+    - name: Reserve absent VXLAN fabric group names for this run
+      ansible.legacy.nd_fabric_test_guard:
+        operation: begin
+        fabrics: >-
+          {{
+            {
+              fg_vxlan_test_merged: 'vxlan',
+              fg_vxlan_test_replaced: 'vxlan',
+              fg_vxlan_multi_1: 'vxlan',
+              fg_vxlan_multi_2: 'vxlan'
+            }
+          }}
+      register: nd_fabric_group_guard_run
+      tags: [always]
+
+    - name: Exercise the module through the guarded connection
+      ansible.builtin.include_tasks: scenarios.yaml
+      when: nd_fabric_group_guard_run.run_token is defined
+      tags: [always]
+  always:
+    - name: Finish the guarded run and close its connection
+      block:
+        - name: Remove and verify only fabric groups created by this run
+          ansible.legacy.nd_fabric_test_guard:
+            operation: finish
+            run_token: "{{ nd_fabric_group_guard_run.run_token }}"
+          when: nd_fabric_group_guard_run.run_token is defined
+          tags: [cleanup, always]
+      always:
+        - name: Reset the persistent connection after the guarded run
+          ansible.builtin.meta: reset_connection
+          tags: [always]

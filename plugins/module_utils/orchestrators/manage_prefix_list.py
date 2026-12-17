@@ -32,11 +32,6 @@ from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types impor
 _QUERY_PAGE_SIZE = 100
 _SCOPED_QUERY_MAX_IDENTIFIERS = 8
 
-# Per-item ``status`` values in a 207 Multi-Status body that count as a failure. Anything else --
-# ``success``, missing, empty, or future progress tokens -- is tolerated so informational rows do
-# not surface as spurious errors. Mirrors the maintenance_mode orchestrator's denylist approach.
-_FAILURE_STATUSES = frozenset({"failed", "failure", "error"})
-
 # Single source of truth for everything that differs between the two address families: the endpoint
 # classes plus the camelCase wrapper keys used in request/response bodies. Centralising this here
 # keeps every CRUD/bulk method address-family agnostic (no scattered ``"ipv4..." if v == "ipv4"``).
@@ -83,10 +78,10 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
     - IPv6 bulk delete: ``POST /fabrics/{fabricName}/ipv6PrefixListActions/remove``
       with ``{"ipv6PrefixListNames": [...]}``.
 
-    Because the controller answers these bulk calls with 207 (which ``ResponseHandler``
-    treats as transport success), every bulk response body is inspected per item; any
-    entry whose ``status`` is in ``_FAILURE_STATUSES`` raises with the offending prefix
-    list names, so partial failures are not silently reported as success.
+    The controller answers these bulk calls with 207 Multi-Status even when some items
+    fail; ``NdV1Strategy`` inspects the per-item ``results`` array and marks the request
+    failed on any failing item, so partial failures surface as errors from ``_request``
+    rather than being silently reported as success.
 
     ``query_all`` fetches both IPv4 and IPv6 prefix lists and injects the
     ``ipVersion`` key into each raw API response dict so ``PrefixListModel``
@@ -104,6 +99,7 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
 
     supports_bulk_create: ClassVar[bool] = True
     supports_bulk_delete: ClassVar[bool] = True
+    query_all_max_pages: ClassVar[int] = 100
 
     # Required by NDBaseOrchestrator, but every operation is overridden below to route by
     # ``ip_version`` via ``_VERSION_CONFIG``. These defaults only satisfy the base contract;
@@ -116,6 +112,8 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
 
     create_bulk_endpoint: type[NDEndpointBaseModel] = EpManageIpv4PrefixListsPost
     delete_bulk_endpoint: type[NDEndpointBaseModel] = EpManageIpv4PrefixListsBulkDelete
+
+    supports_gathered_server_filtering: ClassVar[bool] = True
 
     @property
     def fabric_name(self) -> str:
@@ -259,13 +257,17 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
             return remaining > 0
         return page_count == _QUERY_PAGE_SIZE
 
-    def _query_all_for_version(self, version: str) -> list[dict[str, Any]]:
-        """Fetch all prefix lists for one address family using explicit offset/max pagination."""
+    def _query_all_for_version(self, version: str, expression: str | None = None) -> list[dict[str, Any]]:
+        """Fetch all prefix lists for one address family, optionally filtered by Lucene expression."""
         config = self._config_for_version(version)
         results: list[dict[str, Any]] = []
         offset = 0
-        while True:
+        for _page_number in range(self.query_all_max_pages):
             api_endpoint = self._configure_endpoint(config["list"](), max_records=_QUERY_PAGE_SIZE, offset=offset)
+            if expression is not None:
+                lucene_params = getattr(api_endpoint, "lucene_params", None)
+                if lucene_params is not None:
+                    lucene_params.filter = expression
             raw = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
             if not raw:
                 break
@@ -276,50 +278,25 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
             if not self._has_next_page(raw, len(page), offset):
                 break
             offset += len(page)
+        else:
+            raise RuntimeError(
+                f"Pagination limit reached ({self.query_all_max_pages} pages, " f"{len(results)} {version} prefix lists collected). Results may be incomplete."
+            )
         return results
 
-    @staticmethod
-    def _raise_on_207_failures(result: Any, operation: str) -> None:
-        """
-        Inspect a 207 Multi-Status bulk response body. If any per-item ``status`` is in
-        ``_FAILURE_STATUSES``, raise with the offending prefix list names and messages so partial
-        failures are not silently swallowed (the controller returns 207 even when some items fail).
-        """
-        if not isinstance(result, dict):
-            return
-        items = result.get("results")
-        if not isinstance(items, list) or not items:
-            return
-        failures: list[str] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            status = str(item.get("status") or "").lower()
-            if status not in _FAILURE_STATUSES:
-                continue
-            name = item.get("name") or "?"
-            message = item.get("message") or "unknown error"
-            failures.append(f"{name}: {message}")
-        if failures:
-            raise Exception(f"prefix list {operation} reported per-item failures: {'; '.join(failures)}")
-
     def _bulk_create_for_version(self, version: str, items: list[PrefixListModel]) -> ResponseType:
-        """Send a single bulk-create request for all items of the given ip_version and check the 207 body."""
+        """Send a single bulk-create request for all items of the given ip_version."""
         config = self._config_for_version(version)
         api_endpoint = self._configure_endpoint(config["post"]())
         payload = {config["list_key"]: [item.to_payload() for item in items]}
-        result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload, operation_type=OperationType.CREATE)
-        self._raise_on_207_failures(result, "create")
-        return result
+        return self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload, operation_type=OperationType.CREATE)
 
     def _bulk_delete_for_version(self, version: str, names: list[str]) -> ResponseType:
-        """Send a single bulk-delete request for the given prefix list names and check the 207 body."""
+        """Send a single bulk-delete request for the given prefix list names."""
         config = self._config_for_version(version)
         api_endpoint = self._configure_endpoint(config["bulk_delete"]())
         payload = {config["names_key"]: names}
-        result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload, operation_type=OperationType.DELETE)
-        self._raise_on_207_failures(result, "delete")
-        return result
+        return self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload, operation_type=OperationType.DELETE)
 
     def create(self, model_instance: PrefixListModel, **kwargs) -> ResponseType:
         """Create a single prefix list via the bulk endpoint."""
@@ -365,14 +342,21 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
         except Exception as e:
             raise Exception(f"Query failed for {model_instance.get_identifier_value()}: {e}") from e
 
-    def query_all(self) -> ResponseType:
+    def query_all(self, model_instance=None, gathered_filters=None, **kwargs) -> ResponseType:
         """
         Fetch all IPv4 and IPv6 prefix lists and combine them into a single list.
 
         The ``ipVersion`` key is injected into each raw response dict so that
         ``PrefixListModel.from_response()`` can populate the ``ip_version`` field.
+
+        When ``gathered_filters`` is not None (gathered state), skips config
+        validation and scoped-query optimization, fetching all prefix lists
+        unconditionally for read-only consumption.
         """
         try:
+            if gathered_filters is not None:
+                return self._query_all_for_gathered(gathered_filters)
+
             PrefixListModel.validate_config_for_state(self._raw_items_from_params(self.rest_send.params), self.rest_send.params.get("state", ""))
 
             proposed_identifiers = self._proposed_identifiers()
@@ -385,6 +369,42 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
             return results
         except Exception as e:
             raise Exception(f"Query all failed: {e}") from e
+
+    def _query_all_for_gathered(self, gathered_filters=None) -> ResponseType:
+        """
+        Fetch prefix lists for gathered state, optionally filtered by ip_version, name, and tenant_name.
+
+        Filters by ip_version skip querying an unneeded address family when every
+        filter item is explicitly scoped. Name and tenant_name matching remain
+        local because a tenant-scoped API name is qualified as ``tenant~name`` on
+        the wire but is normalized to a bare name in gathered output.
+        """
+        filter_items = gathered_filters or [{}]
+        versions_to_query = self._gathered_versions(filter_items)
+
+        results = []
+        seen: set[tuple[str, str | None, str]] = set()
+
+        for version in versions_to_query:
+            for item in self._query_all_for_version(version):
+                self._append_unique(item, version, seen, results)
+
+        return results
+
+    def _gathered_versions(self, filter_items: list[dict]) -> tuple[str, ...]:
+        """Determine which address families to query based on ip_version filters."""
+        if any(not item.get("ip_version") for item in filter_items):
+            return tuple(_VERSION_CONFIG)
+        versions = {item["ip_version"] for item in filter_items}
+        return tuple(v for v in _VERSION_CONFIG if v in versions)
+
+    @staticmethod
+    def _append_unique(item: dict, version: str, seen: set, results: list) -> None:
+        """Deduplicate gathered results by (version, tenantName, name)."""
+        ident = (version, item.get("tenantName"), item.get("name"))
+        if ident not in seen:
+            seen.add(ident)
+            results.append(item)
 
     def create_bulk(self, model_instances: list[PrefixListModel], **kwargs) -> ResponseType:
         """

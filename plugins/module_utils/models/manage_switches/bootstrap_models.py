@@ -31,7 +31,6 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.en
 )
 from ansible_collections.cisco.nd.plugins.module_utils.common.validators import (
     require_hostname,
-    require_ip_address,
     validate_cidr_optional,
     validate_ip_address,
 )
@@ -46,6 +45,7 @@ class BootstrapBaseData(NDNestedModel):
     identifiers: ClassVar[list[str]] = []
     gateway_ip_mask: str | None = Field(default=None, alias="gatewayIpMask", description="Gateway IP address with mask")
     models: list[str] | None = Field(default=None, description="Supported models for switch")
+    breakout: str | None = Field(default=None, description="NX-OS breakout commands used during bootstrap")
 
     @field_validator("gateway_ip_mask", mode="before")
     @classmethod
@@ -55,7 +55,7 @@ class BootstrapBaseData(NDNestedModel):
 
 class BootstrapBaseModel(NDBaseModel):
     """
-    Common hardware and policy properties shared across bootstrap, pre-provision, and RMA operations.
+    Common hardware properties shared across bootstrap, pre-provision, and RMA operations.
     """
 
     identifiers: ClassVar[list[str]] = []
@@ -67,10 +67,10 @@ class BootstrapBaseModel(NDBaseModel):
         alias="softwareVersion",
         description="Software version of the bootstrap switch",
     )
-    image_policy: str | None = Field(
+    software_image: str | None = Field(
         default=None,
-        alias="imagePolicy",
-        description="Image policy associated with the switch during bootstrap",
+        alias="softwareImage",
+        description="Software image file for the bootstrap switch",
     )
     switch_role: SwitchRole | None = Field(default=None, alias="switchRole")
     data: BootstrapBaseData | None = Field(default=None, description="Additional bootstrap data")
@@ -122,7 +122,16 @@ class BootstrapCredentialModel(NDBaseModel):
 
     @model_validator(mode="after")
     def validate_credentials(self) -> "BootstrapCredentialModel":
-        """Validate credential configuration logic."""
+        """
+        # Summary
+
+        Validate bootstrap credential configuration.
+
+        ## Raises
+
+        - `ValueError`: Raised when new local credentials are incomplete, or when
+            CyberArk credentials omit the required credential-store key.
+        """
         if self.use_new_credentials:
             if self.remote_credential_store == RemoteCredentialStore.CYBERARK:
                 if not self.remote_credential_store_key:
@@ -198,12 +207,22 @@ class BootstrapImportSwitchModel(NDBaseModel):
         alias="softwareVersion",
         description="Software version of the bootstrap switch",
     )
+    software_image: str | None = Field(
+        default=None,
+        alias="softwareImage",
+        description="Software image file for the bootstrap switch",
+    )
     hostname: str = Field(description="Hostname of the bootstrap switch")
     ip: str = Field(description="IP address of the bootstrap switch")
     password: str = Field(description="Switch password to be set during bootstrap for admin user")
     discovery_auth_protocol: SnmpV3AuthProtocol = Field(alias="discoveryAuthProtocol")
     discovery_username: str | None = Field(default=None, alias="discoveryUsername")
     discovery_password: str | None = Field(default=None, alias="discoveryPassword")
+    use_credential_for_write: bool | None = Field(
+        default=None,
+        alias="useCredentialForWrite",
+        description="Use the discovery credential for LAN access and configuration deployment",
+    )
     remote_credential_store: RemoteCredentialStore = Field(
         default=RemoteCredentialStore.LOCAL,
         alias="remoteCredentialStore",
@@ -228,24 +247,24 @@ class BootstrapImportSwitchModel(NDBaseModel):
         alias="publicKey",
         description="SSH public key from bootstrap GET API",
     )
-    re_add: bool = Field(
+    dhcp_bootstrap_ip: str | None = Field(
+        default=None,
+        alias="dhcpBootstrapIp",
+        description="Used for device day-0 bring-up when using inband reachability",
+    )
+    seed_switch: bool = Field(
         default=False,
-        alias="reAdd",
-        description="Whether to re-add an already-seen switch",
+        alias="seedSwitch",
+        description="Use as seed switch",
     )
     in_inventory: bool = Field(default=False, alias="inInventory")
-    image_policy: str | None = Field(
-        default=None,
-        alias="imagePolicy",
-        description="Image policy associated with the switch during bootstrap",
-    )
     switch_role: SwitchRole | None = Field(default=None, alias="switchRole")
     gateway_ip_mask: str | None = Field(default=None, alias="gatewayIpMask", description="Gateway IP address with mask")
 
-    @field_validator("ip", mode="before")
+    @field_validator("ip", "dhcp_bootstrap_ip", mode="before")
     @classmethod
-    def validate_ip_field(cls, v: str) -> str:
-        return require_ip_address(v)
+    def validate_ip_field(cls, v: str | None) -> str | None:
+        return validate_ip_address(v)
 
     @field_validator("hostname", mode="before")
     @classmethod
