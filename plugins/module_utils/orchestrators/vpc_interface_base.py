@@ -1260,7 +1260,7 @@ class VpcInterfaceBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         for switch_ip, (switch_id, expressions) in self._build_gathered_query_plan(gathered_filters).items():
             for expression in expressions:
                 for interface in self._query_interfaces_with_lucene(switch_id, expression):
-                    if interface.get("interfaceType") != "vpc" or self._policy_type(interface) not in managed_types:
+                    if interface.get("interfaceType") != "vpc" or self._policy_type_of(interface) not in managed_types:
                         continue
 
                     name = interface.get("interfaceName")
