@@ -1254,7 +1254,9 @@ def test_manage_prefix_list_00340_pagination_limit_fails_closed(monkeypatch) -> 
 
 
 def test_final_prefix_read_rejects_contradictory_pagination_counts():
-    responses = iter([{"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {"ipv4PrefixLists": [{"name": "A"}], "meta": {"counts": {"total": 1, "remaining": 1}}}}])
+    responses = iter(
+        [{"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {"ipv4PrefixLists": [{"name": "A", "entries": []}], "meta": {"counts": {"total": 1, "remaining": 1}}}}]
+    )
     transport = _build_rest_send(ResponseGenerator(responses), state="overridden")
     orchestrator = ManagePrefixListOrchestrator(rest_send=transport)
 
@@ -1269,3 +1271,95 @@ def test_final_prefix_read_distinguishes_missing_inventory_from_empty_inventory(
 
     with pytest.raises(RuntimeError, match="Malformed ipv4 prefix-list readback"):
         orchestrator.query_final_state()
+
+
+@pytest.mark.parametrize("state", ["merged", "overridden"])
+@pytest.mark.parametrize("row", [{"name": "A"}, {"name": "A", "entries": None}])
+def test_final_prefix_read_rejects_rows_without_explicit_rules(state, row):
+    data = row if state == "merged" else {"ipv4PrefixLists": [row], "meta": {"counts": {"total": 1, "remaining": 0}}}
+    replies = _prefix_read_replies(data, {"ipv6PrefixLists": []})
+    config = [{"ip_version": "ipv4", "name": "A"}]
+    instance = ManagePrefixListOrchestrator(rest_send=_build_rest_send(replies, config=config, state=state))
+
+    with pytest.raises(RuntimeError, match="entries"):
+        instance.query_final_state()
+
+
+@pytest.mark.parametrize(
+    ("status", "row", "expected"),
+    [
+        (200, {"name": "TENANT~A", "tenantName": "TENANT", "entries": []}, ("ipv4", "TENANT", "A")),
+        (404, {"message": "not found"}, None),
+    ],
+)
+def test_scoped_final_prefix_read_accepts_explicit_empty_rules_or_absence(status, row, expected):
+    config = [{"ip_version": "ipv4", "tenant_name": "TENANT", "name": "A"}]
+    replies = ResponseGenerator(iter([{"RETURN_CODE": status, "MESSAGE": "GET result", "DATA": row}]))
+    instance = ManagePrefixListOrchestrator(rest_send=_build_rest_send(replies, config=config, state="deleted"))
+
+    records = instance.query_final_state()
+    assert [PrefixListModel.from_response(record).get_identifier_value() for record in records] == ([expected] if expected else [])
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"name": "B", "tenantName": "TENANT", "entries": []},
+        {"name": "A", "tenantName": "OTHER", "entries": []},
+    ],
+)
+def test_scoped_final_prefix_read_rejects_wrong_identity(row):
+    config = [{"ip_version": "ipv4", "tenant_name": "TENANT", "name": "A"}]
+    instance = ManagePrefixListOrchestrator(rest_send=_build_rest_send(_prefix_read_replies(row), config=config, state="merged"))
+
+    with pytest.raises(RuntimeError, match="identity"):
+        instance.query_final_state()
+
+
+def _prefix_read_replies(*pages):
+    return ResponseGenerator(iter({"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": page} for page in pages))
+
+
+@pytest.mark.parametrize(
+    ("meta", "error"),
+    [
+        ({"counts": {"total": 1, "remaining": 0}, "links": {"next": "?offset=1"}}, "conflicts with"),
+        ({"counts": {"total": 2, "remaining": 1}, "links": {"next": None}}, "conflicts with"),
+        ({"links": {"next": "?offset=2"}}, "offset"),
+        ({"links": {"next": "?offset=0&offset=1"}}, "offset"),
+    ],
+)
+def test_final_prefix_read_rejects_inconsistent_next_link(meta, error):
+    replies = _prefix_read_replies({"ipv4PrefixLists": [{"name": "A", "entries": []}], "meta": meta}, {"ipv6PrefixLists": []})
+    instance = ManagePrefixListOrchestrator(rest_send=_build_rest_send(replies, state="overridden"))
+
+    with pytest.raises(RuntimeError, match=error):
+        instance.query_final_state()
+
+
+def test_final_prefix_read_follows_links_only_to_explicit_end():
+    replies = _prefix_read_replies(
+        {"ipv4PrefixLists": [{"name": "A", "entries": []}], "meta": {"links": {"next": "/api/v1/manage/fabrics/SITE1/ipv4PrefixLists?offset=1"}}},
+        {"ipv4PrefixLists": [{"name": "B", "entries": []}], "meta": {"links": {"next": None}}},
+        {"ipv6PrefixLists": [], "meta": {"counts": {"total": 0, "remaining": 0}}},
+    )
+    transport = _build_rest_send(replies, state="overridden")
+    instance = ManagePrefixListOrchestrator(rest_send=transport)
+
+    assert [record["name"] for record in instance.query_final_state()] == ["A", "B"]
+    assert transport.response_count == 3
+
+
+@pytest.mark.parametrize("state", ["merged", "overridden"])
+@pytest.mark.parametrize("missing", ["sequenceNumber", "action", "prefix"])
+def test_final_prefix_read_rejects_incomplete_nested_entry(state, missing):
+    entry = {"sequenceNumber": 10, "action": "deny", "prefix": "192.0.2.0/24"}
+    del entry[missing]
+    row = {"name": "A", "entries": [entry]}
+    data = row if state == "merged" else {"ipv4PrefixLists": [row], "meta": {"counts": {"total": 1, "remaining": 0}}}
+    replies = _prefix_read_replies(data, {"ipv6PrefixLists": []})
+    config = [{"ip_version": "ipv4", "name": "A"}]
+    instance = ManagePrefixListOrchestrator(rest_send=_build_rest_send(replies, config=config, state=state))
+
+    with pytest.raises(RuntimeError, match="sequenceNumber, action and prefix"):
+        instance.query_final_state()

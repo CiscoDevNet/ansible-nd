@@ -228,7 +228,8 @@ def test_service_refreshes_after_deploy_only_change(monkeypatch, read_failed):
         order.append("deploy")
         return {"changed": True, "deployment_needed": True}
 
-    def read():
+    def read(*, verify_post_delete):
+        assert verify_post_delete is True
         order.append("read")
         if read_failed:
             raise RuntimeError("list query failed")

@@ -511,6 +511,8 @@ def _enrich_pairs_from_direct_vpc(
     pairs: list[dict[str, Any]],
     timeout: int | None = None,
     require_complete_details: bool = False,
+    *,
+    require_direct_mode: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Enrich pair fields from per-switch /vpcPair endpoint when available.
@@ -527,6 +529,8 @@ def _enrich_pairs_from_direct_vpc(
         timeout: Per-switch query timeout in seconds
         require_complete_details: Require explicit list details, including null
             for known absence, before accepting an unavailable detail read.
+        require_direct_mode: Require both pair identifiers and a boolean mode
+            from the direct endpoint for a final post-delete observation.
 
     Returns:
         List of enriched pair dicts with updated field values from direct queries.
@@ -561,7 +565,7 @@ def _enrich_pairs_from_direct_vpc(
             direct_switch_id = direct_vpc.get(VpcFieldNames.SWITCH_ID)
             direct_fabric = direct_vpc.get("fabricName")
             if (
-                (direct_switch_id is not None and direct_switch_id != switch_id)
+                ((require_direct_mode or direct_switch_id is not None) and direct_switch_id != switch_id)
                 or (direct_fabric is not None and direct_fabric != fabric_name)
                 or peer_switch_id != enriched.get(VpcFieldNames.PEER_SWITCH_ID)
             ):
@@ -585,7 +589,8 @@ def _enrich_pairs_from_direct_vpc(
                 enriched[VpcFieldNames.VPC_PAIR_DETAILS] = direct_vpc.get(VpcFieldNames.VPC_PAIR_DETAILS)
 
         missing_fields = []
-        if not isinstance(enriched.get(VpcFieldNames.USE_VIRTUAL_PEER_LINK), bool):
+        mode_source = (direct_vpc or {}) if require_direct_mode else enriched
+        if not isinstance(mode_source.get(VpcFieldNames.USE_VIRTUAL_PEER_LINK), bool):
             missing_fields.append(VpcFieldNames.USE_VIRTUAL_PEER_LINK)
         if require_complete_details and not direct_vpc and VpcFieldNames.VPC_PAIR_DETAILS not in enriched:
             missing_fields.append(VpcFieldNames.VPC_PAIR_DETAILS)
@@ -987,7 +992,7 @@ def normalize_vpc_playbook_switch_identifiers(
     return preloaded_fabric_switches
 
 
-def custom_vpc_query_all(nrm: Any) -> list[dict[str, Any]]:
+def custom_vpc_query_all(nrm: Any, *, verify_post_delete: bool = False) -> list[dict[str, Any]]:
     """
     Query existing VPC pairs with state-aware enrichment.
 
@@ -1001,6 +1006,7 @@ def custom_vpc_query_all(nrm: Any) -> list[dict[str, Any]]:
 
     Args:
         nrm: VpcPairStateMachine or query context with .module attribute
+        verify_post_delete: Read matching details for pairs still listed after unpair.
 
     Returns:
         List of existing pair dicts for NDConfigCollection initialization.
@@ -1073,10 +1079,13 @@ def custom_vpc_query_all(nrm: Any) -> list[dict[str, Any]]:
                 raise VpcPairResourceError(msg="Cannot read complete intended vPC pairs.", fabric=fabric_name) from list_error
             nrm.module.warn(f"VPC pairs list query failed for fabric {fabric_name}: " f"{str(list_error).splitlines()[0]}.")
 
-        if state == "deleted" and nrm.module.params.get("_post_apply_refresh"):
+        if state == "deleted" and (verify_post_delete or nrm.module.params.get("_post_apply_refresh")):
             if not list_query_succeeded:
                 raise VpcPairResourceError(msg="Post-delete refresh could not query the vPC pair list.", fabric=fabric_name)
-            return _set_lightweight_context(_filter_vpc_pairs_by_requested_config(have, config))
+            remaining_pairs = _filter_vpc_pairs_by_requested_config(have, config)
+            if verify_post_delete:
+                remaining_pairs = _enrich_pairs_from_direct_vpc(nd_v2, fabric_name, remaining_pairs, require_direct_mode=True)
+            return _set_lightweight_context(remaining_pairs)
 
         # Lightweight path for gathered and explicit-pair delete workflows.
         if state in ("gathered", "deleted"):

@@ -163,11 +163,15 @@ class VpcPairStateMachine(NDStateMachine):
 
         verify_attempts = get_verify_iterations(self.module)
         refresh_errors: list[str] = []
+        refresh_delete_targets = state == "deleted" and for_deploy
         for attempt in range(1, verify_attempts + 1):
-            if state == "deleted":
+            if refresh_delete_targets:
                 self.module.params["_post_apply_refresh"] = True
             try:
-                response_data = self.model_orchestrator.query_all()
+                if state == "deleted" and not for_deploy:
+                    response_data = self.model_orchestrator.query_all(verify_post_delete=True)
+                else:
+                    response_data = self.model_orchestrator.query_all()
                 return NDConfigCollection.from_api_response(
                     response_data=response_data,
                     model_class=self.model_class,
@@ -192,7 +196,7 @@ class VpcPairStateMachine(NDStateMachine):
                     **({} if for_deploy else {"verification_failed": True}),
                 )
             finally:
-                if state == "deleted":
+                if refresh_delete_targets:
                     self.module.params.pop("_post_apply_refresh", None)
 
     @staticmethod

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from typing import Any, ClassVar
+from urllib.parse import parse_qs, urlsplit
 
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.base import NDEndpointBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_prefix_lists import (
@@ -227,14 +228,30 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
         api_endpoint = self._configure_endpoint(config["get"]())
         api_endpoint.set_identifiers((version, tenant_name, name))
         result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
-        if strict and self.rest_send.return_code != 404 and (not isinstance(result, dict) or not result.get("name")):
-            raise RuntimeError(f"Malformed prefix-list readback for {name}")
+        if strict:
+            if self.rest_send.return_code == 404:
+                return None
+            self._require_complete_verification_row(result)
         if not result:
             return None
         result["ipVersion"] = version
-        if tenant_name is not None:
+        if tenant_name is not None and (not strict or "tenant_name" not in result):
             result.setdefault("tenantName", tenant_name)
+        if strict:
+            observed = self.model_class.from_response(result).get_identifier_value()
+            requested = (version, tenant_name, name)
+            if observed != requested:
+                raise RuntimeError(f"Prefix-list readback identity {observed!r} does not match requested {requested!r}")
         return result
+
+    @staticmethod
+    def _require_complete_verification_row(row: Any) -> None:
+        """Enforce the Manage GET row shape before applying convenience defaults."""
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"] or not isinstance(row.get("entries"), list):
+            raise RuntimeError("Malformed prefix-list readback: expected a name and an explicit entries list")
+        required_fields = {"sequenceNumber", "action", "prefix"}
+        if any(not isinstance(entry, dict) or not required_fields.issubset(entry) for entry in row["entries"]):
+            raise RuntimeError("Malformed prefix-list readback entries: expected explicit sequenceNumber, action and prefix")
 
     def _query_proposed_existing(self, identifiers: list[tuple[str, str | None, str]]) -> list[dict[str, Any]]:
         """Fetch only the existing prefix lists named by module ``config``."""
@@ -278,17 +295,15 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
                 break
             page = raw.get(config["list_key"], []) or []
             for item in page:
+                if strict:
+                    self._require_complete_verification_row(item)
                 item["ipVersion"] = version
                 results.append(item)
             if strict:
-                expected_total = self._verification_page_total(raw, offset + len(page), expected_total)
-                if expected_total == offset + len(page):
-                    break
-                if not page:
-                    if expected_total is not None:
-                        raise RuntimeError(f"Incomplete {version} prefix-list readback at offset {offset}")
-                    break
-            elif not self._has_next_page(raw, len(page), offset):
+                more, expected_total = self._verification_continuation(raw, offset, offset + len(page), expected_total)
+            else:
+                more = self._has_next_page(raw, len(page), offset)
+            if not more:
                 break
             offset += len(page)
         else:
@@ -297,9 +312,42 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
             )
         return results
 
+    @classmethod
+    def _verification_continuation(cls, raw: dict[str, Any], offset: int, received: int, expected: int | None) -> tuple[bool, int | None]:
+        """Reconcile continuation signals and keep requests on the original endpoint."""
+        meta = raw.get("meta", {})
+        if not isinstance(meta, dict):
+            raise RuntimeError("Prefix-list readback pagination metadata must be an object")
+        counts = meta.get("counts", {})
+        links = meta.get("links", {})
+        if not isinstance(counts, dict) or not isinstance(links, dict):
+            raise RuntimeError("Prefix-list readback pagination counts and links must be objects")
+        expected = cls._verification_page_total(counts, received, expected)
+
+        next_link = links.get("next")
+        if next_link is not None and not isinstance(next_link, str):
+            raise RuntimeError("Prefix-list readback pagination next link must be a string")
+        if next_link:
+            offsets = parse_qs(urlsplit(next_link).query, keep_blank_values=True).get("offset", [])
+            if len(offsets) != 1 or not offsets[0].isdecimal() or int(offsets[0]) != received:
+                raise RuntimeError(f"Prefix-list readback pagination next link must point to offset {received}")
+
+        if expected is not None:
+            more = received < expected
+            if "next" in links and bool(next_link) != more:
+                raise RuntimeError("Prefix-list readback pagination next link conflicts with the counts")
+        elif "next" in links:
+            more = bool(next_link)
+        else:
+            # A server can return a short page without metadata. Confirm the
+            # end with an empty page when no continuation signal is available.
+            more = received > offset
+        if more and received == offset:
+            raise RuntimeError(f"Incomplete prefix-list readback: pagination made no progress at offset {offset}")
+        return more, expected
+
     @staticmethod
-    def _verification_page_total(raw: dict, received: int, expected: int | None) -> int | None:
-        counts = (raw.get("meta") or {}).get("counts") or {}
+    def _verification_page_total(counts: dict[str, Any], received: int, expected: int | None) -> int | None:
         total = counts.get("total")
         remaining = counts.get("remaining")
         if "total" in counts and (isinstance(total, bool) or not isinstance(total, int) or total < received):
@@ -310,8 +358,11 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
             if total is not None and total != received + remaining:
                 raise RuntimeError("Inconsistent counts in prefix-list readback pagination")
             total = received + remaining
-        if total is not None and expected is not None and total != expected:
-            raise RuntimeError("Prefix-list readback total changed between pages")
+        if expected is not None:
+            if total is not None and total != expected:
+                raise RuntimeError("Prefix-list readback total changed between pages")
+            if received > expected:
+                raise RuntimeError("Prefix-list readback received more rows than its expected total")
         return total if total is not None else expected
 
     def _bulk_create_for_version(self, version: str, items: list[PrefixListModel]) -> ResponseType:
