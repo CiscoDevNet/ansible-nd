@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.base import NDEndpointBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_acl import (
@@ -25,6 +26,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.acl.acl import Acl
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base import NDBaseOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types import ResponseType
+from ansible_collections.cisco.nd.plugins.module_utils.pagination import OffsetPaginator, PaginationError, decode_collection_page
 
 # camelCase wrapper keys used in ACL request/response bodies.
 _LIST_KEY = "accessControlLists"
@@ -145,79 +147,41 @@ class ManageAclOrchestrator(NDBaseOrchestrator[AclModel]):
                 return self._query_all_for_gathered(gathered_filters)
 
             return self._query_all_for_management_states()
+        except PaginationError:
+            raise
         except Exception as e:
             raise Exception(f"Query all failed: {e}") from e
 
     def _query_all_for_management_states(
         self,
         expression: str | None = None,
-    ) -> list[dict]:
-        """
-        Fetch all ACLs for the fabric and return them as a list of API dicts.
+    ) -> list[dict[str, Any]]:
+        """Fetch the complete ACL collection for one fabric and optional expression."""
+        api_endpoint = self.query_all_endpoint()
+        api_endpoint.fabric_name = self.fabric_name
+        api_endpoint.endpoint_params.filter = expression
+        api_endpoint.endpoint_params.sort = "name:asc"
 
-        The list endpoint paginates, so this walks the collection with ``max``/``offset`` until a page
-        arrives short (fewer rows than ``query_all_page_size``) or empty. A
-        ``seen`` set de-duplicates by ACL name so an offset the controller
-        ignores cannot loop forever, and ``query_all_max_pages`` bounds the walk
-        as a final safety net.
-        """
-        page_size = self.query_all_page_size
-        collected: list[dict] = []
-        seen: set = set()
-        offset = 0
-        pages_fetched = 0
-        while pages_fetched < self.query_all_max_pages:
-            pages_fetched += 1
-            api_endpoint = self.query_all_endpoint()
-            api_endpoint.fabric_name = self.fabric_name
+        def fetch_page(offset: int, page_size: int) -> ResponseType:
             api_endpoint.endpoint_params.max = page_size
             api_endpoint.endpoint_params.offset = offset
-            if expression is not None:
-                api_endpoint.endpoint_params.filter = expression
-            raw = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
-            page = raw.get(_LIST_KEY, []) or [] if isinstance(raw, dict) else (raw or [])
-            if not page:
-                break
+            response = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
+            if self.rest_send.return_code == 404:
+                raise PaginationError("received HTTP 404 for the collection")
+            return response
 
-            new_rows = 0
-            for row in page:
-                name = row.get("name") if isinstance(row, dict) else None
-                if name is not None:
-                    if name in seen:
-                        continue
-                    seen.add(name)
-                collected.append(row)
-                new_rows += 1
+        def identity(row: Mapping[str, Any]) -> str:
+            name = row.get("name")
+            if not isinstance(name, str) or not name:
+                raise ValueError("ACL name must be a non-empty string")
+            return name
 
-            if not self._has_next_page(raw, len(page), offset, page_size):
-                break
-            if new_rows == 0:
-                raise RuntimeError("Pagination did not advance while the controller reported additional ACLs.")
-            offset += len(page)
-        else:
-            raise RuntimeError(f"Pagination limit reached ({self.query_all_max_pages} pages, " f"{len(collected)} ACLs collected). Results may be incomplete.")
-        return collected
-
-    @staticmethod
-    def _has_next_page(result: object, page_count: int, offset: int, page_size: int) -> bool:
-        """Return whether controller metadata or page size indicates another page."""
-        if page_count == 0:
-            return False
-        if isinstance(result, dict):
-            counts = (result.get("meta") or {}).get("counts") or {}
-            try:
-                total = int(counts["total"])
-            except (KeyError, TypeError, ValueError):
-                total = None
-            if total is not None:
-                return offset + page_count < total
-            try:
-                remaining = int(counts["remaining"])
-            except (KeyError, TypeError, ValueError):
-                remaining = None
-            if remaining is not None:
-                return remaining > 0
-        return page_count == page_size
+        return OffsetPaginator(page_size=self.query_all_page_size, max_pages=self.query_all_max_pages).collect(
+            fetch_page=fetch_page,
+            decode_page=lambda response: decode_collection_page(response, _LIST_KEY),
+            identity=identity,
+            context="accessControlLists collection",
+        )
 
     def _query_all_for_gathered(
         self,
