@@ -26,6 +26,22 @@ jobs:
           path: ./release_script
           ref: edd5e186aff0e854dbe128209624c11e5db15bb2
 
+      - name: Add action group exclusions to the pinned release script
+        working-directory: ./release_script
+        run: |
+          git apply - <<'PATCH'
+          diff --git a/script.py b/script.py
+          --- a/script.py
+          +++ b/script.py
+          @@ -210,4 +210,6 @@
+           modules_path = '{0}/plugins/modules/'.format(directory)
+           action_group = [f[:-3] for f in os.listdir(modules_path) if os.path.isfile(os.path.join(modules_path, f)) and f != '__init__.py']
+          +excluded_modules = set(os.getenv("ACTION_GROUP_EXCLUDE", "").split())
+          +action_group = [module for module in action_group if module not in excluded_modules]
+           action_group.sort()
+           print("The action_group modules are: " + str(action_group))
+          PATCH
+
       - name: Check out collection code
         uses: actions/checkout@v6
         with:
@@ -46,3 +62,4 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMPARE_REF: ${{ inputs.compare_ref }}
           TARGET_VERSION: ${{ inputs.target_version }}
+          ACTION_GROUP_EXCLUDE: nd_log
