@@ -1047,3 +1047,20 @@ def test_dirty_switch_is_refetched_automatically_on_next_read() -> None:
     assert len(recorder.calls) == 2
     assert snapshot.request_stats["interface_inventory_gets"] == 2
     assert snapshot.request_stats["interface_inventory_dirty_refetches"] == 1
+
+
+def test_final_state_refetches_changed_and_unchanged_switches(monkeypatch: pytest.MonkeyPatch) -> None:
+    old = _interface("Ethernet1/1", "ethernet", "accessHost")
+    updated = {**old, "description": "updated"}
+    recorder = _RequestRecorder([{"interfaces": [old]}, {"interfaces": [old]}, {"interfaces": [updated]}, {"interfaces": [old]}])
+    snapshot = _snapshot(recorder)
+    params = {"fabric_name": "fabric_1", "state": "merged", "config": [{"switch_ip": "192.0.2.1"}, {"switch_ip": "192.0.2.2"}]}
+    orchestrator = EthernetAccessInterfaceOrchestrator(rest_send=RestSend(params), interface_state_snapshot=snapshot)
+    monkeypatch.setattr(EthernetAccessInterfaceOrchestrator, "validate_prerequisites", lambda self: None)
+    orchestrator.query_all()
+    snapshot.mark_dirty("SERIAL1")
+
+    observed = orchestrator.query_final_state()
+
+    assert len(recorder.calls) == 4
+    assert [item.get("description") for item in observed] == ["updated", None]

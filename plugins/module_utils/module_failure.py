@@ -16,7 +16,7 @@ import logging
 import traceback
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
+from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError, NDVerificationError
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import finalize_accepted_intent
 
 if TYPE_CHECKING:
@@ -61,22 +61,29 @@ def fail_from_exception(module: AnsibleModule, module_log: logging.Logger, nd_st
         module_log.exception(UNHANDLED_ERROR_LOG)
         prefix = UNHANDLED_ERROR_PREFIX
 
+    error_msg = f"{prefix}: {str(error)}"
     output: dict[str, Any] = {}
-    if nd_state_machine is not None:
+    if nd_state_machine is not None and not isinstance(error, NDVerificationError):
         # Restore unaccepted delete-side removals to `after` before formatting (issue #597). A reconcile failure is logged and
         # the output is formatted as it stands, so it can never mask `error`.
         try:
             nd_state_machine.reconcile_after_failure()
         except Exception:  # pylint: disable=broad-except
             module_log.exception(RECONCILE_FAILURE_LOG)
+        error_msg += finalize_accepted_intent(nd_state_machine.model_orchestrator, module.check_mode, module_log)
+        if (module.params.get("verify") or {}).get("enabled"):
+            try:
+                nd_state_machine.finalize_result(after_failure=True)
+            except Exception:  # pylint: disable=broad-except
+                module_log.exception("Could not finalize verification after mutation failure")
+
+    if nd_state_machine is not None:
         try:
             output = nd_state_machine.output.format()
         except Exception:  # pylint: disable=broad-except
             module_log.exception(FORMAT_FAILURE_LOG)
             output = {}
 
-    error_msg = f"{prefix}: {str(error)}"
-    error_msg += finalize_accepted_intent(nd_state_machine.model_orchestrator if nd_state_machine else None, module.check_mode, module_log)
     if module.params.get("output_level") == "debug":
         error_msg += f"\nTraceback:\n{traceback.format_exc()}"
     module.fail_json(msg=error_msg, **output)

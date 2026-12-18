@@ -28,6 +28,7 @@ from ansible.module_utils.basic import AnsibleModule  # type: ignore
 from ansible.module_utils.connection import Connection  # type: ignore
 from ansible.module_utils.connection import ConnectionError as AnsibleConnectionError
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
+from ansible_collections.cisco.nd.plugins.module_utils.rest.exceptions import RestTransportError
 
 
 class SensitiveRequestLoggingError(ValueError):
@@ -161,15 +162,17 @@ class Sender:
             response = self._normalize_response(response)
             self.response = response
         except Exception as error:
-            error_kind = "ConnectionError" if isinstance(error, AnsibleConnectionError) else "Unexpected error"
+            connection_failed = isinstance(error, AnsibleConnectionError)
+            error_kind = "ConnectionError" if connection_failed else "Unexpected error"
+            error_type = RestTransportError if connection_failed else ValueError
             msg = f"{self.class_name}.{method_name}: {error_kind} occurred"
             if self.sensitive_payload:
                 msg += f" during {self.verb.value} {self.path}"
                 self.log.error(msg)
-                raise ValueError(msg) from None
+                raise error_type(msg) from None
             msg += f": {error}"
             self.log.error(msg)
-            raise ValueError(msg) from error
+            raise error_type(msg) from error
 
     def _get_connection(self) -> Connection:
         if self._connection is not None:

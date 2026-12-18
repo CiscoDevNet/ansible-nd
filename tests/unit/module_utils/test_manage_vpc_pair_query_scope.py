@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDStateMachineError
-from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair import query
+from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair import actions, query, resources
+from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.runner import run_vpc_module
 from ansible_collections.cisco.nd.plugins.module_utils.manage_vpc_pair.exceptions import VpcPairResourceError
 
 from .vpc_query_scope_fakes import VpcController, config_for, make_machine, make_module, pair, patch_controller
@@ -133,11 +134,12 @@ def test_merged_update_keeps_affected_custom_details_and_refresh_scope(monkeypat
     module = make_module([config_for(pairs[0], mode=False)], check_mode=check_mode, verify=True)
     machine = make_machine(module)
 
-    machine.manage_state("merged", module.params["config"])
-    machine.add_logs_and_outputs()
+    monkeypatch.setattr(resources, "VpcPairStateMachine", lambda module: machine)
+    service = resources.VpcPairResourceService(module, run_vpc_module, lambda *_: {}, lambda *_: False)
+    result = service.execute(module.params["fabric_name"])
 
-    assert machine.result["changed"] is True
-    assert len(machine.result["before"]) == len(machine.result["after"]) == 1
+    assert result["changed"] is True
+    assert len(result["before"]) == len(result["after"]) == 1
     assert machine.proposed_config["vpcPairDetails"] == details
     assert machine.proposed_config["useVirtualPeerLink"] is False
     assert controller.detail_serials == [pairs[0]["switchId"]] * (1 if check_mode else 2)
@@ -155,10 +157,11 @@ def test_post_write_required_detail_failure_reports_accepted_change(monkeypatch)
     patch_controller(monkeypatch, controller)
     module = make_module([config_for(pairs[0], mode=False)], verify=True)
     machine = make_machine(module)
-    machine.manage_state("merged", module.params["config"])
+    monkeypatch.setattr(resources, "VpcPairStateMachine", lambda module: machine)
+    service = resources.VpcPairResourceService(module, run_vpc_module, lambda *_: {}, lambda *_: False)
 
     with pytest.raises(VpcPairResourceError, match="Failed to refresh final after-state") as caught:
-        machine.add_logs_and_outputs()
+        service.execute(module.params["fabric_name"])
 
     assert caught.value.details["changed"] is True
     assert len(controller.writes) == 1
@@ -374,3 +377,74 @@ def test_incomplete_low_level_selector_conservatively_keeps_full_scope(monkeypat
     assert {_key(value) for value in result} == {_key(value) for value in pairs}
     assert controller.detail_serials == [value["switchId"] for value in pairs]
     assert controller.writes == []
+
+
+@pytest.mark.parametrize("virtual", [False, True])
+def test_post_delete_observes_retained_pair_mode_after_deploy(monkeypatch, virtual):
+    results, controller = _run_post_delete_refresh(monkeypatch, retain=True, virtual=virtual)
+
+    assert results["after_status"] == "observed"
+    assert results["changed"] is True
+    assert len(results["after"]) == 1
+    assert results["after"][0]["use_virtual_peer_link"] is virtual
+    assert results["current"] == results["after"]
+    assert controller.detail_serials == [pair(0)["switchId"]]
+
+
+def test_post_delete_observes_absence_without_detail_gets(monkeypatch):
+    results, controller = _run_post_delete_refresh(monkeypatch, retain=False)
+
+    assert results["changed"] is True
+    assert results["after_status"] == "observed"
+    assert results["after"] == results["current"] == []
+    assert controller.detail_serials == []
+
+
+@pytest.mark.parametrize("detail", ["unavailable", "missing_mode", "wrong_peer", "missing_switch"])
+def test_post_delete_requires_matching_direct_mode_even_when_list_has_mode(monkeypatch, detail):
+    with pytest.raises(VpcPairResourceError, match="Failed to refresh final after-state") as caught:
+        _run_post_delete_refresh(monkeypatch, retain=True, detail=detail)
+
+    assert caught.value.details["verification_failed"] is True
+    assert caught.value.details["changed"] is True
+    assert caught.value.details["after_status"] == "projected"
+    assert caught.value.details["deployment"]["changed"] is True
+
+
+def _run_post_delete_refresh(monkeypatch, *, retain, virtual=True, detail=None):
+    requested, unrelated = pair(0, virtual=virtual), pair(1)
+    controller = VpcController([requested, unrelated], list_mode=bool(detail))
+    request = controller.request
+
+    def controller_request(path, method, payload=None):
+        data = request(path, method, payload)
+        if method.value == "GET" and path.split("?", 1)[0].endswith("/vpcPair"):
+            if detail == "missing_mode":
+                data.pop("useVirtualPeerLink")
+            elif detail == "missing_switch":
+                data.pop("switchId")
+            elif detail == "wrong_peer":
+                data["peerSwitchId"] = unrelated["peerSwitchId"]
+        return data
+
+    monkeypatch.setattr(controller, "request", controller_request)
+    patch_controller(monkeypatch, controller)
+    monkeypatch.setattr(actions, "_validate_vpc_pair_deletion", lambda *args: None)
+    module = make_module([config_for(requested)], state="deleted", save=True, deploy=True, verify=True)
+
+    def run_state(machine):
+        result = run_vpc_module(machine)
+        assert len(controller.writes) == 1
+        # Simulate inventory lag after ND accepts the unpair.
+        if retain:
+            controller.pairs.insert(0, requested)
+        return result
+
+    def deploy(_machine, _fabric_name, _result):
+        assert controller.detail_serials == []
+        if detail == "unavailable":
+            controller.failures.add(requested["switchId"])
+        return {"changed": True, "deployment_needed": True}
+
+    service = resources.VpcPairResourceService(module, run_state, deploy, lambda *args: False)
+    return service.execute(module.params["fabric_name"]), controller

@@ -108,11 +108,10 @@ class VpcPairStateMachine(NDStateMachine):
         """
         Build final result payload compatible with nd_manage_vpc_pair runtime.
 
-        Refreshes after-state from controller, walks all log entries to build
-        the output dict with before, after, current, diff, created, deleted,
-        updated lists. Populates self.result with the final Ansible output.
+        Walks the operation log to build before, after, current, diff,
+        created, deleted, and updated. The service refreshes controller
+        state after configuration actions finish.
         """
-        self._refresh_after_state()
         self.output.assign(
             after=getattr(self, "existing", None),
             before=getattr(self, "before", None),
@@ -144,7 +143,7 @@ class VpcPairStateMachine(NDStateMachine):
             formatted["logs"] = self.logs
         self.result = formatted
 
-    def _refresh_after_state(self) -> None:
+    def _refresh_after_state(self, *, changed: bool, for_deploy: bool = False) -> NDConfigCollection | None:
         """
         Optionally refresh the final "after" state from controller query.
 
@@ -157,30 +156,26 @@ class VpcPairStateMachine(NDStateMachine):
         - verify.enabled is False
         """
         state = self.module.params.get("state")
-        if state not in ("merged", "replaced", "overridden", "deleted"):
-            return
-        if self.module.check_mode:
-            return
-        verify_settings = get_verify_settings(self.module)
-        if not verify_settings.get("enabled", True):
-            return
-        if self.logs and not any(log.get("status") in ("created", "updated", "deleted") for log in self.logs):
-            # Skip refresh for pure no-op runs to avoid false changed flips from
-            # stale/synthetic before-state fallbacks.
-            return
+        if self.module.check_mode or not changed or state not in ("merged", "replaced", "overridden", "deleted"):
+            return None
+        if not get_verify_settings(self.module)["enabled"]:
+            return None
 
         verify_attempts = get_verify_iterations(self.module)
         refresh_errors: list[str] = []
+        refresh_delete_targets = state == "deleted" and for_deploy
         for attempt in range(1, verify_attempts + 1):
-            if state == "deleted":
+            if refresh_delete_targets:
                 self.module.params["_post_apply_refresh"] = True
             try:
-                response_data = self.model_orchestrator.query_all()
-                self.existing = NDConfigCollection.from_api_response(
+                if state == "deleted" and not for_deploy:
+                    response_data = self.model_orchestrator.query_all(verify_post_delete=True)
+                else:
+                    response_data = self.model_orchestrator.query_all()
+                return NDConfigCollection.from_api_response(
                     response_data=response_data,
                     model_class=self.model_class,
                 )
-                return
             except Exception as exc:
                 refresh_errors.append(str(exc))
                 if attempt < verify_attempts:
@@ -189,14 +184,19 @@ class VpcPairStateMachine(NDStateMachine):
                     continue
 
                 raise VpcPairResourceError(
-                    msg=("Failed to refresh final after-state from controller query " "after write operation."),
+                    msg=(
+                        "Failed to refresh vPC switch deployment targets after write operation."
+                        if for_deploy
+                        else "Failed to refresh final after-state from controller query after write operation."
+                    ),
                     attempts=verify_attempts,
                     retry_delay_seconds=POST_APPLY_REFRESH_RETRY_DELAY_SECONDS,
                     refresh_errors=refresh_errors,
-                    changed=any(log.get("status") in ("created", "updated", "deleted") for log in self.logs),
+                    changed=changed,
+                    **({} if for_deploy else {"verification_failed": True}),
                 )
             finally:
-                if state == "deleted":
+                if refresh_delete_targets:
                     self.module.params.pop("_post_apply_refresh", None)
 
     @staticmethod
@@ -608,6 +608,10 @@ class VpcPairResourceService:
 
         config_actions = get_config_actions(self.module)
         if config_actions.get("save", False) or config_actions.get("deploy", False):
+            if result.get("changed") and config_actions.get("deploy") and config_actions["type"] == "switch":
+                # The vPC reader also refreshes pair sync evidence used to pick
+                # deploy targets when switch inventory still reports in-sync.
+                nd_manage_vpc_pair._refresh_after_state(changed=True, for_deploy=True)
             deploy_result = self.deploy_handler(nd_manage_vpc_pair, fabric_name, result)
             result["deployment"] = deploy_result
             result["deployment_needed"] = deploy_result.get(
@@ -621,5 +625,14 @@ class VpcPairResourceService:
             # unchanged.
             if deploy_result.get("changed"):
                 result["changed"] = True
+
+        try:
+            observed = nd_manage_vpc_pair._refresh_after_state(changed=bool(result.get("changed")))
+        except VpcPairResourceError as error:
+            error.details = {**result, "after_status": "projected", **error.details}
+            raise
+        if observed is not None:
+            result["after"] = result["current"] = observed.to_ansible_config()
+            result["after_status"] = "observed"
 
         return result

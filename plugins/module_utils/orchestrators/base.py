@@ -277,6 +277,10 @@ class NDBaseOrchestrator(NDRequestBase, Generic[ModelType]):
         except Exception as e:
             raise Exception(f"Query all failed: {e}") from e
 
+    def query_final_state(self) -> ResponseType:
+        """Read the full controller scope represented by this orchestrator's output."""
+        return self.query_all()
+
     def prepare_config_data(self, raw_config):
         """Hook for subclasses to backfill or normalize raw user config before the proposed collection is built. Returns the list unchanged by default."""
         return raw_config

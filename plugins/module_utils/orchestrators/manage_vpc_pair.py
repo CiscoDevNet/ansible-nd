@@ -79,11 +79,14 @@ class VpcPairOrchestrator(NDBaseOrchestrator[VpcPairModel]):
         """
         self.state_machine = state_machine
 
-    def query_all(self) -> list[dict[str, Any]]:
+    def query_all(self, *, verify_post_delete: bool = False) -> list[dict[str, Any]]:
         """
         Query all existing vPC pairs from the controller.
 
         Delegates to custom_vpc_query_all for discovery and runtime context.
+
+        Args:
+            verify_post_delete: Confirm details for pairs still listed after unpair.
 
         Returns:
             List of existing pair dicts for NDConfigCollection initialization.
@@ -94,7 +97,7 @@ class VpcPairOrchestrator(NDBaseOrchestrator[VpcPairModel]):
             # During NDStateMachine init, orchestrator is created with rest_send.
             # Use sender.ansible_module from RestSend for pre-bind query context.
             context = _VpcPairQueryContext(self.rest_send.sender.ansible_module)
-        return custom_vpc_query_all(context)
+        return custom_vpc_query_all(context, verify_post_delete=verify_post_delete)
 
     def create(self, model_instance: Any, **kwargs: Any) -> dict[str, Any] | None:
         """

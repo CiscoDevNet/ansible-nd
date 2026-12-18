@@ -153,7 +153,8 @@ notes:
     - A required pair read fails if its peer-link mode cannot be determined. For a nonempty C(merged) request,
       an unavailable detail endpoint also requires explicit custom-detail data, or explicit absence, in the list response
       so existing custom settings are not silently lost. Errors identify the fabric and affected peers.
-    - O(verify.enabled) controls the post-write refresh. The refresh uses the same pair scope as the initial query.
+    - O(verify.enabled) controls the final refresh after requested save and deploy operations.
+      The refresh uses the same pair scope as the initial query.
       Configuration save and deployment retain their O(config_actions) scope.
 """
 
@@ -293,11 +294,21 @@ before:
     type: list
     returned: always
     sample: [{"switchId": "FDO123", "peerSwitchId": "FDO456", "useVirtualPeerLink": false}]
+after_status:
+    description: Origin of the final snapshot when verification runs.
+    returned: when verification runs
+    type: str
+    sample: observed
+verification_failed:
+    description: Whether the final controller readback failed.
+    returned: on readback failure
+    type: bool
+    sample: true
 after:
     description:
     - vPC pair state after changes.
     - By default this is refreshed from controller after write operations and may include read-only properties.
-    - Refresh verification runs when verify.enabled=true (default).
+    - If the final readback fails, the task fails with C(verification_failed) and retains its operation-derived C(changed) value.
     - Uses the same pair scope as C(before), including newly created requested pairs when present.
     type: list
     returned: always

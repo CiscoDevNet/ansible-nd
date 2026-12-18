@@ -147,3 +147,7 @@ class NDStateMachineError(Exception):
     """
 
     pass
+
+
+class NDVerificationError(NDStateMachineError):
+    """The post-write controller readback failed."""

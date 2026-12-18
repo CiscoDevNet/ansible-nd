@@ -14,6 +14,7 @@ from typing import Any, Callable
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import (
     NDStateMachineError,
+    NDVerificationError,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.gathered_filter import (
     filter_gathered_response,
@@ -108,6 +109,12 @@ class NDStateMachine:
         # Cached flags
         self.check_mode = self.module.check_mode
         self.ignore_errors = self.module.params.get("ignore_errors", False)
+        self._verification = self._verification_settings(module.params.get("verify"))
+        self._verification_started = False
+        if self._verification is not None:
+            transport = self.model_orchestrator.rest_send
+            self._verification_attempt_baseline = transport.mutation_attempt_count + transport.deployment_attempt_count
+            self._verification_response_baseline = transport.response_count
         self.supports_bulk_create = self.model_orchestrator.supports_bulk_create
         self.supports_bulk_delete = self.model_orchestrator.supports_bulk_delete
 
@@ -424,6 +431,56 @@ class NDStateMachine:
             self.confirmed.delete_many([effect.identifier for effect in deletion_effects])
             self.removed.add_many([effect.before for effect in deletion_effects])
         self.existing = self.confirmed
+
+    @staticmethod
+    def _verification_settings(verify: dict[str, Any] | None) -> tuple[int, int] | None:
+        """Validate opted-in settings before dispatching any resource operations."""
+        if not verify or not verify.get("enabled", False):
+            return None
+        attempts = verify.get("attempts", 5)
+        interval = verify.get("interval", 1)
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
+            raise NDStateMachineError("verify.attempts must be a positive integer")
+        if isinstance(interval, bool) or not isinstance(interval, int) or interval < 0:
+            raise NDStateMachineError("verify.interval must be a non-negative integer")
+        return attempts, interval
+
+    def finalize_result(self, *, after_failure: bool = False) -> None:
+        """Publish a controller observation after module-specific actions finish."""
+        if self.check_mode or self._verification is None or self._verification_started or self.state not in ("merged", "replaced", "overridden", "deleted"):
+            return
+
+        transport = self.model_orchestrator.rest_send
+        if after_failure and transport.mutation_attempt_count + transport.deployment_attempt_count <= self._verification_attempt_baseline:
+            return
+        changed = self.output.format()["changed"]
+        if after_failure:
+            if not self.model_orchestrator.supports_mutation_outcomes:
+                changed = changed or any(
+                    effect and method != "GET" and "interfaceActions/preview" not in path
+                    for method, path, effect in transport.iter_request_outcomes(start=self._verification_response_baseline)
+                )
+        elif not changed:
+            return
+
+        self._verification_started = True
+        self.output.set_changed(changed)
+        try:
+            with transport.verification_gets(*self._verification):
+                response = self.model_orchestrator.query_final_state()
+            if not isinstance(response, list):
+                raise ValueError("Expected a complete list of resources")
+            observed = NDConfigCollection.from_api_response(response_data=response, model_class=self.model_class)
+            if len({item.get_identifier_value() for item in observed}) != len(response):
+                raise ValueError("Final readback contained duplicate resource identifiers")
+            self._assign_snapshot_diff(observed)
+        except Exception as error:
+            if not self.model_orchestrator.supports_mutation_outcomes:
+                self.output.assign(after_status="projected")
+            self.output.assign(verification_failed=True, verification_error=str(error))
+            raise NDVerificationError(f"Could not read final controller state: {error}") from error
+
+        self.output.set_after_state(observed, status="observed")
 
     def _assign_snapshot_diff(self, after) -> None:
         diff = {"before": self.before.to_ansible_config(), "after": after.to_ansible_config()} if self.before.get_diff_collection(after) else []
