@@ -196,7 +196,7 @@
         resource: "10.4.61.0/30"
 
 - name: Prepare VXLAN iBGP pair allocations
-  ansible.builtin.include_tasks: ../../tasks/prepare_legacy_pair_resources.yaml
+  ansible.builtin.include_tasks: "{{ role_path }}/tasks/prepare_legacy_pair_resources.yaml"
 
 - name: Assert VXLAN iBGP all-pool fixture
   ansible.builtin.assert:
@@ -414,7 +414,7 @@
       register: result
 
     - name: Verify VXLAN iBGP pair allocations after cleanup
-      ansible.builtin.include_tasks: ../../tasks/verify_legacy_pair_resources.yaml
+      ansible.builtin.include_tasks: "{{ role_path }}/tasks/verify_legacy_pair_resources.yaml"
 
     - name: Assert cleanup completed
       ansible.builtin.assert:
