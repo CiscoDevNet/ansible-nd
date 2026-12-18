@@ -39,6 +39,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.loopbac
     XeLoopbackNetworkOSModel,
     XeLoopbackPolicyModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot import InterfaceStateSnapshot
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import BulkCreateGroupKey, BulkCreateItem, NDBaseInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.loopback_interface import LoopbackInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
@@ -3480,3 +3481,59 @@ def test_loopback_interface_01130(monkeypatch: pytest.MonkeyPatch) -> None:
         assert policy["dciRoutingTag"] == "MPLS_UNDERLAY"
         assert "vrfInterface" not in policy
         assert data["switchId"] == SWITCH_A
+
+
+@pytest.mark.parametrize(
+    ("model", "expected_name"),
+    [
+        (_build_xe_loopback_model("iosXeLoopback", interface_name="loopback37"), "Loopback37"),
+        (_build_loopback_model(interface_name="Loopback37"), "loopback37"),
+        (_build_xe_loopback_model("csrLoopback", interface_name="loopback37"), "loopback37"),
+    ],
+)
+def test_loopback_interface_01200(model: LoopbackInterfaceModel, expected_name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify policy-specific interface names on single create, bulk create, and update."""
+    rest_send = RestSend({"fabric_name": "fabric_1", "check_mode": False, "state": "merged"})
+    orchestrator = LoopbackInterfaceOrchestrator(rest_send=rest_send)
+    writes = []
+
+    def record_request(self, **kwargs):
+        writes.append(kwargs["data"])
+        return {}
+
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "_resolve_switch_id", lambda self, switch_ip: "TESTSWITCH")
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "_request", record_request)
+
+    orchestrator.create(model)
+    orchestrator.create_bulk([model])
+    orchestrator.update(model)
+
+    expected = dict(model.to_payload(), interfaceName=expected_name, switchId="TESTSWITCH")
+    assert writes == [{"interfaces": [expected]}, {"interfaces": [expected]}, expected]
+    assert model.interface_name == "loopback37"
+
+
+def test_loopback_interface_01210(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the IOS XE spelling for a bulk description update."""
+    rest_send = RestSend({"fabric_name": "fabric_1", "check_mode": False, "state": "merged"})
+    rest_send.controller_version = "4.3.1"
+    orchestrator = LoopbackInterfaceOrchestrator(rest_send=rest_send)
+
+    previous = _build_xe_loopback_model("iosXeLoopback", interface_name="loopback37")
+    desired = previous.model_copy(deep=True)
+    assert desired.config_data is not None
+    policy = desired.config_data.network_os.policy
+    assert isinstance(policy, XeLoopbackPolicyModel)
+    policy.description = "Updated description"
+    current = dict(previous.to_payload(), switchId="TESTSWITCH")
+
+    monkeypatch.setattr(LoopbackInterfaceOrchestrator, "_resolve_switch_id", lambda self, switch_ip: "TESTSWITCH")
+    monkeypatch.setattr(InterfaceStateSnapshot, "has_switch", lambda self, switch_id: True)
+    monkeypatch.setattr(InterfaceStateSnapshot, "cached_interface", lambda self, switch_id, interface_name: current)
+
+    payload = orchestrator.prepare_bulk_description_update(desired, previous)
+
+    assert payload is not None
+    assert payload["interfaceName"] == "Loopback37"
+    assert payload["configData"]["networkOS"]["policy"]["description"] == "Updated description"
+    assert current["interfaceName"] == "loopback37"
