@@ -313,6 +313,24 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             "Enable mpls_handoff with the fabric's nd_manage_fabric_* module and retry. No changes were made."
         )
 
+    @staticmethod
+    def _apply_write_interface_name(payload: dict[str, Any], policy_type: str | None) -> None:
+        """Use the IOS-XE spelling for standard loopback names"""
+        if policy_type != XeLoopbackPolicyTypeEnum.IOS_XE_LOOPBACK.value:
+            return
+        match = re.fullmatch(r"loopback([0-9]+)", payload["interfaceName"], flags=re.IGNORECASE)
+        if match is not None:
+            payload["interfaceName"] = f"Loopback{match.group(1)}"
+
+    def prepare_bulk_description_update(
+        self, model_instance: LoopbackInterfaceModel, previous_model: LoopbackInterfaceModel | None = None
+    ) -> dict[str, Any] | None:
+        """Apply loopback name spelling to an eligible bulk description body."""
+        payload = super().prepare_bulk_description_update(model_instance, previous_model)
+        if payload is not None:
+            self._apply_write_interface_name(payload, model_instance.policy_type)
+        return payload
+
     def create(self, model_instance: LoopbackInterfaceModel, **kwargs) -> ResponseType:
         """
         # Summary
@@ -337,6 +355,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             switch_id = self._resolve_switch_id(model_instance.switch_ip)
             api_endpoint = self._configure_endpoint(self.create_endpoint(), switch_sn=switch_id)
             payload = model_instance.to_payload()
+            self._apply_write_interface_name(payload, model_instance.policy_type)
             payload["switchId"] = switch_id
             request_body = {"interfaces": [payload]}
             result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=request_body)
@@ -363,6 +382,7 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             api_endpoint = self._configure_endpoint(self.update_endpoint(), switch_sn=switch_id)
             api_endpoint.set_identifiers(model_instance.interface_name)
             payload = model_instance.to_payload()
+            self._apply_write_interface_name(payload, model_instance.policy_type)
             payload["switchId"] = switch_id
             result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, data=payload)
             self._queue_deploy(model_instance.interface_name, switch_id)
@@ -412,8 +432,12 @@ class LoopbackInterfaceOrchestrator(NDBaseInterfaceOrchestrator[LoopbackInterfac
             mpls_value = LoopbackPolicyTypeEnum.MPLS_LOOPBACK.value
             direct = [model_instance for model_instance in model_instances if model_instance.policy_type != mpls_value]
             mpls = [model_instance for model_instance in model_instances if model_instance.policy_type == mpls_value]
+            groups = self.bulk_create_groups(direct)
+            for group_key, items in groups.items():
+                for item in items:
+                    self._apply_write_interface_name(item.payload, group_key.policy_type)
             results: list[Any] = []
-            for group_key, items in self.bulk_create_groups(direct).items():
+            for group_key, items in groups.items():
                 results.append(self._post_bulk_create_group(group_key, items))
             results.extend(self._create_mpls_loopbacks(mpls))
             return results
