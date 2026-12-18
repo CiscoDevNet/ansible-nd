@@ -75,6 +75,9 @@ def local_user_module(monkeypatch, capsys):
     def run(**params):
         args = {"password": ND_PASSWORD, "_ansible_verbosity": 3, **params}
         monkeypatch.setattr(basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
+        if hasattr(basic, "_ANSIBLE_PROFILE"):
+            monkeypatch.setattr(basic, "_ANSIBLE_PROFILE", "legacy")
+            monkeypatch.setattr(basic, "_PARSED_MODULE_ARGS", None)
         with pytest.raises(SystemExit) as exit_info:
             nd_local_user.main()
         output = capsys.readouterr().out
