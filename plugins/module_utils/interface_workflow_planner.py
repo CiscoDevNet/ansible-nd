@@ -890,11 +890,23 @@ class InterfaceWorkflowPlanner:
     def _children_by_parent(
         inventory: Mapping[tuple[str, str], dict[str, Any]],
     ) -> dict[tuple[str, str], tuple[str, ...]]:
-        """Index current subinterfaces by switch and structural parent."""
+        """Index current subinterfaces by switch and structural parent.
+
+        A subinterface whose removal is staged but not deployed still exists on the switch, so it stays a child of its parent
+        until the removal is deployed. ND lists it as the same ``userDefined/interface_delete`` row, retyped ``ethernet``, that
+        ``_staged_subinterface_delete_echo`` recognizes (PR #726 review). A task that also names the child for deletion lifts
+        the dependency in ``_children_after_planned_deletes``.
+        """
         collected: dict[tuple[str, str], list[str]] = defaultdict(list)
         for (switch_id, candidate_name), current in inventory.items():
-            if current.get("interfaceType") != "subInterface" or "." not in candidate_name:
+            if "." not in candidate_name:
                 continue
+            if current.get("interfaceType") != "subInterface":
+                # TODO(4.2.1) staged-subinterface-delete-echo
+                # The staged removal of a subinterface is not listed as `subInterface`; match its tombstone policy instead.
+                policy = InterfaceWorkflowPlanner._wire_policy(current)
+                if policy.get("policyType") != "userDefined" or policy.get("templateName") != "interface_delete":
+                    continue
             parent_name = candidate_name.rsplit(".", 1)[0]
             collected[(switch_id, parent_name)].append(str(current.get("interfaceName") or candidate_name))
         return {identity: tuple(sorted(names, key=str.lower)) for identity, names in collected.items()}
