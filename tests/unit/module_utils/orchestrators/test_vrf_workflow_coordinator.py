@@ -1413,10 +1413,13 @@ def test_vrf_first_attach_preserves_named_member_after_staged_detach():
 
 @pytest.mark.parametrize("check_mode", [False, True])
 @pytest.mark.parametrize("deploy", [False, True])
-def test_vrf_replaced_sends_saved_vpc_peer_without_adding_a_deploy_target(check_mode, deploy, monkeypatch):
+@pytest.mark.parametrize("missing_direction", [None, 0, 1])
+def test_vrf_replaced_sends_saved_vpc_peer_without_adding_a_deploy_target(check_mode, deploy, missing_direction, monkeypatch):
     details = _unattached_vpc_attachment_rows()
     for index, row in enumerate(details, 1):
         row.update(attach=True, instanceValues={"routeTargetImport": [f"65000:{index}"]}, extraConfig=f"! switch {index}")
+    if missing_direction is not None:
+        details[missing_direction].pop("peerSwitchId")
     coordinator = _ReplacedVrfCoordinator(
         existing=[_ExistingVrf("BLUE")],
         initial_attachment_details=details,
@@ -1550,7 +1553,8 @@ def test_vrf_vpc_existing_update_refuses_unsafe_saved_peer_before_post(problem):
     coordinator = _StagedVrfAttachmentCoordinator()
     manager = VrfAttachmentManager(coordinator)
     desired = {("BLUE", "SERIAL1"): {"vrfName": "BLUE", "switchId": "SERIAL1", "attach": True, "extraConfig": "! desired"}}
-    with pytest.raises(ValueError, match=f"Cannot safely update VRF 'BLUE' on 'SERIAL1': vPC peer '{source['peerSwitchId']}'"):
+    message = "conflicting vPC peer metadata" if problem in ("wrong_peer", "self_peer") else "Cannot safely update VRF 'BLUE' on 'SERIAL1': vPC peer 'SERIAL2'"
+    with pytest.raises(ValueError, match=message):
         manager.apply_phase(
             {"state": "replaced", "config": [{"vrf_name": "BLUE"}]},
             _StandaloneStrategy(),

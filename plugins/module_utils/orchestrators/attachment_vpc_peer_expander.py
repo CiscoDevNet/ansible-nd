@@ -10,36 +10,80 @@ from typing import Any
 
 from .attachment_state import instance_values
 
+AttachmentKey = tuple[str, str]
+
+
+class VpcAttachmentIndex:
+    """Index one attachment snapshot without rewriting controller readback."""
+
+    def __init__(self, details: Iterable[Any] | None, resource_name_field: str):
+        self.rows: dict[AttachmentKey, dict[str, Any]] = {}
+        self._neighbors: dict[AttachmentKey, set[AttachmentKey]] = {}
+        for row in details or ():
+            if not isinstance(row, dict):
+                continue
+            name, switch_id = row.get(resource_name_field), row.get("switchId")
+            if not name or not switch_id:
+                continue
+            key = (name, switch_id)
+            self.rows[key] = row
+            peer_id = row.get("peerSwitchId")
+            if peer_id:
+                peer = (name, peer_id)
+                self._neighbors.setdefault(key, set()).add(peer)
+                self._neighbors.setdefault(peer, set()).add(key)
+
+    @classmethod
+    def from_details(cls, details: Iterable[Any] | VpcAttachmentIndex | None, resource_name_field: str) -> VpcAttachmentIndex:
+        """Reuse an already-indexed snapshot, or index raw rows for a standalone caller."""
+        return details if isinstance(details, cls) else cls(details, resource_name_field)
+
+    def peer_for(self, key: AttachmentKey) -> AttachmentKey | None:
+        neighbors = self._neighbors.get(key)
+        if not neighbors:
+            return None
+        peer = next(iter(neighbors))
+        if len(neighbors) != 1 or len(self._neighbors[peer]) != 1 or peer == key:
+            raise ValueError(f"Cannot safely plan attachment '{key[0]}' on '{key[1]}': conflicting vPC peer metadata.")
+        return peer
+
+    def affected_keys(self, key: AttachmentKey) -> tuple[AttachmentKey, ...]:
+        peer = self.peer_for(key)
+        return (key, peer) if peer else (key,)
+
+    def _new_binding(self, key: AttachmentKey, peer: AttachmentKey) -> bool:
+        row = self.rows.get(key, {})
+        return row.get("peerSwitchId") == peer[1] and row.get("attach") is False and str(row.get("status")).lower() in ("notapplicable", "na")
+
+    def confirmed_new_pair(self, key: AttachmentKey, peer: AttachmentKey) -> bool:
+        # Keep first-attach elision limited to reciprocal, explicitly new controller rows.
+        return self._new_binding(key, peer) and self._new_binding(peer, key)
+
 
 def single_member_first_attach_payloads(
     payloads: list[dict[str, Any]],
     requested: dict[tuple[str, str], dict[str, Any]],
-    attachment_details: list[dict[str, Any]] | None,
+    attachment_details: Iterable[Any] | VpcAttachmentIndex | None,
     resource_name_field: str,
 ) -> list[dict[str, Any]]:
     """Let ND attach an unnamed peer when both bindings are confirmed new."""
     if len(payloads) < 2 or not attachment_details:
         return payloads
 
-    new_bindings = {
-        (row.get(resource_name_field), row.get("switchId")): row.get("peerSwitchId")
-        for row in attachment_details
-        if isinstance(row, dict) and row.get("attach") is False and str(row.get("status")).lower() in ("notapplicable", "na")
-    }
+    peers = VpcAttachmentIndex.from_details(attachment_details, resource_name_field)
     written = {(row[resource_name_field], row["switchId"]) for row in payloads}
     implicit = set()
-    for name, switch_id in written - requested.keys():
-        source_id = new_bindings.get((name, switch_id))
-        source = (name, source_id)
-        if source in requested and source in written and new_bindings.get(source) == switch_id:
-            implicit.add((name, switch_id))
+    for key in written - requested.keys():
+        source = peers.peer_for(key)
+        if source in requested and source in written and peers.confirmed_new_pair(key, source):
+            implicit.add(key)
     # Send just the source row: ND creates both bindings without copying local options.
     return [row for row in payloads if (row[resource_name_field], row["switchId"]) not in implicit]
 
 
 def expand_desired_attachments_with_vpc_peers(
     desired: dict[tuple[str, str], dict[str, Any]],
-    attachment_details: Iterable[Any] | None,
+    attachment_details: Iterable[Any] | VpcAttachmentIndex | None,
     resource_name_field: str,
     *,
     instance_values_model: type,
@@ -65,30 +109,17 @@ def expand_desired_attachments_with_vpc_peers(
     if not desired or not attachment_details:
         return desired
 
-    detail_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    for attachment in attachment_details:
-        if not isinstance(attachment, dict):
-            continue
-        resource_name = attachment.get(resource_name_field)
-        switch_id = attachment.get("switchId")
-        if resource_name and switch_id:
-            detail_by_key[(resource_name, switch_id)] = attachment
-
+    peers = VpcAttachmentIndex.from_details(attachment_details, resource_name_field)
     expanded = dict(desired)
     for key, payload in desired.items():
-        detail = detail_by_key.get(key)
-        peer_switch_id = detail.get("peerSwitchId") if detail else None
-        if not peer_switch_id:
-            continue
-
-        peer_key = (key[0], peer_switch_id)
-        if peer_key in expanded:
+        peer_key = peers.peer_for(key)
+        if peer_key is None or peer_key in expanded:
             continue
 
         # An inferred binding does not authorize copying the named switch's local settings.
-        peer_payload = {resource_name_field: key[0], "switchId": peer_switch_id, "attach": payload["attach"]}
+        peer_payload = {resource_name_field: key[0], "switchId": peer_key[1], "attach": payload["attach"]}
         peer_payload.update({field: payload[field] for field in resource_fields if field in payload})
-        peer_detail = detail_by_key.get(peer_key, {})
+        peer_detail = peers.rows.get(peer_key, {})
         if peer_detail.get("attach") is True:
             saved_options = instance_values(peer_detail.get("instanceValues"), instance_values_model)
             if saved_options:

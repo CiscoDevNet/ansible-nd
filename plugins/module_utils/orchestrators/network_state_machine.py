@@ -28,6 +28,7 @@ from typing import Any
 
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_deploy_targets import RequestedSwitchTargets
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_state import combine_post_attachment_plans
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import VpcAttachmentIndex
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.strategies.base_network import (
     BaseNetworkStrategy,
 )
@@ -172,9 +173,10 @@ class NetworkStateMachine:
                 current_desired_network_names,
             )
             manager = self.coordinator.attachments
+            peers = VpcAttachmentIndex(current_attachment_details, "networkName")
             existing_desired = {key: row for key, row in desired_attachments.items() if key[0] in current_network_name_set}
             new_desired = {key: row for key, row in desired_attachments.items() if key[0] not in current_network_name_set}
-            manager.validate_existing_vpc_vlan_changes(current_desired_attachments, existing_desired)
+            manager.validate_existing_vpc_vlan_changes(current_desired_attachments, existing_desired, peers)
             pre_plan = manager.plan_phase(
                 module_args,
                 strategy,
@@ -183,9 +185,10 @@ class NetworkStateMachine:
                 current_desired_network_names,
                 current_desired_attachments,
                 current_attachment_details,
+                peers=peers,
             )
             existing_desired = pre_plan.get("desired", existing_desired)
-            current_attachments = manager.attachment_map_after_detach(current_desired_attachments, pre_plan.get("payloads", []))
+            current_attachments = manager.attachment_map_after_detach(current_desired_attachments, pre_plan.get("payloads", []), peers)
             post_plan = manager.plan_phase(
                 module_args,
                 strategy,
@@ -194,6 +197,7 @@ class NetworkStateMachine:
                 current_desired_network_names,
                 current_attachments,
                 current_attachment_details,
+                peers=peers,
             )
             self.coordinator._preflight_fabric_features(
                 sm,

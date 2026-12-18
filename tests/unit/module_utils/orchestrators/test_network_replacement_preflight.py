@@ -33,6 +33,7 @@ class Controller:
         self.reject = reject
         self.reject_peer = reject_peer
         self.calls = []
+        self.missing_direction = None
         self.definitions = [
             {
                 "fabricName": "MAIN",
@@ -90,8 +91,11 @@ class Controller:
             self.definitions.extend(deepcopy(body["networks"]))
             data = {"results": [{"networkName": row["networkName"], "status": "success"} for row in body["networks"]]}
         elif method == "POST" and uri.endswith("/networkAttachments/query"):
-            rows = [row for row in self.attachments if row["networkName"] in body.get("networkNames", ["BLUE", "SHARED"])]
-            data = {"attachments": deepcopy(rows), "meta": {"counts": {"remaining": 0, "total": len(rows)}}}
+            rows = deepcopy([row for row in self.attachments if row["networkName"] in body.get("networkNames", ["BLUE", "SHARED"])])
+            for row in rows:
+                if row["switchId"] == self.missing_direction:
+                    row.pop("peerSwitchId", None)
+            data = {"attachments": rows, "meta": {"counts": {"remaining": 0, "total": len(rows)}}}
         elif method == "POST" and uri.endswith("/validateInterfaces"):
             if self.reject_peer and any(row["switchId"] == "S2" for row in body["attachments"]):
                 sender.response = {
@@ -133,8 +137,21 @@ class Controller:
         sender.response = {"RETURN_CODE": 200, "METHOD": method, "MESSAGE": "OK", "DATA": data}
 
 
-def invoke(monkeypatch, state, *, reject=False, reject_peer=False, check=False, omit_shared=False, missing_peer=False, adding_port=False, with_new=False):
+def invoke(
+    monkeypatch,
+    state,
+    *,
+    reject=False,
+    reject_peer=False,
+    check=False,
+    omit_shared=False,
+    missing_peer=False,
+    adding_port=False,
+    with_new=False,
+    missing_direction=None,
+):
     controller = Controller(reject, reject_peer, missing_peer=missing_peer, adding_port=adding_port)
+    controller.missing_direction = missing_direction
     config = [
         {
             "network_name": "BLUE",
@@ -239,8 +256,10 @@ def test_existing_peer_vlan_still_requires_matching_intent_with_partial_readback
 
 
 @pytest.mark.parametrize("state", ["merged", "replaced", "overridden", "staged"])
-def test_reapplying_saved_vpc_vlan_on_only_one_member_is_unchanged(monkeypatch, state):
+@pytest.mark.parametrize("missing_direction", [None, "S1", "S2"])
+def test_reapplying_saved_vpc_vlan_on_only_one_member_is_unchanged(monkeypatch, state, missing_direction):
     controller = Controller(False)
+    controller.missing_direction = missing_direction
     ports = [{"mode": "trunk", "interface_range": port["interfaceRange"]} for port in controller.attachments[0]["interfaces"]]
     config = [
         {"network_name": "BLUE", "attach": [{"ip_address": "192.0.2.1", "vlan_id": 101, "interfaces": ports}]},
@@ -329,8 +348,9 @@ def test_rejected_vpc_peer_restore_blocks_all_writes_before_detach(monkeypatch, 
 
 
 @pytest.mark.parametrize("state", ["staged", "replaced", "overridden"])
-def test_valid_replacement_is_validated_once_before_detach(monkeypatch, state):
-    controller, result = invoke(monkeypatch, state)
+@pytest.mark.parametrize("missing_direction", [None, "S1", "S2"])
+def test_valid_replacement_is_validated_once_before_detach(monkeypatch, state, missing_direction):
+    controller, result = invoke(monkeypatch, state, missing_direction=missing_direction)
     assert not result.get("failed"), result.get("msg")
     paths = [call["path"].rsplit("/", 1)[-1] for call in controller.calls]
     validations = [i for i, path in enumerate(paths) if path == "validateInterfaces"]
@@ -352,6 +372,21 @@ def test_valid_replacement_is_validated_once_before_detach(monkeypatch, state):
     assert controller.attachments[0]["interfaces"] == [{"mode": "trunk", "interfaceRange": "Ethernet1/2", "nativeVlan": False}]
     assert [row["interfaceRange"] for row in controller.attachments[1]["interfaces"]] == ["Ethernet1/9"]
     assert all(row["attach"] is True for row in controller.attachments)
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_conflicting_vpc_peer_metadata_fails_before_omitted_network_cleanup(monkeypatch, check):
+    controller = Controller(False)
+    controller.attachments[1]["peerSwitchId"] = "OTHER"
+    baseline = deepcopy((controller.definitions, controller.attachments))
+    config = [{"network_name": "BLUE", "attach": [{"ip_address": "192.0.2.1"}]}]
+
+    result = run_module(monkeypatch, controller, "overridden", config, check=check)
+
+    assert result.get("failed") is True
+    assert "conflicting vPC peer metadata" in result["msg"]
+    _assert_staging_writes(controller, set())
+    assert (controller.definitions, controller.attachments) == baseline
 
 
 @pytest.mark.parametrize("state", ["staged", "overridden"])

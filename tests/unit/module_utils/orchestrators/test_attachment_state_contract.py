@@ -282,8 +282,11 @@ def _apply_vpc_phases(controller, state, desired, observed):
 @pytest.mark.parametrize("scope", ["standalone", "msd", "mcfg"])
 @pytest.mark.parametrize("check_mode", [False, True])
 @pytest.mark.parametrize("intent", ["omitted", "empty", "peer_explicit"])
-def test_vpc_authoritative_port_clear_updates_only_explicit_attachments_without_detaching(state, scope, check_mode, intent):
+@pytest.mark.parametrize("missing_direction", [None, "A", "B"])
+def test_vpc_authoritative_port_clear_updates_only_explicit_attachments_without_detaching(state, scope, check_mode, intent, missing_direction):
     current = _vpc_attachments()
+    if missing_direction:
+        current[("BLUE", missing_direction)].pop("peerSwitchId")
     source = {"networkName": "BLUE", "switchId": "A", "attach": True}
     if intent == "empty":
         source["interfaces"] = []
