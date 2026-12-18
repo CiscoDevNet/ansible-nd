@@ -157,6 +157,8 @@ ansible_httpapi_use_ssl=True
 ansible_httpapi_use_proxy=True
 ```
 
+For modules that support file logging, see the [logging configuration and examples](guides/logging.md).
+
 ## Testing
 
 Testing is currently done manually during the development of each module.
