@@ -2614,16 +2614,62 @@ def test_manage_state_gathered_local_only_filters_fetch_candidates_and_narrow_re
     assert gathered_resources == expected_resources
 
 
-def test_manage_resource_manager_merged_rejects_unsupported_pool_for_fabric_type():
+@pytest.mark.parametrize("fabric_type", ["vxlanIbgp", "vxlanEbgp", "aimlVxlanIbgp", "aimlVxlanEbgp"])
+def test_manual_underlay_plans_named_and_numbered_link_pools(fabric_type):
+    """The real module prepares loopback and numbered-link requests without rewriting pool names."""
+    allocations = [
+        _config(entity_name="SER1~loopback0", pool_type="IP", pool_name="LOOPBACK0_IP_POOL", scope_type="device_interface", resource="192.0.2.101"),
+        _config(
+            entity_name="SER2~loopback1",
+            pool_type="IP",
+            pool_name="LOOPBACK1_IP_POOL",
+            scope_type="device_interface",
+            switches=["SER2"],
+            resource="192.0.2.102",
+        ),
+        _config(entity_name="ANYCAST_RP", pool_type="IP", pool_name="ANYCAST_RP_IP_POOL", scope_type="fabric", switches=None, resource="192.0.2.103"),
+        _config(entity_name="SER1~Ethernet1/1~SER2~Ethernet1/1", pool_type="SUBNET", pool_name="SUBNET", scope_type="link", resource="192.0.2.4/30"),
+        _config(entity_name="SER1~Ethernet1/1", pool_type="IP", pool_name="192.0.2.4/30", scope_type="device_interface", resource="192.0.2.5"),
+        _config(
+            entity_name="SER2~Ethernet1/1", pool_type="IP", pool_name="192.0.2.4/30", scope_type="device_interface", switches=["SER2"], resource="192.0.2.6"
+        ),
+    ]
+    config = [allocation.model_dump(mode="json", exclude_none=True) for allocation in allocations]
+    nd = _mock_nd_module(fabric_type=fabric_type, config=config, check_mode=True)
+
+    with patch(
+        "ansible_collections.cisco.nd.plugins.module_utils.manage_resource_manager.nd_manage_resource_manager_resources.FabricSwitchInventory.from_fabric",
+        return_value=_mock_fabric_inventory(),
+    ):
+        module = NDResourceManagerModule(nd, Results(), log=LOG)
+        module.manage_state()
+
+    planned = module.changed_dict[0]["merged"]
+    assert {item["entityName"]: (item["poolName"], item["resourceValue"], item["scopeDetails"]["scopeType"]) for item in planned} == {
+        "SER1~loopback0": ("LOOPBACK0_IP_POOL", "192.0.2.101", "deviceInterface"),
+        "SER2~loopback1": ("LOOPBACK1_IP_POOL", "192.0.2.102", "deviceInterface"),
+        "ANYCAST_RP": ("ANYCAST_RP_IP_POOL", "192.0.2.103", "fabric"),
+        "SER1~Ethernet1/1~SER2~Ethernet1/1": ("SUBNET", "192.0.2.4/30", "link"),
+        "SER1~Ethernet1/1": ("192.0.2.4/30", "192.0.2.5", "deviceInterface"),
+        "SER2~Ethernet1/1": ("192.0.2.4/30", "192.0.2.6", "deviceInterface"),
+    }
+    assert all(call.args[1] == HttpVerbEnum.GET for call in nd.request.call_args_list)
+
+
+@pytest.mark.parametrize(
+    ("fabric_type", "pool_name"),
+    [("vxlanIbgp", "ROUTER_ID_POOL"), ("aimlVxlanIbgp", "L3_VNI"), ("aimlVxlanEbgp", "VPC_DOMAIN_ID")],
+)
+def test_manage_resource_manager_merged_rejects_unsupported_pool_for_fabric_type(fabric_type, pool_name):
     """Merged config rejects pool_name values unsupported for the fabric type."""
     nd = _mock_nd_module(
         state="merged",
-        fabric_type="vxlanIbgp",
+        fabric_type=fabric_type,
         config=[
             {
                 "entity_name": "router_id_a",
                 "pool_type": "ID",
-                "pool_name": "ROUTER_ID_POOL",
+                "pool_name": pool_name,
                 "scope_type": "fabric",
                 "resource": "100",
             }

@@ -138,6 +138,8 @@ notes:
   - Idempotence checking compares the existing resource value to the desired value.
   - Entity name matching is order-insensitive for tilde-separated serial numbers.
   - For C(state=gathered), partial filter entries are supported (e.g., just C(entity_name) or just C(switches)) to retrieve specific subsets of resources.
+  - Data Center and AI Data Center VXLAN fabrics use the link subnet as the pool name for numbered link endpoint IP reservations.
+  - On AI Data Center VXLAN fabrics, the named pools supported by this module are the routing and VTEP loopback pools, the anycast RP pool, and C(SUBNET).
 """
 
 EXAMPLES = """
