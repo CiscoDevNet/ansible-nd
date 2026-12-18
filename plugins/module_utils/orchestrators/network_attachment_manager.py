@@ -51,6 +51,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.ne
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import normalize_ethernet_interface_name
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.port_channel_common import normalize_port_channel_interface_name
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_deploy_targets import pending_detach_deploy_targets
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import (
     VpcAttachmentIndex,
     expand_desired_attachments_with_vpc_peers,
@@ -205,12 +206,17 @@ class NetworkAttachmentManager:
             if phase == "pre"
             else self.planned_attach_payloads(current, desired, state=state)
         )
-        if not payloads:
+        deploy_targets: dict[str, set[str]] = {}
+        if phase == "pre" and state in ("replaced", "overridden") and raw_attachment_details:
+            names = set(configured_network_names(config))
+            if current_network_names is not None:
+                names.intersection_update(current_network_names)
+            deploy_targets = pending_detach_deploy_targets(raw_attachment_details, "networkName", names, desired, self.attachment_status)
+        if not payloads and not deploy_targets:
             self._trace("network_attachment_phase_noop", phase=phase, desired_count=len(desired or {}), current_count=len(current or {}))
             return {"current": current} if phase == "pre" else {}
 
         deploy_enabled = deploy_enabled_by_network(config, getattr(self.coordinator, "config_actions", None))
-        deploy_targets: dict[str, set[str]] = {}
         reattach_desired = dict(requested)
         prepared: set[tuple[str, str]] = set()
         for payload in payloads:
@@ -1138,6 +1144,8 @@ class NetworkAttachmentManager:
         if deploy_enabled_names:
             attachment_details = self.current_attachment_details_ignore_missing(module_args, strategy, deploy_enabled_names)
             names_with_attached_switches: set[str] = set()
+            # Authoritative states handle saved detaches through scoped cleanup, not optional deployment.
+            include_detaches = module_args.get("state") not in ("replaced", "overridden")
             for attachment in attachment_details:
                 network_name = attachment.get("networkName")
                 switch_id = attachment.get("switchId")
@@ -1149,7 +1157,7 @@ class NetworkAttachmentManager:
                 pending_definition = network_name in pending_network_names
                 if attachment.get("attach") is True and (attachment_pending or pending_definition):
                     self.record_deploy_target(deploy_targets, network_name, switch_id)
-                if attachment.get("attach") is False and self.attachment_has_pending_delete_work(attachment):
+                if include_detaches and attachment.get("attach") is False and self.attachment_has_pending_delete_work(attachment):
                     self.record_deploy_target(deploy_targets, network_name, switch_id)
             for name in set(deploy_enabled_names) - names_with_attached_switches:
                 deploy_targets.setdefault(name, set())

@@ -5,8 +5,30 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable
 from typing import Any
+
+
+def pending_detach_deploy_targets(
+    attachments: Iterable[dict[str, Any]],
+    resource_name_field: str,
+    resource_names: Collection[str],
+    desired: Collection[tuple[str, str]],
+    attachment_status: Callable[[dict[str, Any]], str],
+) -> dict[str, set[str]]:
+    """Select saved detaches still awaiting deploy within the current task."""
+    targets: dict[str, set[str]] = {}
+    for row in attachments:
+        name, switch_id = row.get(resource_name_field), row.get("switchId")
+        if row.get("attach") is not False or not name or not switch_id or name not in resource_names or (name, switch_id) in desired:
+            continue
+        if attachment_status(row).lower() not in ("pending", "failed", "outofsync"):
+            continue
+        deployment = row.get("deploymentStatus")
+        if str(getattr(deployment, "value", deployment) or "").strip().lower() in ("inprogress", "deploymentinprogress", "previewinprogress"):
+            continue
+        targets.setdefault(name, set()).add(switch_id)
+    return targets
 
 
 class RequestedSwitchTargets:

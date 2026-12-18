@@ -40,6 +40,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_at
     VrfAttachmentModel,
     VrfAttachmentQueryRequestModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_deploy_targets import pending_detach_deploy_targets
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import (
     VpcAttachmentIndex,
     expand_desired_attachments_with_vpc_peers,
@@ -212,11 +213,16 @@ class VrfAttachmentManager:
         else:
             payloads = self.planned_attach_payloads(current, desired, state=state, strategy=strategy)
 
-        if not payloads:
+        deploy_targets: dict[str, set[str]] = {}
+        if phase == "pre" and state in ("replaced", "overridden") and raw_attachment_details:
+            names = set(vrf_names)
+            if current_vrf_names is not None:
+                names.intersection_update(current_vrf_names)
+            deploy_targets = pending_detach_deploy_targets(raw_attachment_details, "vrfName", names, desired, self.attachment_status)
+        if not payloads and not deploy_targets:
             self._trace("vrf_attachment_phase_noop", phase=phase, desired_count=len(desired or {}), current_count=len(current or {}))
             return {"current": current} if phase == "pre" else {}
 
-        deploy_targets: dict[str, set[str]] = {}
         for payload in payloads:
             vrf_name = payload.get("vrfName")
             if phase == "pre" and peers is not None and not is_external_connectivity:
@@ -972,6 +978,8 @@ class VrfAttachmentManager:
             deploy_target_map.setdefault(vrf_name, set())
 
         attached_vrfs: set[str] = set()
+        # Authoritative states handle saved detaches through scoped cleanup, not optional deployment.
+        include_detaches = module_args.get("state") not in ("replaced", "overridden")
         for attachment in attachment_details:
             vrf_name = attachment.get("vrfName")
             switch_id = attachment.get("switchId")
@@ -979,7 +987,7 @@ class VrfAttachmentManager:
                 continue
             attached = attachment.get("attach")
             scope = deploy_scope.get(vrf_name, "resource")
-            pending_attachment = (attached is True or attached is False) and self.attachment_has_pending_delete_work(attachment)
+            pending_attachment = (attached is True or (include_detaches and attached is False)) and self.attachment_has_pending_delete_work(attachment)
             if attached is True and switch_id:
                 attached_vrfs.add(vrf_name)
             if vrf_name in switch_level_names and switch_id and (attached is True or pending_attachment):

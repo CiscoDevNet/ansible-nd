@@ -38,9 +38,11 @@ class _Controller:
         self.collection = resource + "s"
         self.definitions = {}
         self.attachments = {}
+        self.extra_attachments = []
         self.calls = []
         self.missing_queries = []
         self.query_error = None
+        self.fail_deploy = False
         self.switch_response = {"switches": [{"switchId": "SW1", "fabricManagementIp": "192.0.2.10"}]}
 
     def request(self, verb, path, payload):
@@ -68,6 +70,7 @@ class _Controller:
             rows = []
             for name in names:
                 rows.append(deepcopy(self.attachments.get(name, {self.name: name, "switchId": "SW1", "vlanId": 3300, "attach": False})))
+            rows.extend(deepcopy(row) for row in self.extra_attachments if row[self.name] in names)
             return 200, {"attachments": rows, "meta": {"counts": {"remaining": 0, "total": len(rows)}}}
         if path.endswith("/validateInterfaces"):
             return 200, {"results": [{self.name: item[self.name], "status": "success"} for item in payload["attachments"]]}
@@ -79,13 +82,18 @@ class _Controller:
         if verb == "POST" and path.endswith("Attachments"):
             for row in payload["attachments"]:
                 self.attachments[row[self.name]] = {**self.attachments.get(row[self.name], {}), **row}
+                if row["attach"] is False:
+                    self.attachments[row[self.name]]["status"] = "pending"
             return 200, {"results": [{self.name: row[self.name], "status": "success"} for row in payload["attachments"]]}
         if verb == "PUT" and path.rsplit("/", 2)[-2] == self.collection:
             self.definitions[payload[self.name]] = payload
             return 204, {}
         if verb == "POST" and path.endswith("Actions/deploy"):
-            for name in payload[self.names]:
-                self.attachments[name]["status"] = "deployed"
+            if self.fail_deploy:
+                return 400, {"code": 400, "message": "Injected detach deployment failure"}
+            for row in (*self.attachments.values(), *self.extra_attachments):
+                if row[self.name] in payload[self.names] and row["switchId"] in payload["switchIds"]:
+                    row["status"] = "deployed" if row["attach"] else "notApplicable"
             return 202, {}
         raise AssertionError(f"Unexpected request: {verb} {path} {payload}")
 
@@ -122,11 +130,16 @@ def workflow(monkeypatch):
             },
         )
 
-        def coordinator(config, state="merged", check=False):
+        def coordinator(config, state="merged", check=False, actions=None):
             spec = network_module_argument_spec() if resource == "network" else strategy.get_argument_spec()
             validated = ArgumentSpecValidator({"config": {"type": "list", "elements": "dict", "options": spec}}).validate({"config": deepcopy(config)})
             assert not validated.error_messages
             module = _Module(validated.validated_parameters["config"], state, check)
+            if actions is not None:
+                module.params["config_actions"] = actions
+                for raw, parsed in zip(config, module.params["config"]):
+                    if "deploy" not in raw:
+                        parsed.pop("deploy", None)
             cls = NetworkWorkflowCoordinator if resource == "network" else VrfWorkflowCoordinator
             return cls(module=module, strategy=strategy)
 
@@ -292,6 +305,116 @@ def test_mixed_preview_retains_existing_pending_deployment(workflow, resource, t
         controller.calls.clear()
         assert coordinator([existing, new]).run()["changed"] is False
         assert controller.writes == []
+
+
+def _seed_detach_case(controller, coordinator):
+    entry = _entry(controller.resource, "EXISTING")
+    _seed(controller, coordinator, entry)
+    controller.attachments["EXISTING"].update(attach=False, status="notApplicable")
+    entry["attach"] = []
+    # Start the retry tests with authoritative definition defaults already applied.
+    coordinator([entry], "replaced").run()
+    controller.calls.clear()
+    return entry
+
+
+@pytest.mark.parametrize("resource", ["network", "vrf"])
+@pytest.mark.parametrize("topology", ["standalone", "group", "multicluster"])
+@pytest.mark.parametrize("state", ["replaced", "overridden"])
+def test_failed_detach_deployment_retries_only_the_scoped_deploy(workflow, resource, topology, state):
+    controller, coordinator = workflow(resource, topology)
+    entry = _seed_detach_case(controller, coordinator)
+    controller.attachments["EXISTING"].update(attach=True, status="inSync")
+    if state == "replaced":
+        _seed(controller, coordinator, _entry(resource, "UNLISTED", 31002))
+        controller.attachments["UNLISTED"].update(attach=False, status="pending")
+    untouched = deepcopy(controller.attachments.get("UNLISTED"))
+    deploy_payload = {controller.names: ["EXISTING"], "switchIds": ["SW1"]}
+
+    controller.fail_deploy = True
+    with pytest.raises(RuntimeError, match="Injected detach deployment failure"):
+        coordinator([entry], state).run()
+    assert [path.rsplit("/", 1)[-1] for _verb, path, _body in controller.writes] == [resource + "Attachments", "deploy"], controller.writes
+    assert controller.writes[-1][2] == deploy_payload
+    assert controller.attachments["EXISTING"]["attach"] is False
+    assert controller.attachments["EXISTING"]["status"] == "pending"
+
+    controller.fail_deploy = False
+    controller.calls.clear()
+    preview = coordinator([entry], state, check=True).run()
+    assert preview["check_mode_deploy_payloads"] == [deploy_payload]
+    assert not preview.get("check_mode_attachment_payloads")
+    assert not controller.writes
+
+    controller.calls.clear()
+    retry = coordinator([entry], state).run()
+    assert retry["changed"] is True
+    [deploy] = controller.writes
+    assert deploy[0] == "POST" and deploy[1].endswith(f"/{resource}Actions/deploy") and deploy[2] == deploy_payload
+    assert sum(path.endswith("Attachments/query") for _verb, path, _body in controller.calls) == 1
+    assert controller.attachments.get("UNLISTED") == untouched
+    assert controller.attachments["EXISTING"]["status"] == "notApplicable"
+
+    controller.calls.clear()
+    assert coordinator([entry], state).run()["changed"] is False
+    assert not controller.writes
+
+
+@pytest.mark.parametrize("resource", ["network", "vrf"])
+@pytest.mark.parametrize(
+    "status_fields,should_deploy",
+    [
+        ({"status": "pending"}, True),
+        ({"status": "failed"}, True),
+        ({"status": "deploymentInProgress"}, False),
+        ({"status": "pending", "deploymentStatus": "inProgress"}, False),
+    ],
+)
+def test_replace_switch_scope_does_not_widen_pending_detach(workflow, resource, status_fields, should_deploy):
+    controller, coordinator = workflow(resource)
+    entry = _seed_detach_case(controller, coordinator)
+    controller.attachments["EXISTING"].update(status_fields)
+    entry.pop("deploy")
+
+    coordinator([entry], "replaced", actions={"deploy": True, "type": "switch"}).run()
+
+    if should_deploy:
+        [deploy] = controller.writes
+        assert deploy[1].endswith(f"/{resource}Actions/deploy")
+        assert deploy[2] == {controller.names: ["EXISTING"], "switchIds": ["SW1"]}
+    else:
+        assert not controller.writes
+
+
+@pytest.mark.parametrize("resource", ["network", "vrf"])
+def test_staged_does_not_deploy_saved_detach(workflow, resource):
+    controller, coordinator = workflow(resource)
+    entry = _seed_detach_case(controller, coordinator)
+    controller.attachments["EXISTING"]["status"] = "pending"
+    result = coordinator([entry], "staged").run()
+    assert result["changed"] is False, controller.writes
+    assert not controller.writes
+    assert controller.attachments["EXISTING"]["status"] == "pending"
+
+
+@pytest.mark.parametrize("resource", ["network", "vrf"])
+@pytest.mark.parametrize("retain_pair", [False, True])
+def test_saved_vpc_detach_retry_respects_inferred_desired_peer(workflow, resource, retain_pair):
+    controller, coordinator = workflow(resource)
+    entry = _seed_detach_case(controller, coordinator)
+    source = controller.attachments["EXISTING"]
+    source.update(status="pending", peerSwitchId="SW2")
+    controller.extra_attachments.append({**source, "switchId": "SW2", "peerSwitchId": "SW1"})
+    if retain_pair:
+        entry["attach"] = [{"ip_address": "192.0.2.10"}]
+    result = coordinator([entry], "replaced", check=True).run()
+    assert not controller.writes
+    if retain_pair:
+        assert not result.get("check_mode_deploy_payloads")
+        assert {row["switchId"] for row in result["check_mode_attachment_payloads"] if row["attach"]} == {"SW1", "SW2"}
+    else:
+        assert result["check_mode_deploy_payloads"] == [{controller.names: ["EXISTING"], "switchIds": ["SW1", "SW2"]}]
+        assert not result.get("check_mode_attachment_payloads")
 
 
 @pytest.mark.parametrize("check", [False, True])
