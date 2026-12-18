@@ -10,18 +10,14 @@ module: nd_manage_vrfs
 version_added: "2.0.0"
 short_description: Manages VRF definitions on Cisco Nexus Dashboard.
 description:
-  - Manages VRF definitions on Cisco Nexus Dashboard across standalone
-    fabrics, Fabric groups, and Multi-cluster Fabric groups.
-  - This module manages VRF definitions, parent or standalone VRF switch
-    attachments, and optional deployment of pending VRF changes.
-  - Supported VRF definition properties include identity, custom templates,
-    VLAN/SVI, security group defaults, TRM, routing, netflow, and route targets.
-  - Automatically detects fabric type from the ND API and routes to the
-    appropriate workflow without requiring extra user input.
-  - For Fabric groups and Multi-cluster Fabric groups, supports child-fabric coordination
-    via the C(child_fabric_config) parameter inside each VRF definition.
-  - Child fabrics only permit C(state=gathered) when targeted directly;
-    all write operations must be driven through the parent fabric.
+  - Manages VRF definitions, switch attachments, and deployment on Cisco Nexus Dashboard.
+  - Supports standalone Data Center VXLAN EVPN and AI Data Center VXLAN EVPN
+    fabrics with iBGP or eBGP, Campus VXLAN EVPN fabrics, and External and
+    Inter-fabric Connectivity fabrics.
+  - Automatically detects the fabric type from Nexus Dashboard.
+  - Supports Fabric groups and Multi-cluster Fabric groups. Use C(child_fabric_config)
+    for member-specific settings. When targeting a member directly, only
+    V(gathered) is supported; make changes through the parent fabric.
 author:
   - Akshayanat C S (@achengam)
 options:
@@ -35,24 +31,37 @@ options:
   state:
     description:
       - Desired state of the VRF resources.
-      - V(merged) creates or updates VRFs that do not match the desired config.
-      - V(replaced) replaces existing VRFs that match the desired config.
-      - V(overridden) replaces all VRFs; removes any not in config.
+      - V(merged) creates named VRFs when absent and updates supplied properties, preserving omitted properties and unlisted VRFs.
+      - V(replaced) creates or replaces named VRFs. Omitted manageable scalars reset to defaults or clear where supported;
+        omitted lists clear or default. Unlisted VRFs remain unchanged.
+      - V(overridden) uses V(replaced) property semantics and deletes VRFs omitted from O(config).
+      - Existing allocated VRF IDs, VLAN IDs and L3VNI-without-VLAN mode are retained when omitted.
       - V(deleted) removes specified VRFs (or all if config is empty).
       - V(gathered) returns current VRF state (the only state allowed on child
         fabrics when targeted directly).
       - V(staged) uses V(replaced) definition semantics for listed VRFs, so
         omitted definition properties can be reset to their defaults.
-      - V(staged) uses fabric-wide V(overridden) attachment scope. Attachments
-        not present in the desired config are detached, but VRF definitions are
-        retained.
+      - V(staged) uses fabric-wide V(overridden) attachment scope by default.
+        Use O(staged_attachment_scope=listed) to preserve attachments on unlisted VRFs.
+        Neither scope deletes VRF definitions.
       - V(staged) always skips deployment. Item-level C(deploy=true) is ignored;
         deploy staged changes later with a deployment workflow.
       - V(staged) with C(config=[]) stages detachment of every current VRF
-        attachment while retaining all VRF definitions.
+        attachment with O(staged_attachment_scope=fabric), or does nothing with O(staged_attachment_scope=listed).
     type: str
     choices: [ merged, replaced, overridden, deleted, gathered, staged ]
     default: merged
+  staged_attachment_scope:
+    description:
+      - Controls which VRFs are included in attachment reconciliation with O(state=staged).
+      - V(fabric) detaches attachments omitted from the desired configuration, including attachments on unlisted VRFs.
+      - V(listed) detaches only from VRFs named in O(config), leaving unlisted VRFs and their attachments unchanged.
+      - For each listed VRF, specify all switches that should remain attached. An empty or omitted C(attach) list
+        detaches all switches from that VRF.
+      - V(listed) is only valid with O(state=staged). The scope does not change definition reconciliation or enable deployment.
+    type: str
+    choices: [ fabric, listed ]
+    default: fabric
   config_actions:
     description:
       - Controls optional deployment after VRF changes.
@@ -82,7 +91,8 @@ options:
         default: resource
   deletion_mode:
     description:
-      - V(standard) retains the ordinary detach, optional deployment, and VRF deletion workflow.
+      - V(standard) detaches attachments and deploys required switch-scoped cleanup before removing VRFs.
+      - The readiness wait applies only to VRFs targeted by cleanup deployments. VRFs with no cleanup targets are submitted for removal without a deployment.
       - V(finalize) deletes only explicitly named VRF definitions on a standalone Manage fabric without attachment or deployment requests.
       - The caller is responsible for completing detachment and deployment before selecting finalization.
       - Normal definition discovery, input validation, Network dependency checks and deletion error handling still apply.
@@ -114,13 +124,9 @@ options:
         V(merged), V(replaced), V(overridden), and V(staged). These properties
         are ignored in top-level V(gathered) and V(deleted) selectors.
       - For child fabrics targeted directly, only C(state=gathered) is supported.
-      - External Connectivity and VXLAN External fabrics support VRF definitions
-        with C(vrf_name) and optional C(vrf_description) only. Attachments and
-        VXLAN-specific properties are not supported.
-      - On ND 4.2.1, External VRFs support name-only creation, unchanged reconciliation,
-        gathering, and deletion. Managed descriptions and in-place definition updates
-        require ND 4.3.1 or later and a detectable controller version.
-      - Unsupported External updates fail before workflow writes.
+      - On External and Inter-fabric Connectivity fabrics, specify C(vrf_name)
+        and optionally C(vrf_description). Standard VXLAN VRF definition
+        properties, such as C(vrf_id) and C(vlan_id), do not apply.
     type: list
     elements: dict
     required: true
@@ -348,7 +354,9 @@ options:
         description: Underlay IPv4 multicast address. Requires IPv4 or IPv6 TRM. Not applicable on parent fabrics.
         type: str
       overlay_mcast_group:
-        description: Overlay multicast group (224.0.0.0/4 range). Requires C(trm_enable=true). Not applicable on parent fabrics.
+        description:
+          - Overlay IPv4 multicast group within C(224.0.0.0/4). Requires C(trm_enable=true). Not applicable on parent fabrics.
+          - Supply a CIDR prefix, such as C(239.12.0.0/24). Update playbooks that use a bare address to include the intended prefix length.
         type: str
       v6_overlay_mcast_group:
         description: Overlay IPv6 multicast group/prefix in CIDR notation. Requires C(ipv6_trm=true); NX-OS only.
@@ -459,12 +467,18 @@ options:
           - Parent/standalone switch attachment entries for this VRF.
           - Switches are identified by management IP address and resolved before
             attachment changes are applied.
-          - If C(attach) entries are present, the module attaches the VRF to
-            those switches.
-          - In C(state=replaced), omitting C(attach) deattaches existing
-            attachments for the matching VRF.
-          - In C(state=overridden), attachments not specified in the desired
-            configuration are deattached.
+          - ND may identify a vPC peer to attach automatically. List each member
+            explicitly to set its attachment options or free-form configuration.
+          - On External and Inter-fabric Connectivity fabrics, specify only C(ip_address)
+            for each switch. The switch must belong to the target fabric.
+            C(attachment_options) and C(freeform_config) are not supported on these fabrics.
+          - In V(merged), omitting C(attach) preserves existing attachments.
+          - In V(replaced), list every switch that should remain attached. An empty
+            or omitted C(attach) list detaches all switches from the named VRF
+            without deleting the VRF.
+          - In V(overridden), attachments not specified in the desired configuration are detached.
+          - Disabling O(config_actions.deploy) skips optional deployment. Detaching
+            can still require cleanup deployment scoped to the VRF and affected switches.
           - Not supported under C(child_fabric_config).
         type: list
         elements: dict
@@ -476,10 +490,15 @@ options:
           freeform_config:
             description:
               - Additional free-form CLI configuration for this attachment.
+              - Omission preserves the saved value in V(merged) and clears it in V(replaced) and V(overridden).
             type: str
           attachment_options:
             description:
               - Attachment-specific options for this switch.
+              - In V(merged), omitted options retain saved writable values; an empty dictionary resets the options.
+              - In V(replaced) and V(overridden), omitted options reset to defaults or are cleared, including route-target lists.
+              - Loopback changes require an ID and at least one address in the effective attachment.
+                Only V(merged) inherits omitted members of that combination from existing state.
             type: dict
             suboptions:
               dpu_secure:
@@ -529,6 +548,8 @@ options:
             VRF Lite advertising, BGP, and NetFlow settings.
           - In C(state=merged), omitted fields retain the existing child VRF setting.
             C(state=replaced) and C(state=overridden) use authoritative state semantics.
+          - Authoritative states reset omitted editable settings on member fabrics, including when the member entry is omitted.
+            Inherited parent fields and existing L3VNI-without-VLAN mode are retained.
           - VRF identity, security, VLAN/SVI and other General fields, Advanced
             text fields and IPv6 link-local, VPN/EVPN targets, RT auto-generation,
             templates, attachments, and deployment are parent-owned or locked.
@@ -588,7 +609,9 @@ options:
             description: Underlay IPv4 multicast address. Required for IPv4 or IPv6 TRM.
             type: str
           overlay_mcast_group:
-            description: Overlay multicast group (224.0.0.0/4 range). Requires C(trm_enable=true).
+            description:
+              - Overlay IPv4 multicast group within C(224.0.0.0/4). Requires C(trm_enable=true).
+              - Supply a CIDR prefix, such as C(239.12.0.0/24). Bare addresses are not accepted.
             type: str
           v6_overlay_mcast_group:
             description: Overlay IPv6 multicast group/prefix in CIDR notation. Requires C(ipv6_trm=true); NX-OS only.
@@ -704,7 +727,7 @@ EXAMPLES = r"""
         rp_address: 10.254.254.1
         rp_loopback_id: 100
         underlay_mcast_ip: 239.1.1.1
-        overlay_mcast_group: 239.1.1.2
+        overlay_mcast_group: 239.1.1.0/24
 
 # Standalone fabric - create user-defined VRF
 - name: Create user-defined VRF
@@ -836,6 +859,16 @@ EXAMPLES = r"""
         vrf_description: "Green VRF"
         attach:
           - ip_address: 192.0.2.11
+
+- name: Stage attachment changes for one External VRF without touching other VRFs
+  cisco.nd.nd_manage_vrfs:
+    fabric_name: external_fabric
+    state: staged
+    staged_attachment_scope: listed
+    config:
+      - vrf_name: EdgeVRF
+        attach:
+          - ip_address: 192.0.2.10
 """
 
 RETURN = r"""
@@ -1063,6 +1096,7 @@ def main():
                 "staged",
             ],
         ),
+        staged_attachment_scope=dict(type="str", default="fabric", choices=["fabric", "listed"]),
         deletion_mode=dict(type="str", default="standard", choices=["standard", "finalize"]),
         config=dict(
             type="list",

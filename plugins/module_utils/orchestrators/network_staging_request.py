@@ -53,7 +53,7 @@ def _normalize_options(value, options):
     return result
 
 
-def network_staging_request_digest(fabric, state, config, config_actions=None):
+def network_staging_request_digest(fabric, state, config, config_actions=None, *, staged_attachment_scope=None):
     """Return a deterministic SHA256 binding raw and Ansible-expanded requests.
 
     Known omitted/None options resolve to their native defaults or disappear.
@@ -66,5 +66,8 @@ def network_staging_request_digest(fabric, state, config, config_actions=None):
         "config": _normalize_value([] if config is None else config, {"type": "list", "elements": "dict", "options": _network_spec()}),
         "config_actions": {} if config_actions is None else deepcopy(config_actions),
     }
+    # Retain the existing digest for fabric-wide requests, including the explicit default.
+    if staged_attachment_scope not in (None, "fabric"):
+        payload["staged_attachment_scope"] = staged_attachment_scope
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

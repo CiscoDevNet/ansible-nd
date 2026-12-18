@@ -52,6 +52,27 @@ def test_pending_resource_definition_selects_its_current_attachments(topology):
     assert manager.build_deploy_payloads(config, targets) == [{"vrfNames": ["BLUE"], "switchIds": ["SW1", "SW2"]}]
 
 
+@pytest.mark.parametrize("definition_changed", [False, True])
+def test_resource_deploy_does_not_select_peer_marked_pending_only_by_replay(definition_changed):
+    from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_state_machine import VrfStateMachine
+
+    manager = _manager()
+    coordinator = manager.coordinator
+    coordinator._build_deploy_payloads = manager.build_deploy_payloads
+    coordinator._build_pending_vrf_deploy_targets = lambda *_args, **_kwargs: {"BLUE": {"SW1", "SW2", "SW3"}}
+    result = VrfStateMachine(coordinator)._deploy_after_attachment_changes(
+        {"changed": True},
+        [{"vrf_name": "BLUE"}],
+        {"state": "replaced"},
+        SimpleNamespace(),
+        {},
+        {"deploy_targets": {"BLUE": {"SW1"}}, "peer_replay_deploy_exclusions": {"BLUE": {"SW2"}}},
+        True,
+        changed_vrf_names={"BLUE"} if definition_changed else set(),
+    )
+    assert result["_deferred_deploy_payloads"] == [{"vrfNames": ["BLUE"], "switchIds": ["SW1", "SW2", "SW3"] if definition_changed else ["SW1", "SW3"]}]
+
+
 @pytest.mark.parametrize("scope", ["resource", "switch"])
 @pytest.mark.parametrize("with_id", [False, True])
 def test_delete_readiness_retries_are_resource_filtered_and_never_widen(scope, with_id, monkeypatch):
@@ -135,6 +156,7 @@ def test_staged_state_never_runs_pre_detach_deployment():
 
     manager = _manager()
     coordinator = manager.coordinator
+    coordinator.attachments = manager
     sm = SimpleNamespace(existing=[], manage_state=lambda: None)
     coordinator.strategy = SimpleNamespace()
     coordinator._configured_vrf_names = lambda _config: ["BLUE"]

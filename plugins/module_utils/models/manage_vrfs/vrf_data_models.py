@@ -33,6 +33,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.nested import (
 )
 
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.enums import (
+    AI_VXLAN_VRF_TYPES,
     ConfigurationStatus,
     OperationStatus,
     VrfType,
@@ -42,6 +43,9 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.valida
     VrfValidators,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.capabilities import VrfWriteCapabilities
+
+_VXLAN_RECONCILIATION_TYPES = VXLAN_VRF_TYPES | AI_VXLAN_VRF_TYPES
+_DISABLED_TRM_RP_DIFF_TYPES = AI_VXLAN_VRF_TYPES | {VrfType.VXLAN_IBGP.value, VrfType.VXLAN_EBGP.value}
 
 # =============================================================================
 # Nested / shared nested models
@@ -145,7 +149,7 @@ class TrmData(NDNestedModel):
     v4_multicast_group: str | None = Field(
         default=None,
         alias="v4MulticastGroup",
-        description="Multicast group for TRMv4",
+        description="IPv4 multicast group/prefix in CIDR notation for TRMv4",
     )
     # trmV6Fields
     v6_rp_absent: bool | None = Field(
@@ -185,10 +189,15 @@ class TrmData(NDNestedModel):
     def validate_v4_rp_address(cls, v: str | None) -> str | None:
         return VrfValidators.validate_ipv4_address(v)
 
-    @field_validator("l3_vni_multicast_group", "v4_multicast_group", mode="before")
+    @field_validator("l3_vni_multicast_group", mode="before")
     @classmethod
-    def validate_ipv4_fields(cls, v: str | None) -> str | None:
+    def validate_underlay_mcast_group(cls, v: str | None) -> str | None:
         return VrfValidators.validate_ipv4_address(v)
+
+    @field_validator("v4_multicast_group", mode="before")
+    @classmethod
+    def validate_v4_multicast_group(cls, v: str | None) -> str | None:
+        return VrfValidators.validate_overlay_mcast_group(v)
 
     @field_validator("v6_rp_address", mode="before")
     @classmethod
@@ -660,12 +669,42 @@ class VrfDataModel(NDBaseModel):
         self._flatten_fabric_data(data, fabric_data)
         return data
 
+    def get_diff(self, other: NDBaseModel, exclude_unset: bool = False) -> bool:
+        """Compare omitted and false external RP only when both VRFs disable that TRM family."""
+        if exclude_unset or not isinstance(other, type(self)) or self.vrf_type != other.vrf_type or self.vrf_type not in _DISABLED_TRM_RP_DIFF_TYPES:
+            return super().get_diff(other, exclude_unset=exclude_unset)
+
+        current_trm = (self.fabric_data or {}).get("trmData")
+        proposed_trm = (other.fabric_data or {}).get("trmData")
+        if not isinstance(current_trm, dict) or not isinstance(proposed_trm, dict):
+            return super().get_diff(other)
+
+        current_flags, proposed_flags = {}, {}
+        for enabled, external in (("ipv4Trm", "v4RpExternal"), ("ipv6Trm", "v6RpExternal")):
+            if current_trm.get(enabled) is not False or proposed_trm.get(enabled) is not False:
+                continue
+            if external not in current_trm and proposed_trm.get(external) is False:
+                current_flags[external] = False
+            elif external not in proposed_trm and current_trm.get(external) is False:
+                proposed_flags[external] = False
+
+        # Fill the missing flags on comparison copies, never on the models sent to ND.
+        current = self
+        if current_flags:
+            current = self.model_copy(update={"fabric_data": {**self.fabric_data, "trmData": {**current_trm, **current_flags}}})
+        if proposed_flags:
+            other = other.model_copy(update={"fabric_data": {**other.fabric_data, "trmData": {**proposed_trm, **proposed_flags}}})
+        return NDBaseModel.get_diff(current, other)
+
     def to_diff_dict(self, **kwargs) -> dict[str, Any]:
-        """Compare cleared route targets without expanding sparse intent."""
+        """Compare cleared VXLAN text and route targets without expanding sparse intent."""
         data = super().to_diff_dict(**kwargs)
-        if self.vrf_type in VXLAN_VRF_TYPES and not kwargs.get("exclude_unset", False):
+        full_comparison = not kwargs.get("exclude_unset", False)
+        if full_comparison and self.vrf_type in _VXLAN_RECONCILIATION_TYPES:
             core = data.get("coreData") or {}
             data["coreData"] = core
+            for key in ("vrfVlanName", "vrfInterfaceDescription", "vrfDescription"):
+                core.setdefault(key, "")
             for name, field in VxlanCoreData.model_fields.items():
                 if field.default_factory is list:
                     alias = field.alias or name
@@ -708,7 +747,7 @@ class VrfDataModel(NDBaseModel):
             if field_name in merged.model_fields_set and isinstance(current, dict) and isinstance(update, dict):
                 setattr(merged, field_name, self._merge_nested_data(current, update))
         result = super().merge(merged)
-        if self.vrf_type in VXLAN_VRF_TYPES and isinstance(self.fabric_data, dict):
+        if self.vrf_type in _VXLAN_RECONCILIATION_TYPES and isinstance(self.fabric_data, dict):
             supplied = other.fabric_data if isinstance(other.fabric_data, dict) else {}
             self._prune_inherited_trm(self.fabric_data, supplied)
             if supplied.get("netflow") is False and "netflowMonitor" not in supplied:
@@ -716,10 +755,10 @@ class VrfDataModel(NDBaseModel):
         return result
 
     def merge_would_change(self, other: "VrfDataModel") -> bool:
-        """Include conditional TRM clears in sparse comparison."""
+        """Include conditional TRM and NetFlow clears in sparse comparison."""
         if super().merge_would_change(other):
             return True
-        if self.vrf_type not in VXLAN_VRF_TYPES:
+        if self.vrf_type not in _VXLAN_RECONCILIATION_TYPES:
             return False
         supplied = other.fabric_data if isinstance(other.fabric_data, dict) else {}
         trm = supplied.get("trmData") if isinstance(supplied.get("trmData"), dict) else {}
