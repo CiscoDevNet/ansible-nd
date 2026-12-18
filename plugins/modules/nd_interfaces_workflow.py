@@ -96,6 +96,10 @@ options:
         - V(loopback) groups use standalone-family create/update handling for V(merged) and V(replaced), without implicit workflow policy transitions.
         - V(overridden) treats this family's configuration as authoritative and expands interface inventory scope to the complete fabric.
           It does not claim unlisted interfaces owned by other policy families.
+          An V(ethernet_trunk_host) or V(ethernet_routed) group also returns an unlisted NX-OS physical Ethernet interface left at
+          the unconfigured default of the other mode to the default for its switch role (a trunk host on leaf and ToR switches, a
+          routed host on spine and border switches), unless another resource group in the same task configures that interface,
+          uses it as a port-channel or vPC member, or creates a subinterface on it.
           IOS-XE physical Ethernet families retain the standalone modules' merge-only override behavior; unlisted IOS-XE ports are
           not reset. Explicitly name a port with V(deleted) to reset it.
         - V(deleted) acts on each explicitly listed identity regardless of its current policy family, provided the current interface is in
