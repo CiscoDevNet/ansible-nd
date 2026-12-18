@@ -57,7 +57,7 @@ class VpcAttachmentIndex:
 
     def confirmed_new_pair(self, key: AttachmentKey, peer: AttachmentKey) -> bool:
         # Keep first-attach elision limited to reciprocal, explicitly new controller rows.
-        return self._new_binding(key, peer) and self._new_binding(peer, key)
+        return self._new_binding(key=key, peer=peer) and self._new_binding(key=peer, peer=key)
 
 
 def single_member_first_attach_payloads(
