@@ -25,6 +25,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters
 from ansible_collections.cisco.nd.plugins.module_utils.interface_observed_satisfaction import observed_satisfaction
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_coordinator import InterfaceWorkflowCoordinator
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_planner import InterfaceWorkflowConflictError
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import NDBaseInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_base import EthernetBaseOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.tests.unit.module_utils.test_ethernet_role_reset_target import NX_ROUTED_421, NX_ROUTED_431
@@ -644,3 +645,88 @@ def test_interface_workflow_role_default_00240() -> None:
 
     assert plan.mutation_count == 1
     assert [model.interface_name for model in plan.resources[0].deploy_only_deletes] == [NAME]
+
+
+def _staged_child_tombstone(name: str) -> dict:
+    """Build the `ethernet` / `interface_delete` row ND lists for a subinterface whose removal is staged but not deployed."""
+    return {
+        "interfaceName": name,
+        "interfaceType": "ethernet",
+        "switchId": SWITCH_ID,
+        "configData": {
+            "networkOS": {
+                "networkOSType": "nx-os",
+                "policy": {"policyType": "userDefined", "templateName": "interface_delete", "templateConfig": {"ReadOnlyOnEdit": True}},
+            }
+        },
+    }
+
+
+def test_interface_workflow_role_default_00250() -> None:
+    """
+    # Summary
+
+    Verify a parent already at its role default is rejected while the removal of a child subinterface is staged but not deployed and
+    the task does not name that child (PR #726 review).
+
+    ## Test
+
+    - `Ethernet1/60` is a defaults-only trunk port on a leaf: an earlier run staged its reset with `config_actions.deploy: false`
+    - `Ethernet1/60.110` is listed as the `ethernet` / `interface_delete` row of a staged removal
+    - Only the parent is deleted through the workflow
+    - Planning fails on the child subinterface; only the inventory GET was sent
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    - InterfaceWorkflowPlanner._children_by_parent
+    """
+    child_name = f"{NAME}.110"
+    planner, recorder, resources = _routed_plan([_row("trunk", NX_TRUNK_421), _staged_child_tombstone(child_name)], [NAME], role="leaf")
+
+    with pytest.raises(InterfaceWorkflowValidationError, match=rf"child subinterfaces exist on switch {SWITCH_ID}: {child_name}"):
+        planner.plan(resources)
+    assert len(recorder.calls) == 1
+
+
+def test_interface_workflow_role_default_00260(monkeypatch) -> None:
+    """
+    # Summary
+
+    Verify the same parent is still planned as a deploy-only delete when the task also names the child whose removal is staged.
+
+    ## Test
+
+    - `Ethernet1/60` is a defaults-only trunk port on a leaf and `Ethernet1/60.110` is listed as a staged-removal row
+    - The preview of the child reports only its own `no interface` command pending
+    - Both are deleted in one workflow task
+    - The child is a staged delete target and the parent is a deploy-only delete
+
+    ## Classes and Methods
+
+    - InterfaceWorkflowPlanner.plan
+    - InterfaceWorkflowPlanner._children_after_planned_deletes
+    """
+    child_name = f"{NAME}.110"
+    child_preview = {
+        "configurationDiffs": [
+            {
+                "switchId": SWITCH_ID,
+                "interfaceName": child_name,
+                "status": "success",
+                "combinedConfigs": [
+                    {"configType": "running", "config": f"interface {child_name}\n  encapsulation dot1q 110\n", "lines": 2},
+                    {"configType": "pending", "config": f"no interface {child_name}\nconfigure terminal\n", "lines": 2},
+                    {"configType": "expected", "config": "", "lines": 0},
+                ],
+            }
+        ]
+    }
+    monkeypatch.setattr(NDBaseInterfaceOrchestrator, "_preview_interfaces", lambda _self, _payload: deepcopy(child_preview))
+    planner, _recorder, resources = _routed_plan([_row("trunk", NX_TRUNK_421), _staged_child_tombstone(child_name)], [NAME], role="leaf")
+    resources.insert(0, {"type": "subinterface_managed", "state": "deleted", "config": [{"switch_ip": SWITCH_IP, "interface_name": child_name}]})
+
+    plan = planner.plan(resources)
+
+    assert plan.staged_delete_targets == ((child_name, SWITCH_ID),)
+    assert [model.interface_name for model in plan.resources[1].deploy_only_deletes] == [NAME]
