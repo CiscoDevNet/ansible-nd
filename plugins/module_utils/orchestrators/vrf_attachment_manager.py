@@ -40,7 +40,9 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_vrfs.vrf_at
     VrfAttachmentModel,
     VrfAttachmentQueryRequestModel,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_deploy_targets import pending_detach_deploy_targets
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import (
+    VpcAttachmentIndex,
     expand_desired_attachments_with_vpc_peers,
     single_member_first_attach_payloads,
 )
@@ -153,6 +155,8 @@ class VrfAttachmentManager:
         current_vrf_names: list[str] | None = None,
         current: dict[tuple[str, str], dict[str, Any]] | None = None,
         attachment_details: list[dict[str, Any]] | None = None,
+        *,
+        peers: VpcAttachmentIndex | None = None,
     ) -> dict[str, Any]:
         state = module_args.get("state", "merged")
         config = module_args.get("config") or []
@@ -198,10 +202,10 @@ class VrfAttachmentManager:
 
         requested = desired
         is_external_connectivity = self._is_external_connectivity_fabric(strategy)
+        if peers is None and not is_external_connectivity:
+            peers = VpcAttachmentIndex(raw_attachment_details if raw_attachment_details is not None else current.values(), "vrfName")
         if desired and not is_external_connectivity:
-            desired = self.coordinator._expand_desired_attachments_with_vpc_peers(
-                desired, raw_attachment_details if raw_attachment_details is not None else current.values()
-            )
+            desired = self.coordinator._expand_desired_attachments_with_vpc_peers(desired, peers)
             self._trace("vrf_attachment_desired_expanded", phase=phase, desired_count=len(desired))
 
         if phase == "pre":
@@ -209,13 +213,20 @@ class VrfAttachmentManager:
         else:
             payloads = self.planned_attach_payloads(current, desired, state=state, strategy=strategy)
 
-        if not payloads:
+        deploy_targets: dict[str, set[str]] = {}
+        if phase == "pre" and state in ("replaced", "overridden") and raw_attachment_details:
+            names = set(vrf_names)
+            if current_vrf_names is not None:
+                names.intersection_update(current_vrf_names)
+            deploy_targets = pending_detach_deploy_targets(raw_attachment_details, "vrfName", names, desired, self.attachment_status)
+        if not payloads and not deploy_targets:
             self._trace("vrf_attachment_phase_noop", phase=phase, desired_count=len(desired or {}), current_count=len(current or {}))
             return {"current": current} if phase == "pre" else {}
 
-        deploy_targets: dict[str, set[str]] = {}
         for payload in payloads:
             vrf_name = payload.get("vrfName")
+            if phase == "pre" and peers is not None and not is_external_connectivity:
+                peers.peer_for((vrf_name, payload["switchId"]))
             # Detach cleanup is mandatory even when optional deployment is disabled.
             if phase == "pre" or deploy_enabled.get(vrf_name, True):
                 self.coordinator._record_deploy_target(deploy_targets, vrf_name, payload.get("switchId"))
@@ -223,13 +234,13 @@ class VrfAttachmentManager:
         peer_replay_deploy_exclusions: dict[str, set[str]] = {}
         if phase == "post" and not is_external_connectivity:
             # TODO(4.3.1) vrf-vpc-update-resets-omitted-peer: ND clears the settings of an attached peer omitted from this POST.
-            saved_peers = self._saved_peers_for_vpc_updates(payloads, current, raw_attachment_details)
+            saved_peers = self._saved_peers_for_vpc_updates(payloads, current, peers)
             for peer in saved_peers:
                 key = (peer["vrfName"], peer["switchId"])
                 if not self.attachment_has_pending_delete_work(current[key]):
                     self.record_deploy_target(peer_replay_deploy_exclusions, *key)
             payloads += saved_peers
-            payloads = single_member_first_attach_payloads(payloads, requested, raw_attachment_details, "vrfName")
+            payloads = single_member_first_attach_payloads(payloads, requested, peers, "vrfName")
 
         plan = {
             "current": current,
@@ -707,30 +718,26 @@ class VrfAttachmentManager:
     def _saved_peers_for_vpc_updates(
         payloads: list[dict[str, Any]],
         current: dict[tuple[str, str], dict[str, Any]],
-        attachment_details: list[dict[str, Any]] | None,
+        attachment_details: list[dict[str, Any]] | VpcAttachmentIndex | None,
     ) -> list[dict[str, Any]]:
         """Carry an unchanged, attached peer in the update without adding a deploy target."""
         updates = {(row["vrfName"], row["switchId"]) for row in payloads}
+        peers = VpcAttachmentIndex.from_details(attachment_details if attachment_details is not None else current.values(), "vrfName")
         saved_peers = []
-        unattached = None
         for vrf_name, switch_id in sorted(updates):
-            peer_id = current.get((vrf_name, switch_id), {}).get("peerSwitchId")
-            if not peer_id:
+            source = (vrf_name, switch_id)
+            if source not in current:
                 continue
-            peer_key = (vrf_name, peer_id)
+            peer_key = peers.peer_for(source)
+            if peer_key is None:
+                continue
             peer = current.get(peer_key)
-            error = f"Cannot safely update VRF '{vrf_name}' on '{switch_id}': vPC peer '{peer_id}'"
-            if peer_id == switch_id:
-                raise ValueError(f"{error} identifies the same switch")
+            error = f"Cannot safely update VRF '{vrf_name}' on '{switch_id}': vPC peer '{peer_key[1]}'"
             if peer is None:
-                if unattached is None:
-                    unattached = {(row.get("vrfName"), row.get("switchId")) for row in attachment_details or [] if row.get("attach") is False}
-                if peer_key not in unattached:
+                if peers.rows.get(peer_key, {}).get("attach") is not False:
                     raise ValueError(f"{error} is missing from attachment readback")
                 continue
             if peer_key not in updates:
-                if peer.get("peerSwitchId") != switch_id:
-                    raise ValueError(f"{error} does not identify the source as its peer")
                 try:
                     saved_peers.append(VrfAttachmentManager._saved_vpc_peer_payload(peer))
                 except (ValidationError, ValueError):
@@ -971,6 +978,8 @@ class VrfAttachmentManager:
             deploy_target_map.setdefault(vrf_name, set())
 
         attached_vrfs: set[str] = set()
+        # Authoritative states handle saved detaches through scoped cleanup, not optional deployment.
+        include_detaches = module_args.get("state") not in ("replaced", "overridden")
         for attachment in attachment_details:
             vrf_name = attachment.get("vrfName")
             switch_id = attachment.get("switchId")
@@ -978,7 +987,7 @@ class VrfAttachmentManager:
                 continue
             attached = attachment.get("attach")
             scope = deploy_scope.get(vrf_name, "resource")
-            pending_attachment = (attached is True or attached is False) and self.attachment_has_pending_delete_work(attachment)
+            pending_attachment = (attached is True or (include_detaches and attached is False)) and self.attachment_has_pending_delete_work(attachment)
             if attached is True and switch_id:
                 attached_vrfs.add(vrf_name)
             if vrf_name in switch_level_names and switch_id and (attached is True or pending_attachment):

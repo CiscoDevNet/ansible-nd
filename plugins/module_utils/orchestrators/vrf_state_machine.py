@@ -28,6 +28,7 @@ from typing import Any
 
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_deploy_targets import RequestedSwitchTargets
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_state import combine_post_attachment_plans
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import VpcAttachmentIndex
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.vrf_config_utils import deploy_enabled_by_vrf
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.strategies.base_vrf import (
     BaseVrfStrategy,
@@ -165,6 +166,7 @@ class VrfStateMachine:
                 current_desired_vrf_names,
             )
             manager = self.coordinator.attachments
+            peers = VpcAttachmentIndex(current_attachment_details, "vrfName")
             existing_desired = {key: row for key, row in desired_attachments.items() if key[0] in current_vrf_name_set}
             new_desired = {key: row for key, row in desired_attachments.items() if key[0] not in current_vrf_name_set}
             pre_plan = manager.plan_phase(
@@ -175,6 +177,7 @@ class VrfStateMachine:
                 current_desired_vrf_names,
                 current_desired_attachments,
                 current_attachment_details,
+                peers=peers,
             )
             existing_desired = pre_plan.get("desired", existing_desired)
             current_attachments = manager.attachment_map_after_detach(current_desired_attachments, pre_plan.get("payloads", []))
@@ -186,6 +189,7 @@ class VrfStateMachine:
                 current_desired_vrf_names,
                 current_attachments,
                 current_attachment_details,
+                peers=peers,
             )
             self.coordinator._preflight_fabric_features(
                 sm,

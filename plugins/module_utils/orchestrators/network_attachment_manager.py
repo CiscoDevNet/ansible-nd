@@ -51,7 +51,9 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.manage_networks.ne
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import normalize_ethernet_interface_name
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.port_channel_common import normalize_port_channel_interface_name
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_deploy_targets import pending_detach_deploy_targets
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.attachment_vpc_peer_expander import (
+    VpcAttachmentIndex,
     expand_desired_attachments_with_vpc_peers,
     single_member_first_attach_payloads,
 )
@@ -151,6 +153,8 @@ class NetworkAttachmentManager:
         current_network_names: list[str] | None = None,
         current: dict[tuple[str, str], dict[str, Any]] | None = None,
         attachment_details: list[dict[str, Any]] | None = None,
+        *,
+        peers: VpcAttachmentIndex | None = None,
     ) -> dict[str, Any]:
         state = module_args.get("state", "merged")
         config = module_args.get("config") or []
@@ -191,43 +195,44 @@ class NetworkAttachmentManager:
 
         requested = desired
         explicit_interface_keys = {key for key, payload in requested.items() if state != "merged" or "interfaces" in payload}
+        if peers is None:
+            peers = VpcAttachmentIndex(raw_attachment_details if raw_attachment_details is not None else current.values(), "networkName")
         if desired:
-            desired = self.expand_desired_attachments_with_vpc_peers(
-                desired,
-                raw_attachment_details if raw_attachment_details is not None else current.values(),
-            )
+            desired = self.expand_desired_attachments_with_vpc_peers(desired, peers)
             self._trace("network_attachment_desired_expanded", phase=phase, desired_count=len(desired))
 
         payloads = (
-            self.planned_detach_payloads(state, config, current, desired, explicit_interface_keys)
+            self.planned_detach_payloads(state, config, current, desired, explicit_interface_keys, peers=peers)
             if phase == "pre"
             else self.planned_attach_payloads(current, desired, state=state)
         )
-        if not payloads:
+        deploy_targets: dict[str, set[str]] = {}
+        if phase == "pre" and state in ("replaced", "overridden") and raw_attachment_details:
+            names = set(configured_network_names(config))
+            if current_network_names is not None:
+                names.intersection_update(current_network_names)
+            deploy_targets = pending_detach_deploy_targets(raw_attachment_details, "networkName", names, desired, self.attachment_status)
+        if not payloads and not deploy_targets:
             self._trace("network_attachment_phase_noop", phase=phase, desired_count=len(desired or {}), current_count=len(current or {}))
             return {"current": current} if phase == "pre" else {}
 
         deploy_enabled = deploy_enabled_by_network(config, getattr(self.coordinator, "config_actions", None))
-        deploy_targets: dict[str, set[str]] = {}
         reattach_desired = dict(requested)
         prepared: set[tuple[str, str]] = set()
-        inactive_keys: set[tuple[str, str]] | None = None
         for payload in payloads:
             key = (payload["networkName"], payload["switchId"])
             if phase != "pre":
                 if deploy_enabled.get(key[0], True):
                     self.record_deploy_target(deploy_targets, *key)
                 continue
-            for affected in self._detach_affected_keys(current, key):
+            for affected in peers.affected_keys(key):
                 if affected in current:
                     self.record_deploy_target(deploy_targets, *affected)
                 if affected in prepared or affected not in desired:
                     continue
                 saved = current.get(affected)
                 if affected not in explicit_interface_keys and saved is None:
-                    if inactive_keys is None:
-                        inactive_keys = {(row.get("networkName"), row.get("switchId")) for row in raw_attachment_details or [] if row.get("attach") is False}
-                    if affected not in inactive_keys:
+                    if peers.rows.get(affected, {}).get("attach") is not False:
                         raise ValueError(f"Cannot safely detach Network '{affected[0]}': state of inferred vPC peer '{affected[1]}' is unknown.")
                 reattach_desired[affected] = self._reattach_payload(
                     affected, saved, desired[affected], state, inferred=affected not in explicit_interface_keys
@@ -235,7 +240,7 @@ class NetworkAttachmentManager:
                 prepared.add(affected)
 
         if phase == "post":
-            payloads = single_member_first_attach_payloads(payloads, requested, raw_attachment_details, "networkName")
+            payloads = single_member_first_attach_payloads(payloads, requested, peers, "networkName")
 
         # Reattachment must retain allocation and reset intent from before detach.
         return {"current": current, "desired": reattach_desired, "payloads": payloads, "deploy_targets": deploy_targets}
@@ -527,27 +532,19 @@ class NetworkAttachmentManager:
                 result[(network_name, switch_id)] = attachment
         return result
 
-    @staticmethod
-    def _detach_affected_keys(current: dict[tuple[str, str], dict[str, Any]], key: tuple[str, str]) -> tuple[tuple[str, str], ...]:
-        """Return the Network attachment and its peer affected by a detach."""
-        peer_id = current.get(key, {}).get("peerSwitchId")
-        if peer_id and peer_id != key[1]:
-            return key, (key[0], peer_id)
-        return (key,)
-
-    def validate_existing_vpc_vlan_changes(self, current: dict[tuple[str, str], dict[str, Any]], requested: dict[tuple[str, str], dict[str, Any]]) -> None:
+    def validate_existing_vpc_vlan_changes(
+        self,
+        current: dict[tuple[str, str], dict[str, Any]],
+        requested: dict[tuple[str, str], dict[str, Any]],
+        peers: VpcAttachmentIndex,
+    ) -> None:
         """Require explicit intent on both vPC members for a pair-wide VLAN change."""
-        peers = {}
-        for key in current:
-            affected = self._detach_affected_keys(current, key)
-            if len(affected) == 2:
-                peers[key] = affected[1]
-                peers.setdefault(affected[1], key)
-
         for key, intent in requested.items():
             vlan = intent.get("vlanId")
-            peer = peers.get(key)
-            if vlan is None or peer is None or requested.get(peer, {}).get("vlanId") == vlan:
+            if vlan is None:
+                continue
+            peer = peers.peer_for(key)
+            if peer is None or (key not in current and peer not in current) or requested.get(peer, {}).get("vlanId") == vlan:
                 continue
             saved_vlan = self._safe_int(current.get(key, {}).get("vlanId"))
             if saved_vlan is None:
@@ -583,12 +580,20 @@ class NetworkAttachmentManager:
         return reattach
 
     @staticmethod
-    def attachment_map_after_detach(current: dict[tuple[str, str], dict[str, Any]], payloads: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    def attachment_map_after_detach(
+        current: dict[tuple[str, str], dict[str, Any]],
+        payloads: list[dict[str, Any]],
+        peers: VpcAttachmentIndex | None = None,
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        if not payloads:
+            return current
+        if peers is None:
+            peers = VpcAttachmentIndex(current.values(), "networkName")
         remaining = dict(current)
-        for payload in payloads or []:
+        for payload in payloads:
             if payload.get("attach") is False:
                 key = (payload["networkName"], payload["switchId"])
-                for affected in NetworkAttachmentManager._detach_affected_keys(current, key):
+                for affected in peers.affected_keys(key):
                     remaining.pop(affected, None)
         return remaining
 
@@ -647,6 +652,8 @@ class NetworkAttachmentManager:
         current: dict[tuple[str, str], dict[str, Any]],
         desired: dict[tuple[str, str], dict[str, Any]],
         explicit_interface_keys: set[tuple[str, str]] | None = None,
+        *,
+        peers: VpcAttachmentIndex | None = None,
     ) -> list[dict[str, Any]]:
         detach_keys: set[tuple[str, str]] = set()
         if state == "deleted":
@@ -658,6 +665,8 @@ class NetworkAttachmentManager:
             target_names = set(configured_network_names(config))
             detach_keys = {key for key in current if key[0] in target_names and key not in desired}
         if state in ("replaced", "overridden", "staged"):
+            if peers is None:
+                peers = VpcAttachmentIndex(current.values(), "networkName")
             for key in current.keys() & desired.keys():
                 # Inferred peers do not authorize clearing omitted ports.
                 if explicit_interface_keys is not None and key not in explicit_interface_keys:
@@ -665,7 +674,7 @@ class NetworkAttachmentManager:
                 saved = current[key]
                 requested = desired[key] if "interfaces" in desired[key] else {**desired[key], "interfaces": []}
                 # ND detaches both vPC peers. Clear ports on a retained member in place instead.
-                if requested["interfaces"] == [] and saved.get("peerSwitchId"):
+                if requested["interfaces"] == [] and peers.peer_for(key):
                     continue
                 if NetworkAttachmentManager._has_removed_ports(saved, requested):
                     detach_keys.add(key)
@@ -1135,6 +1144,8 @@ class NetworkAttachmentManager:
         if deploy_enabled_names:
             attachment_details = self.current_attachment_details_ignore_missing(module_args, strategy, deploy_enabled_names)
             names_with_attached_switches: set[str] = set()
+            # Authoritative states handle saved detaches through scoped cleanup, not optional deployment.
+            include_detaches = module_args.get("state") not in ("replaced", "overridden")
             for attachment in attachment_details:
                 network_name = attachment.get("networkName")
                 switch_id = attachment.get("switchId")
@@ -1146,7 +1157,7 @@ class NetworkAttachmentManager:
                 pending_definition = network_name in pending_network_names
                 if attachment.get("attach") is True and (attachment_pending or pending_definition):
                     self.record_deploy_target(deploy_targets, network_name, switch_id)
-                if attachment.get("attach") is False and self.attachment_has_pending_delete_work(attachment):
+                if include_detaches and attachment.get("attach") is False and self.attachment_has_pending_delete_work(attachment):
                     self.record_deploy_target(deploy_targets, network_name, switch_id)
             for name in set(deploy_enabled_names) - names_with_attached_switches:
                 deploy_targets.setdefault(name, set())
