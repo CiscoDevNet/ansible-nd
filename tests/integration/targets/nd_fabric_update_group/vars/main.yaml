@@ -34,7 +34,6 @@ update_group_leaf:
   update_group_name: ansible_leaf_group
   execution: serial
   contingency: continue
-  analysis: snapshot
   is_maintenance: true
   is_disruptive_update: false
   update_group_switches:
@@ -51,7 +50,6 @@ update_group_leaf_updated:
   update_group_name: ansible_leaf_group
   execution: parallel
   contingency: pause
-  analysis: snapshot
   is_maintenance: true
   is_disruptive_update: false
   update_group_switches:
