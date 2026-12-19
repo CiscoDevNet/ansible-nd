@@ -80,9 +80,7 @@ class EthernetRoutedInterfaceOrchestrator(EthernetBaseOrchestrator):
     follow-up branches (`endPointLocator`, `ipfmL3Port`, `dataBrokerL3Host`) need no grouping work when they land.
 
     The IOS-XE delete-side contract (merge-only under `overridden`, per-interface reset PUT under `deleted`) is inherited
-    from `EthernetBaseOrchestrator`; this module sets the reset target to a defaults-only `iosXeRoutedHost` in `routed` mode
-    (lab-verified on C8000V); the fabric-link endpoint check on that path is
-    inherited too.
+    from `EthernetBaseOrchestrator`. The switch role selects the reset policy. The fabric-link endpoint check is also inherited.
 
     ## Raises
 

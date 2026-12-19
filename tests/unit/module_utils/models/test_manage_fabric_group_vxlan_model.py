@@ -374,7 +374,7 @@ def test_manage_fabric_group_vxlan_00350():
 
 
 def test_manage_fabric_group_vxlan_00360():
-    """Verify gathered configuration can be replayed without submitting secrets or masks."""
+    """Gathered output excludes secrets and retains reusable public settings."""
     bgp_secret = "0123456789abcdef"
     cloud_sec_secret = VALID_CS_KEY_128
     response = {
@@ -382,6 +382,7 @@ def test_manage_fabric_group_vxlan_00360():
         "category": "fabricGroup",
         "management": {
             "type": "vxlan",
+            "l2VniRange": "30000-49000",
             "multisiteInterConnectBgpKey": bgp_secret,
             "cloudSecKey": cloud_sec_secret,
         },
@@ -402,6 +403,8 @@ def test_manage_fabric_group_vxlan_00360():
     assert result["changed"] is False
     assert result["before"] == []
     assert result["after"] == []
+    assert result["gathered"][0]["fabric_name"] == "MSD1"
+    assert management["l2_vni_range"] == "30000-49000"
     assert "multisite_inter_connect_bgp_key" not in management
     assert "cloud_sec_key" not in management
     assert bgp_secret not in repr(result)

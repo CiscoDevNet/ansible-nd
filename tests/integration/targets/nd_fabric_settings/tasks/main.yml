@@ -1,0 +1,11 @@
+---
+- name: Exercise both fabric settings modules against synthetic ND releases
+  ansible.builtin.include_tasks: scenarios.yml
+  loop:
+    - product_version: '4.2.1'
+      build_version: '4.2.1.10'
+    - product_version: '4.3.1'
+      build_version: '4.3.1.175'
+  loop_control:
+    loop_var: nd_settings_test_release
+    label: '{{ nd_settings_test_release.product_version }}'

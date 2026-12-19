@@ -14,7 +14,7 @@ Fields map directly to the module's config suboptions:
   resource         → resourceValue   (value to allocate; integer/IP/CIDR based on pool_type)
   is_pre_allocated → isPreAllocated  (True to reserve a specific value; False for auto-assignment)
   vrf_name         → vrfName         (VRF name; use 'default' for the global VRF)
-  switch           → switch          (list of switch IPs/serials; required for non-fabric scopes)
+  switches         → switches        (list of switch IPs/serials; required for non-fabric scopes)
 
 State-aware validation is supported when model_validate() is called with
 context={"state": "merged|deleted|gathered"}.
@@ -42,6 +42,20 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat im
 )
 
 LOGGER = logging.getLogger(__name__)
+
+
+def split_shared_vtep_entity(entity_name: str | None, pool_name: str | None) -> tuple[str, str] | None:
+    """Read the two chassis IDs in a shared VTEP loopback allocation."""
+    if not entity_name or not pool_name:
+        return None
+    pool = re.fullmatch(r"LOOPBACK([0-9]+)_IP_POOL", pool_name, re.IGNORECASE)
+    entity = re.fullmatch(r"([A-Za-z0-9_-]+)~([A-Za-z0-9_-]+)~loopback([0-9]+)", entity_name, re.IGNORECASE)
+    if pool is None or entity is None:
+        return None
+    owner, peer, loopback_id = entity.groups()
+    if pool[1] != loopback_id or owner.casefold() == peer.casefold():
+        return None
+    return owner, peer
 
 
 class ResourceManagerConfigModel(NDBaseModel):
@@ -88,7 +102,7 @@ class ResourceManagerConfigModel(NDBaseModel):
             "Format depends on scope_type: "
             "fabric/device → free-form string; "
             "device_pair → 1 or 2 tildes (~), e.g. 'SER1~SER2' or 'SER1~SER2~label'; "
-            "device_interface → exactly 1 tilde (~), e.g. 'SER~Ethernet1/13'; "
+            "device_interface → 'SER~Ethernet1/13' or shared VTEP 'SER1~SER2~loopback1'; "
             "link → exactly 3 tildes (~), e.g. 'SER1~Eth1/3~SER2~Eth1/3'."
         ),
     )
@@ -320,6 +334,12 @@ class ResourceManagerConfigModel(NDBaseModel):
     # Cross-field validators
     # -------------------------------------------------------------------------
 
+    @property
+    def shared_vtep_peers(self) -> tuple[str, str] | None:
+        if self.scope_type == ScopeType.DEVICE_INTERFACE and self.pool_type == PoolType.IP:
+            return split_shared_vtep_entity(self.entity_name, self.pool_name)
+        return None
+
     @model_validator(mode="after")
     def validate_resource_format(self) -> "ResourceManagerConfigModel":
         """Validate the resource value format matches the pool_type.
@@ -355,7 +375,7 @@ class ResourceManagerConfigModel(NDBaseModel):
 
         Tilde conventions:
           device_pair:      1 or 2 tildes  e.g. 'SER1~SER2' or 'SER1~SER2~label'
-          device_interface: exactly 1 tilde   e.g. 'SER~Ethernet1/13'
+          device_interface: 'SER~Ethernet1/13' or shared VTEP 'SER1~SER2~loopback1'
           link:             exactly 3 tildes  e.g. 'SER1~Eth1/3~SER2~Eth1/3'
           fabric/device:    no tilde constraint
         """
@@ -371,10 +391,11 @@ class ResourceManagerConfigModel(NDBaseModel):
                     "e.g. 'SER1~SER2' or 'SER1~SER2~label', got: '{0}' ({1} tilde(s))".format(entity_name, tilde_count)
                 )
         elif scope_type == ScopeType.DEVICE_INTERFACE:
-            if tilde_count != 1:
+            if tilde_count != 1 and self.shared_vtep_peers is None:
                 raise ValueError(
                     "entity_name for scope_type 'device_interface' must contain exactly 1 tilde (~), "
-                    "e.g. 'SER~Ethernet1/13', got: '{0}' ({1} tilde(s))".format(entity_name, tilde_count)
+                    "or identify a shared VTEP with the matching LOOPBACK<n>_IP_POOL, "
+                    "got: '{0}' ({1} tilde(s))".format(entity_name, tilde_count)
                 )
         elif scope_type == ScopeType.LINK:
             if tilde_count != 3:
@@ -472,6 +493,12 @@ class ResourceManagerConfigModel(NDBaseModel):
         if state in ("merged", "deleted") and self.scope_type is not None and self.scope_type != ScopeType.FABRIC:
             if not self.switches:
                 raise ValueError("'switches' is required when scope_type is '{0}' (entity_name: '{1}')".format(self.scope_type, self.entity_name))
+            if self.shared_vtep_peers is not None and len(self.switches) != 1:
+                raise ValueError("A shared VTEP allocation requires exactly one switch selector for the first chassis")
+        if state == "merged" and self.shared_vtep_peers is not None:
+            if self.resource is None or self.is_pre_allocated is False:
+                raise ValueError("A shared VTEP allocation requires an explicit pre-allocated IP address")
+            self.is_pre_allocated = True
         return self
 
     @model_validator(mode="after")

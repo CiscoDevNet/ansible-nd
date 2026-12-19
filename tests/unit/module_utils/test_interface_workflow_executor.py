@@ -14,6 +14,10 @@ import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import (
     FabricContext,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_member_retirement import (
+    InterfaceMemberRetirement,
+    stage_member_retirements,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot import (
     InterfaceStateSnapshot,
 )
@@ -3433,3 +3437,80 @@ def test_dot1q_merged_omitted_description_preserves_current_fields_and_batches(m
         assert policy["orphanPort"] is True
         assert policy["accessVlan"] == 151
         assert "ptp" not in policy
+
+
+@pytest.mark.parametrize("metadata_channel", [10, 11])
+def test_ai_ebgp_retirement_accepts_only_the_exact_old_operational_channel(metadata_channel):
+    """A detached physical row can retain the old ID until final deployment."""
+    events = []
+    name, serial = "Ethernet1/1", "SERIAL1"
+    original = {
+        "interfaceName": name,
+        "switchId": serial,
+        "interfaceType": "ethernet",
+        "configData": {"mode": "trunk", "networkOS": {"networkOSType": "nx-os", "policy": {"policyType": "trunkHost"}}},
+        "operData": {"portChannelId": metadata_channel},
+    }
+    snapshot = SimpleNamespace(
+        invalidate_topology_evidence=lambda: None,
+        refresh=lambda switches: {serial: {name.casefold(): original}},
+    )
+    endpoint = SimpleNamespace(set_identifiers=lambda item: events.append(("target", item)), path="/interfaces/Ethernet1/1", verb="PUT")
+
+    def request(*, path, verb, data, **_):
+        if "/networkAttachments/query" in path:
+            return {"attachments": []}
+        events.append((verb, data))
+
+    ethernet = SimpleNamespace(
+        state_snapshot=snapshot,
+        fabric_name="fabric_1",
+        fabric_context=SimpleNamespace(get_switch_record=lambda _serial: {"vpcConfigured": False}),
+        rest_send=SimpleNamespace(return_code=200, check_mode=False),
+        _fabric_link_endpoints=lambda **_: {},
+        _require_ai_ebgp_reset_source=lambda *_: None,
+        _has_blocking_child_subinterfaces=lambda *_: False,
+        _configure_endpoint=lambda value, **_: value,
+        update_endpoint=lambda: endpoint,
+        _request=request,
+        verify_ai_ebgp_resets=lambda targets, retired_channels: events.append(("verified", targets, retired_channels)),
+        queue_deploy_targets=lambda targets: events.append(("queued", targets)),
+    )
+    retirement = InterfaceMemberRetirement(
+        (0, "delete", serial, "port-channel10"), serial, name, "port-channel10", 10, ("access", {"policyType": "accessHost"})
+    )
+    if metadata_channel == 11:
+        with pytest.raises(RuntimeError, match="still claims"):
+            stage_member_retirements(ethernet, (retirement,), {})
+        assert not events
+        return
+
+    stage_member_retirements(ethernet, (retirement,), {})
+
+    assert [event[0] for event in events] == ["target", "PUT", "verified", "queued"]
+    assert events[1][1]["configData"]["mode"] == "access"
+    assert events[2][1:] == ([(name, serial)], {(name.casefold(), serial): 10})
+
+
+def test_ai_ebgp_retirement_failure_blocks_fallback_deployment(monkeypatch):
+    events = []
+    orchestrator = FakeOrchestrator("parent", events)
+    model = FakeModel("port-channel10")
+    item = resource(0, orchestrator, deletes=[model], state="deleted")
+    operation = scheduled_operation(item, "delete", model)
+    workflow_plan = plan(item, execution_layers=((operation,),))
+    workflow_plan.ai_ebgp_member_retirements = (SimpleNamespace(parent_key=operation.key),)
+    workflow_plan.ai_ebgp_retirement_orchestrator = None
+    workflow_plan.ai_ebgp_retirement_peers = {}
+
+    def reject(*_):
+        raise RuntimeError("preview still contains trunk mode")
+
+    monkeypatch.setattr("ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_executor.stage_member_retirements", reject)
+    result = InterfaceWorkflowExecutor(snapshot=FakeSnapshot(events), deploy=True).execute(workflow_plan)
+
+    assert result.failed
+    assert result.status == "partial_failure"
+    assert result.items[0].status == "succeeded"
+    assert "preview still contains trunk mode" in result.message
+    assert result.deploy_requests == 0
