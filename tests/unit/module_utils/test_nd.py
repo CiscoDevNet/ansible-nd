@@ -59,3 +59,33 @@ def test_request_returns_http_207_body_only_when_explicitly_accepted(monkeypatch
         # Preserve the legacy fallthrough for a status that is not accepted.
         assert result is None
     assert instance.status == status
+
+
+def test_request_forwards_optional_upload_metadata(monkeypatch):
+    connection = MagicMock()
+    connection.send_file_request.return_value = {"body": {"ok": True}, "status": 200}
+    connection.pop_messages.return_value = []
+    monkeypatch.setattr("ansible_collections.cisco.nd.plugins.module_utils.nd.Connection", lambda socket_path: connection)
+    module = SimpleNamespace(_socket_path="/tmp/ansible-connection", _debug=False, params={})
+    instance = NDModule(module)
+
+    result = instance.request(
+        "/upload",
+        method="POST",
+        file="/tmp/metadata.tar.gz",
+        file_key="inputFile",
+        file_ext=".gz",
+        file_content_type="application/x-gzip",
+    )
+
+    assert result == {"ok": True}
+    connection.send_file_request.assert_called_once_with(
+        "POST",
+        "/upload",
+        "/tmp/metadata.tar.gz",
+        None,
+        None,
+        "inputFile",
+        ".gz",
+        file_content_type="application/x-gzip",
+    )

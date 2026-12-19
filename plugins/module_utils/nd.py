@@ -179,7 +179,18 @@ class NDModule(object):
             self.connection.set_params(self.params)
 
     def request(
-        self, path, method=None, data=None, file=None, qs=None, prefix="", file_key="file", output_format="json", ignore_not_found_error=False, file_ext=None
+        self,
+        path,
+        method=None,
+        data=None,
+        file=None,
+        qs=None,
+        prefix="",
+        file_key="file",
+        output_format="json",
+        ignore_not_found_error=False,
+        file_ext=None,
+        file_content_type=None,
     ):
         """Generic HTTP method for ND requests."""
         self.path = path
@@ -198,7 +209,10 @@ class NDModule(object):
             uri = uri + update_qs(qs)
         try:
             if file is not None:
-                info = self.connection.send_file_request(method, uri, file, data, None, file_key, file_ext)
+                if file_content_type is None:
+                    info = self.connection.send_file_request(method, uri, file, data, None, file_key, file_ext)
+                else:
+                    info = self.connection.send_file_request(method, uri, file, data, None, file_key, file_ext, file_content_type=file_content_type)
             else:
                 if data is not None:
                     info = self.connection.send_request(method, uri, json.dumps(data))
