@@ -1,0 +1,51 @@
+---
+# Copyright: (c) 2026, Allen Robel (@allenrobel)
+
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+- name: "Read switch role page at offset {{ nd_iw_role_switch_offset }}"
+  cisco.nd.nd_rest:
+    method: get
+    path: >-
+      /api/v1/manage/fabrics/{{ nd_iw_current_fabric.fabric_name | urlencode }}/switches?max=500&offset={{ nd_iw_role_switch_offset }}
+  register: nd_iw_role_switch_response
+  delegate_to: "{{ nd_iw_current_fabric.inventory_host }}"
+
+- name: Extract the switch role page and continuation metadata
+  ansible.builtin.set_fact:
+    nd_iw_role_switch_page: "{{ nd_iw_role_switch_response.current.switches | default([]) }}"
+    nd_iw_role_switch_meta: "{{ nd_iw_role_switch_response.current.meta | default({}) }}"
+
+- name: Verify the switch role page carries new switch identities
+  ansible.builtin.assert:
+    that:
+      - nd_iw_role_switch_response.status | int == 200
+      - nd_iw_role_switch_page is sequence
+      - nd_iw_role_switch_page | selectattr('switchId', 'defined') | list | length == nd_iw_role_switch_page | length
+      - >-
+        nd_iw_role_switch_page | map(attribute='switchId') | list
+        | intersect(nd_iw_role_switch_rows | map(attribute='switchId') | list)
+        | length == 0
+    fail_msg: >-
+      The fabric switch inventory page at offset {{ nd_iw_role_switch_offset }} was unreadable or repeated a switch.
+
+- name: Accumulate the switch role page and calculate continuation
+  ansible.builtin.set_fact:
+    nd_iw_role_switch_rows: "{{ nd_iw_role_switch_rows + nd_iw_role_switch_page }}"
+    nd_iw_role_switch_offset: "{{ nd_iw_role_switch_offset | int + nd_iw_role_switch_page | length }}"
+    nd_iw_role_switch_has_next: >-
+      {{ (nd_iw_role_switch_meta.links.next | default('', true) | length > 0)
+         if nd_iw_role_switch_meta.links is defined and nd_iw_role_switch_meta.links.next is defined else
+         ((nd_iw_role_switch_offset | int + nd_iw_role_switch_page | length)
+          < (nd_iw_role_switch_meta.counts.total | int)
+          if nd_iw_role_switch_meta.counts is defined and nd_iw_role_switch_meta.counts.total is defined else
+          (nd_iw_role_switch_page | length == 500)) }}
+
+- name: Reject a non-progressing switch role continuation
+  ansible.builtin.assert:
+    that:
+      - not nd_iw_role_switch_has_next | bool or nd_iw_role_switch_page | length > 0
+
+- name: Continue switch role pagination
+  ansible.builtin.include_tasks: "{{ role_path }}/tests/common/resolve_switch_roles_page.yaml"
+  when: nd_iw_role_switch_has_next | bool

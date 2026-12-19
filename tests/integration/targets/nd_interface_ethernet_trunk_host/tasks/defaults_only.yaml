@@ -20,6 +20,19 @@
 # defaults-only shape and every further pass, including overridden, must report
 # changed: false.
 
+# deleted.yaml leaves the port at the default for the switch role, which is a
+# routed host on a spine or border switch (issue #723). Seed the trunk default
+# explicitly so the scenario below starts from the same state on every role; on a
+# leaf this is a no-op.
+
+- name: "DEFAULTS-ONLY SEED: Make sure Ethernet1/41 is a defaults-only trunk host"
+  cisco.nd.nd_interface_ethernet_trunk_host:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ ethernet_41_defaults_only }}"
+    state: merged
+
 - name: "DEFAULTS-ONLY MERGED: Apply the defaults-only config (check mode)"
   cisco.nd.nd_interface_ethernet_trunk_host: &defaults_only_merged
     output_level: "{{ nd_info.output_level }}"

@@ -76,9 +76,15 @@
           - (selected_switches | first).switchId | length > 0
         fail_msg: The selected fabric must contain exactly one switch matching the management IP, with a nonempty switch ID.
 
-    - name: SETUP | Record the switch ID from fresh inventory
+    - name: SETUP | Record the switch ID and the default interface mode for its role from fresh inventory
+      vars:
+        selected_role: "{{ (selected_switches | first).switchRole | default('') }}"
+        routed_default: "{{ selected_role in test_routed_default_roles or selected_role is match('border') }}"
       ansible.builtin.set_fact:
         test_switch_id: "{{ (selected_switches | first).switchId }}"
+        # state: deleted returns a port to the default for its switch role (issue #723).
+        test_role_default_mode: "{{ 'routed' if routed_default | bool else 'trunk' }}"
+        test_role_default_policy_type: "{{ 'routedHost' if routed_default | bool else 'trunkHost' }}"
 
 - name: SETUP | Inspect all managed dot1q hosts using the module's paginated read path
   cisco.nd.nd_interface_ethernet_dot1q_tunnel_host:
@@ -101,7 +107,7 @@
 - name: SETUP | Read all three exact physical interfaces
   ansible.builtin.include_tasks: read_interfaces.yaml
 
-- name: SETUP | Require down, non-member default-trunk NX-OS ports
+- name: SETUP | Require down, non-member default NX-OS ports
   ansible.builtin.assert:
     that:
       - item.status | int == 200
@@ -109,13 +115,14 @@
       - item.current.interfaceName == item.dot1q_read_name
       - item.current.interfaceType == 'ethernet'
       - item.current.configData.networkOS.networkOSType == 'nx-os'
-      - item.current.configData.networkOS.policy.policyType == 'trunkHost'
+      - item.current.configData.networkOS.policy.policyType in ['trunkHost', 'routedHost']
+      - item.current.configData.networkOS.policy.ip is not defined
       - item.current.configData.networkOS.policy.description | default('') == ''
       - item.current.operData.operationalStatus == 'down'
       - item.current.operData.portChannelId | int == -1
     fail_msg: >-
-      Reserve down, unused NX-OS ports already reset to the fabric-default trunk
-      policy. This suite resets those ports to defaults; it does not restore
+      Reserve down, unused NX-OS ports already reset to a default trunk or
+      routed host policy. This suite resets those ports to defaults; it does not restore
       arbitrary original interface configuration. No mutation has been armed.
   loop: "{{ dot1q_readback.results }}"
   loop_control:

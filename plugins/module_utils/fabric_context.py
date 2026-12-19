@@ -499,6 +499,29 @@ class FabricContext:  # pylint: disable=too-many-instance-attributes
             return False
         return None
 
+    def get_switch_role(self, switch_id: str) -> str | None:
+        """
+        # Summary
+
+        Return the `switchRole` of the switch with the given `switchId`, or `None` when the switch is unknown, its record carries no
+        string role, or this context holds identity maps without switch records. Reuses the switch inventory already loaded for IP/ID
+        resolution and does not issue a separate request.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        self._load_switch_maps()
+        if self._switch_records_by_id is None:
+            return None
+        record = self._switch_records_by_id.get(switch_id)
+        if not isinstance(record, Mapping):
+            return None
+        role = record.get("switchRole")
+        return role if isinstance(role, str) else None
+
     def switch_config_in_sync(self, switch_id: str) -> bool | None:
         """
         # Summary

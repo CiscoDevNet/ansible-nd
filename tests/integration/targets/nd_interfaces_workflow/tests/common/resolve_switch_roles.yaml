@@ -1,0 +1,55 @@
+---
+# Copyright: (c) 2026, Allen Robel (@allenrobel)
+
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+# A physical Ethernet delete resets the port to the default for its switch role (issue #723): a routed host on spine, super spine,
+# router and border roles, a trunk host on every other role. This file reads every page of the fabric switch inventory once per
+# fabric and caches which switches reset to a routed host. Keep the role pattern in step with `reset_mode_for_role` in
+# plugins/module_utils/interface_role_defaults.py.
+- name: Resolve the reset default of every fabric switch
+  when: nd_iw_reset_role_fabric | default('') != nd_iw_current_fabric.fabric_name
+  block:
+    - name: Reset the switch role inventory
+      ansible.builtin.set_fact:
+        nd_iw_role_switch_rows: []
+        nd_iw_role_switch_offset: 0
+
+    - name: Read every switch role page
+      ansible.builtin.include_tasks: "{{ role_path }}/tests/common/resolve_switch_roles_page.yaml"
+
+    - name: Select the switches whose role resets a port to a routed host
+      ansible.builtin.set_fact:
+        nd_iw_role_routed_switch_rows: >-
+          {{
+            nd_iw_role_switch_rows
+            | selectattr('switchRole', 'string')
+            | selectattr('switchRole', 'match', '(?i)^(spine|superspine|corerouter|edgerouter|border.*)$')
+            | list
+          }}
+
+    - name: Cache the fabric switch roles and reset defaults
+      ansible.builtin.set_fact:
+        nd_iw_reset_role_fabric: "{{ nd_iw_current_fabric.fabric_name }}"
+        nd_iw_reset_role_by_ip: >-
+          {{
+            dict(
+              nd_iw_role_switch_rows
+              | selectattr('fabricManagementIp', 'defined')
+              | map(attribute='fabricManagementIp')
+              | zip(
+                  nd_iw_role_switch_rows
+                  | selectattr('fabricManagementIp', 'defined')
+                  | map(attribute='switchRole', default='')
+                )
+            )
+          }}
+        nd_iw_reset_routed_switch_ips: >-
+          {{
+            nd_iw_role_routed_switch_rows
+            | selectattr('fabricManagementIp', 'defined')
+            | map(attribute='fabricManagementIp')
+            | list
+          }}
+        nd_iw_reset_routed_switch_ids: >-
+          {{ nd_iw_role_routed_switch_rows | map(attribute='switchId') | list }}

@@ -128,7 +128,10 @@ def test_ethernet_routed_union_and_reset_contract_is_explicit_in_documentation()
     assert "C(network_os_type)" in nd_interfaces_workflow.DOCUMENTATION
     assert "V(routedHost)" in nd_interfaces_workflow.DOCUMENTATION
     assert "V(iosXeRoutedHost)" in nd_interfaces_workflow.DOCUMENTATION
-    assert "defaults-only V(iosXeRoutedHost)" in nd_interfaces_workflow.DOCUMENTATION
+    # The physical reset target follows the switch role on both platforms (issue #723).
+    assert "the reset target follows the switch role" in nd_interfaces_workflow.DOCUMENTATION
+    assert "V(iosXeTrunkHost) or V(iosXeRoutedHost) on IOS-XE" in nd_interfaces_workflow.DOCUMENTATION
+    assert "C(policy_type=iosXeTrunkHost)" in nd_interfaces_workflow.RETURN
     assert "type: ethernet_routed" in nd_interfaces_workflow.EXAMPLES
 
 

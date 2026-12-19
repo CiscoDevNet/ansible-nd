@@ -1,0 +1,112 @@
+---
+# Switch-role default reset tests for nd_interface_ethernet_dot1q_tunnel_host (issue #723)
+# Copyright: (c) 2026, Allen Robel (@allenrobel)
+
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+# One case: configure a free port with this module's policy, reset it with
+# state: deleted, and verify by ND readback that it returned to the default for
+# its switch role (a trunk host on leaf and ToR roles, a routed host on spine and
+# border roles) with its description and addressing cleared, then that a second
+# deleted run is a no-op. Every write is staged (config_actions.deploy false) and the port is
+# reset again in the always section, so a failed case does not leave it
+# configured.
+#
+# rd_case: {label, fabric_name, switch_ip, interface_name, network_os_type}
+
+- name: "ROLE DEFAULT {{ rd_case.label }}: Read the switch inventory"
+  cisco.nd.nd_rest:
+    method: get
+    path: "/api/v1/manage/fabrics/{{ rd_case.fabric_name | urlencode | replace('/', '%2F') }}/switches"
+  register: rd_switches
+
+- name: "ROLE DEFAULT {{ rd_case.label }}: Require the switch in the fabric inventory"
+  ansible.builtin.assert:
+    that:
+      - rd_switches.current.switches | default([]) | selectattr('fabricManagementIp', 'equalto', rd_case.switch_ip) | list | length == 1
+    fail_msg: "{{ rd_case.switch_ip }} is not a switch in fabric {{ rd_case.fabric_name }}."
+
+- name: "ROLE DEFAULT {{ rd_case.label }}: Derive the expected default from the switch role"
+  vars:
+    rd_switch: "{{ rd_switches.current.switches | selectattr('fabricManagementIp', 'equalto', rd_case.switch_ip) | first }}"
+    rd_role: "{{ rd_switch.switchRole | default('') }}"
+    rd_routed: "{{ rd_role in test_routed_default_roles or rd_role is match('border') }}"
+    rd_xe: "{{ rd_case.network_os_type == 'ios-xe' }}"
+  ansible.builtin.set_fact:
+    rd_expected_role: "{{ rd_role }}"
+    rd_expected_mode: "{{ 'routed' if rd_routed | bool else 'trunk' }}"
+    rd_expected_policy_type: >-
+      {{ ('iosXeRoutedHost' if rd_xe | bool else 'routedHost') if rd_routed | bool
+         else ('iosXeTrunkHost' if rd_xe | bool else 'trunkHost') }}
+    rd_interface_path: >-
+      {{ '/api/v1/manage/fabrics/' ~ (rd_case.fabric_name | urlencode | replace('/', '%2F'))
+         ~ '/switches/' ~ (rd_switch.switchId | urlencode)
+         ~ '/interfaces/' ~ (rd_case.interface_name | replace('/', '%2F')) }}
+
+- name: "ROLE DEFAULT {{ rd_case.label }}: Configure, reset and verify"
+  block:
+    - name: "ROLE DEFAULT {{ rd_case.label }}: Configure the port ({{ rd_expected_role }} switch)"
+      cisco.nd.nd_interface_ethernet_dot1q_tunnel_host:
+        fabric_name: "{{ rd_case.fabric_name }}"
+        config:
+          - "{{ role_default_xe_config if rd_case.network_os_type == 'ios-xe' else role_default_nx_config }}"
+        config_actions:
+          deploy: false
+        state: merged
+      register: rd_configured
+
+    - name: "ROLE DEFAULT {{ rd_case.label }}: Reset the port (check mode)"
+      cisco.nd.nd_interface_ethernet_dot1q_tunnel_host: &role_default_delete
+        fabric_name: "{{ rd_case.fabric_name }}"
+        config:
+          - switch_ip: "{{ rd_case.switch_ip }}"
+            interface_names: ["{{ rd_case.interface_name }}"]
+        config_actions:
+          deploy: false
+        state: deleted
+      check_mode: true
+      register: cm_rd_deleted
+
+    - name: "ROLE DEFAULT {{ rd_case.label }}: Reset the port (normal mode)"
+      cisco.nd.nd_interface_ethernet_dot1q_tunnel_host: *role_default_delete
+      register: nm_rd_deleted
+
+    - name: "ROLE DEFAULT {{ rd_case.label }}: Read the port back from ND"
+      cisco.nd.nd_rest:
+        method: get
+        path: "{{ rd_interface_path }}"
+      register: rd_readback
+
+    - name: "ROLE DEFAULT {{ rd_case.label }}: Verify the port is at the {{ rd_expected_mode }} default for a {{ rd_expected_role }} switch"
+      vars:
+        rd_policy: "{{ rd_readback.current.configData.networkOS.policy }}"
+      ansible.builtin.assert:
+        that:
+          - rd_configured is changed
+          - cm_rd_deleted is changed
+          - nm_rd_deleted is changed
+          - rd_readback.current.configData.mode == rd_expected_mode
+          - rd_policy.policyType == rd_expected_policy_type
+          - rd_policy.adminState | bool
+          - rd_policy.description | default('') == ''
+          - rd_policy.ip is not defined
+          - rd_policy.prefix is not defined
+          - rd_expected_mode == 'routed' or rd_policy.allowedVlans == 'none'
+
+    - name: "ROLE DEFAULT {{ rd_case.label }}: Reset the port again (check mode)"
+      cisco.nd.nd_interface_ethernet_dot1q_tunnel_host: *role_default_delete
+      check_mode: true
+      register: cm_rd_deleted_idem
+
+    - name: "ROLE DEFAULT {{ rd_case.label }}: Reset the port again (normal mode)"
+      cisco.nd.nd_interface_ethernet_dot1q_tunnel_host: *role_default_delete
+      register: nm_rd_deleted_idem
+
+    - name: "ROLE DEFAULT {{ rd_case.label }}: Verify a port at its role default is not reset again"
+      ansible.builtin.assert:
+        that:
+          - cm_rd_deleted_idem is not changed
+          - nm_rd_deleted_idem is not changed
+  always:
+    - name: "ROLE DEFAULT {{ rd_case.label }}: Leave the port at its role default"
+      cisco.nd.nd_interface_ethernet_dot1q_tunnel_host: *role_default_delete

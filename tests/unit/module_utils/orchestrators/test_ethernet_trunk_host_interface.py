@@ -723,7 +723,7 @@ def test_ethernet_trunk_host_orchestrator_00440() -> None:
     assert orchestrator._pending_xe_resets == [("GigabitEthernet1/0/1", "FDO22222BBB")]
     assert orchestrator._pending_normalizes == []
     assert orchestrator._pending_deploys == [("GigabitEthernet1/0/1", "FDO22222BBB")]
-    payload = EthernetTrunkHostInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB")
+    payload = EthernetTrunkHostInterfaceOrchestrator._xe_reset_payload("GigabitEthernet1/0/1", "FDO22222BBB", "trunk")
     assert payload["configData"]["mode"] == "trunk"
     # The reset body carries the iosXeTrunkHost template-required defaults (issue #564; ND 4.3.1 rejects the PUT without them).
     assert payload["configData"]["networkOS"] == {

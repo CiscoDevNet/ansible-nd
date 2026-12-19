@@ -49,8 +49,22 @@
     or (nd_iw_assert_family | default(nd_iw_current_case.family | default('')))
        not in ['ethernet_access', 'ethernet_dot1q_tunnel_host', 'ethernet_routed', 'ethernet_trunk_host']
 
-- name: Verify deleted physical Ethernet interfaces were reset to the default policy
+- name: Resolve the reset default of every fabric switch
+  ansible.builtin.include_tasks: "{{ role_path }}/tests/common/resolve_switch_roles.yaml"
+  when:
+    - nd_iw_assert_resource_result.state == 'deleted'
+    - >-
+      (nd_iw_assert_family | default(nd_iw_current_case.family | default('')))
+      in ['ethernet_access', 'ethernet_dot1q_tunnel_host', 'ethernet_routed', 'ethernet_trunk_host']
+
+# A physical Ethernet delete resets the port to the default for its switch role (issue #723). The role lookup must have seen the
+# target switch, so a switch missing from the inventory fails here instead of silently reading as a trunk-default role.
+- name: Verify deleted physical Ethernet interfaces were reset to the switch-role default policy
   vars:
+    nd_iw_reset_role: "{{ nd_iw_reset_role_by_ip[nd_iw_absent_config_item.switch_ip] | default('', true) }}"
+    nd_iw_reset_routed: "{{ nd_iw_absent_config_item.switch_ip in nd_iw_reset_routed_switch_ips }}"
+    nd_iw_reset_nx_policy: "{{ 'routedHost' if nd_iw_reset_routed | bool else 'trunkHost' }}"
+    nd_iw_reset_xe_policy: "{{ 'iosXeRoutedHost' if nd_iw_reset_routed | bool else 'iosXeTrunkHost' }}"
     nd_iw_reset_matches: >-
       {{
         nd_iw_assert_resource_result.after
@@ -60,11 +74,19 @@
       }}
   ansible.builtin.assert:
     that:
+      - nd_iw_absent_config_item.switch_ip in nd_iw_reset_role_by_ip
       - nd_iw_reset_matches | length == nd_iw_absent_interface_names | length
       - >-
-        nd_iw_reset_matches | rejectattr('policy_type', 'equalto', 'trunkHost') | list | length == 0
+        nd_iw_reset_matches
+        | selectattr('config_data.network_os.network_os_type', 'equalto', 'ios-xe')
+        | rejectattr('policy_type', 'equalto', nd_iw_reset_xe_policy) | list | length == 0
+      - >-
+        nd_iw_reset_matches
+        | rejectattr('config_data.network_os.network_os_type', 'equalto', 'ios-xe')
+        | rejectattr('policy_type', 'equalto', nd_iw_reset_nx_policy) | list | length == 0
     fail_msg: >-
-      Deleted physical Ethernet targets were not returned with the normalized default trunkHost policy.
+      Deleted physical Ethernet targets on {{ nd_iw_absent_config_item.switch_ip }} (switch role '{{ nd_iw_reset_role }}') were not
+      returned with the role default policy ({{ nd_iw_reset_nx_policy }} on NX-OS, {{ nd_iw_reset_xe_policy }} on IOS-XE).
   when:
     - nd_iw_assert_resource_result.state == 'deleted'
     - >-

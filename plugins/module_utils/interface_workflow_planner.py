@@ -28,6 +28,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_membership impo
     ParentMembershipClaim,
     is_dot1q_default_mtu_removal,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.interface_role_defaults import reset_mode_for_role
 from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot import InterfaceStateSnapshot
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_common import normalize_ethernet_interface_name
@@ -163,6 +164,9 @@ class InterfaceResourcePlan:
     orchestrator: NDBaseInterfaceOrchestrator = field(repr=False, compare=False)
     transitions: tuple[InterfacePolicyTransition, ...] = field(default=(), repr=False, compare=False)
     platform_deletes: tuple[NDBaseModel, ...] = field(default=(), repr=False, compare=False)
+    # Requested physical deletes whose port already is its switch-role default: no reset is planned, but an earlier run may have staged
+    # that reset without deploying it. They pass every delete guard, and are deployed only on exact preview evidence (issue #723).
+    deploy_only_deletes: tuple[NDBaseModel, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def resource_type(self) -> str:
@@ -886,11 +890,23 @@ class InterfaceWorkflowPlanner:
     def _children_by_parent(
         inventory: Mapping[tuple[str, str], dict[str, Any]],
     ) -> dict[tuple[str, str], tuple[str, ...]]:
-        """Index current subinterfaces by switch and structural parent."""
+        """Index current subinterfaces by switch and structural parent.
+
+        A subinterface whose removal is staged but not deployed still exists on the switch, so it stays a child of its parent
+        until the removal is deployed. ND lists it as the same ``userDefined/interface_delete`` row, retyped ``ethernet``, that
+        ``_staged_subinterface_delete_echo`` recognizes (PR #726 review). A task that also names the child for deletion lifts
+        the dependency in ``_children_after_planned_deletes``.
+        """
         collected: dict[tuple[str, str], list[str]] = defaultdict(list)
         for (switch_id, candidate_name), current in inventory.items():
-            if current.get("interfaceType") != "subInterface" or "." not in candidate_name:
+            if "." not in candidate_name:
                 continue
+            if current.get("interfaceType") != "subInterface":
+                # TODO(4.2.1) staged-subinterface-delete-echo
+                # The staged removal of a subinterface is not listed as `subInterface`; match its tombstone policy instead.
+                policy = InterfaceWorkflowPlanner._wire_policy(current)
+                if policy.get("policyType") != "userDefined" or policy.get("templateName") != "interface_delete":
+                    continue
             parent_name = candidate_name.rsplit(".", 1)[0]
             collected[(switch_id, parent_name)].append(str(current.get("interfaceName") or candidate_name))
         return {identity: tuple(sorted(names, key=str.lower)) for identity, names in collected.items()}
@@ -941,6 +957,36 @@ class InterfaceWorkflowPlanner:
         if policy_type == "iosXeTrunkHost":
             return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current)
         if policy_type == "iosXeRoutedHost":
+            return EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(current)
+        return False
+
+    def _is_ethernet_role_default(
+        self,
+        adapter: InterfaceFamilyAdapter,
+        current_records: tuple[tuple[str, dict[str, Any]], ...],
+    ) -> bool:
+        """
+        # Summary
+
+        Return whether one physical port already is the default for its switch role, so that a delete has nothing to reset: a
+        defaults-only trunk host on a role whose default is a trunk host (leaf, tor), or a defaults-only routed host on a role whose
+        default is a routed host (spine and border roles), on NX-OS and IOS-XE alike (issue #723). A defaults-only port of the other
+        mode is not at its role default; its delete resets it.
+
+        ## Raises
+
+        ### RuntimeError
+
+        - If the switches API query fails.
+        """
+        if adapter.delete_strategy != InterfaceDeleteStrategy.NORMALIZE or len(current_records) != 1:
+            return False
+        switch_id, current = current_records[0]
+        mode = reset_mode_for_role(self.fabric_context.get_switch_role(switch_id))
+        policy_type = InterfaceStateSnapshot.policy_type(current)
+        if mode == "trunk" and policy_type in ("trunkHost", "iosXeTrunkHost"):
+            return EthernetTrunkHostInterfaceOrchestrator._is_unconfigured_default(current)
+        if mode == "routed" and policy_type in ("routedHost", "iosXeRoutedHost"):
             return EthernetRoutedInterfaceOrchestrator._is_unconfigured_default(current)
         return False
 
@@ -1799,6 +1845,7 @@ class InterfaceWorkflowPlanner:
         resources_by_index = {resource.resource_index: resource for resource in resources}
         creates_by_index = {resource.resource_index: list(resource.operations.creates) for resource in resources}
         deletes_by_index = {resource.resource_index: list(resource.operations.deletes) for resource in resources}
+        deploy_only_by_index: dict[int, list[NDBaseModel]] = defaultdict(list)
         transitions_by_index: dict[int, list[InterfacePolicyTransition]] = defaultdict(list)
         transition_candidates: list[_PolicyRewriteCandidate] = []
         delete_candidates: list[_PolicyRewriteCandidate] = []
@@ -1882,7 +1929,9 @@ class InterfaceWorkflowPlanner:
                     if not current_types.issubset(resource.adapter.interface_types):
                         structural_collisions.append(self._structural_collision(resource, desired, current_records))
                         continue
-                    default_ethernet = self._is_unconfigured_ethernet_default(resource.adapter, current_records)
+                    default_ethernet = self._is_unconfigured_ethernet_default(resource.adapter, current_records) or self._is_ethernet_role_default(
+                        resource.adapter, current_records
+                    )
                     errors.extend(
                         self._dependency_errors(
                             resource=resource,
@@ -1937,8 +1986,6 @@ class InterfaceWorkflowPlanner:
                     and len(current_records) == 1
                     and resource.orchestrator.requires_reset_auto_negotiation(desired, current_records[0][1])
                 )
-                if self._is_unconfigured_ethernet_default(resource.adapter, current_records) and not repair_reset:
-                    continue
                 errors.extend(
                     self._dependency_errors(
                         resource=resource,
@@ -1948,6 +1995,12 @@ class InterfaceWorkflowPlanner:
                         action="delete or reset",
                     )
                 )
+                if self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset:
+                    # Nothing to reset, but a deploying workflow may still ship a reset an earlier run staged for this port. The
+                    # membership and child checks above and the delete preflight (`_run_preflights`) therefore apply to it as they do
+                    # to a planned reset; the coordinator deploys it only when the preview of this exact port reports pending lines.
+                    deploy_only_by_index[resource.resource_index].append(desired)
+                    continue
                 current_policy_type = InterfaceStateSnapshot.policy_type(current_records[0][1])
                 if current_policy_type is None and resource.adapter.resource_type in {"loopback", "svi"}:
                     # `_staged_logical_delete_echo` accepts a row without a policy only when the preview of that exact name proves
@@ -2027,6 +2080,7 @@ class InterfaceWorkflowPlanner:
                     operations=operations,
                     transitions=tuple(transitions_by_index[resource.resource_index]),
                     platform_deletes=self._platform_delete_models(resource, operations, inventory),
+                    deploy_only_deletes=tuple(deploy_only_by_index.get(resource.resource_index, ())),
                 )
             )
         return updated_resources
@@ -2041,6 +2095,17 @@ class InterfaceWorkflowPlanner:
         for item in resource.operations.creates:
             yield "create", item
         for item in resource.operations.deletes:
+            yield "delete", item
+
+    @classmethod
+    def _iter_declared_operations(cls, resource: InterfaceResourcePlan) -> Iterable[tuple[str, NDBaseModel]]:
+        """Yield every operation plus each requested delete that is already at its role default.
+
+        A deploy-only delete sends no reset write, so it is absent from the mutation schedule, but it is still a declared delete of
+        that port. Conflict detection must see it, or the same task could reset-deploy a port and give it a child or a new owner.
+        """
+        yield from cls._iter_operations(resource)
+        for item in resource.deploy_only_deletes:
             yield "delete", item
 
     def _split_member_preparations(self, resources: list[InterfaceResourcePlan]) -> list[InterfaceResourcePlan]:
@@ -2485,7 +2550,7 @@ class InterfaceWorkflowPlanner:
 
         actions: dict[InterfaceIdentity, list[tuple[InterfaceResourcePlan, str]]] = defaultdict(list)
         for resource in resources:
-            for action, item in self._iter_operations(resource):
+            for action, item in self._iter_declared_operations(resource):
                 actions[self._identity(resource.adapter, item)].append((resource, action))
 
         for identity, entries in actions.items():
@@ -2531,14 +2596,21 @@ class InterfaceWorkflowPlanner:
     def _planned_parent_operations(
         self,
         resources: Iterable[InterfaceResourcePlan],
+        *,
+        include_deploy_only: bool = False,
     ) -> dict[InterfaceIdentity, list[tuple[InterfaceResourcePlan, str, NDBaseModel]]]:
-        """Index mutations of physical and port-channel subinterface parents."""
+        """Index mutations of physical and port-channel subinterface parents.
+
+        `include_deploy_only` adds requested deletes already at their role default. Conflict detection wants them; ordering does not,
+        because they have no scheduled operation.
+        """
 
         parent_writes: dict[InterfaceIdentity, list[tuple[InterfaceResourcePlan, str, NDBaseModel]]] = defaultdict(list)
+        iter_operations = self._iter_declared_operations if include_deploy_only else self._iter_operations
         for resource in resources:
             if not resource.adapter.safety.guards_child_subinterfaces:
                 continue
-            for action, item in self._iter_operations(resource):
+            for action, item in iter_operations(resource):
                 switch_id = self.fabric_context.get_switch_id(getattr(item, "switch_ip"))
                 parent_identity = InterfaceIdentity("switch", (switch_id,), getattr(item, "interface_name").lower())
                 parent_writes[parent_identity].append((resource, action, item))
@@ -2582,7 +2654,7 @@ class InterfaceWorkflowPlanner:
     ) -> None:
         """Require every written subinterface to have a compatible current or planned routed parent."""
         inventory = self._inventory()
-        planned_parents = self._planned_parent_operations(resources)
+        planned_parents = self._planned_parent_operations(resources, include_deploy_only=True)
         for resource in resources:
             if resource.adapter.ownership_domain != "subinterface":
                 continue
@@ -2673,7 +2745,9 @@ class InterfaceWorkflowPlanner:
                         # checks, summary reads, or transition rewriting.
                         continue
                     policy_type = InterfaceStateSnapshot.policy_type(current)
-                    if self._is_unconfigured_ethernet_default(resource.adapter, ((switch_id, current),)):
+                    if self._is_unconfigured_ethernet_default(resource.adapter, ((switch_id, current),)) or self._is_ethernet_role_default(
+                        resource.adapter, ((switch_id, current),)
+                    ):
                         continue
                     if policy_type in resource.adapter.policy_types:
                         continue
@@ -2953,7 +3027,7 @@ class InterfaceWorkflowPlanner:
         inventory = self._inventory()
         for resource in resources:
             if resource.adapter.ownership_domain == "ethernet":
-                for action, item in self._iter_operations(resource):
+                for action, item in self._iter_declared_operations(resource):
                     ethernet_actions[self._identity(resource.adapter, item)].append((resource, action, item))
         for resource in resources:
             for claim in self._aggregate_member_claims(resource):
@@ -3102,6 +3176,8 @@ class InterfaceWorkflowPlanner:
                     resource.orchestrator.preflight_delete(list(resource.operations.deletes))
                     if resource.platform_deletes:
                         resource.orchestrator.preflight_delete(list(resource.platform_deletes))
+                    if resource.deploy_only_deletes:
+                        resource.orchestrator.preflight_delete(list(resource.deploy_only_deletes))
                     continue
                 if isinstance(resource.orchestrator, EthernetBaseOrchestrator):
                     update_identifiers = {model.get_identifier_value() for model in resource.operations.updates}

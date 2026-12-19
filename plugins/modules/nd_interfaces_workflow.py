@@ -99,8 +99,9 @@ options:
           IOS-XE physical Ethernet families retain the standalone modules' merge-only override behavior; unlisted IOS-XE ports are
           not reset. Explicitly name a port with V(deleted) to reset it.
         - V(deleted) acts on each explicitly listed identity regardless of its current policy family, provided the current interface is in
-          the same structural domain and is safe to delete. Physical Ethernet interfaces are reset to the unconfigured fabric-default
-          policy; deletable logical interfaces are removed.
+          the same structural domain and is safe to delete. Physical Ethernet interfaces are reset to the unconfigured default
+          for their switch role (a trunk host on leaf and ToR switches, a routed host on spine and border switches); deletable logical
+          interfaces are removed.
         - All fifteen interface adapters support all four values.
         type: str
         choices: [ merged, replaced, overridden, deleted ]
@@ -277,9 +278,14 @@ notes:
 - For V(deleted), the selected type supplies the input and execution contract, but explicit identity lookup is policy-independent within
   that structural interface domain. A physical Ethernet delete resets the interface to the unconfigured default instead of removing the
   physical interface.
-- For V(ethernet_routed), an NX-OS delete resets the physical port to the default V(trunkHost) policy. An IOS-XE delete keeps the physical
-  port under V(iosXeRoutedHost) but clears its configurable policy fields to the IOS-XE template defaults.
-- An unconfigured default V(trunkHost) physical interface retains the ordinary bulk-create path and is never converted into a
+- For every physical Ethernet type, the reset target follows the switch role, not the selected type. It is a defaults-only trunk host on
+  leaf and ToR switches (V(trunkHost) on NX-OS, V(iosXeTrunkHost) on IOS-XE) and a defaults-only routed host on spine, super spine, router,
+  and border switches (V(routedHost) on NX-OS, V(iosXeRoutedHost) on IOS-XE). A port that already is its role default is not reset
+  again. With O(config_actions.deploy=true) it is deployed only when the controller's preview of that port reports pending
+  configuration, and it must pass the same fabric-link, port-channel membership, and child-subinterface checks as a port that is reset.
+  That deployment ships all configuration pending on the named port, not only a reset. A change staged on it by an earlier task or
+  another operator, such as a description update, is deployed with it, as the standalone Ethernet modules do. Other ports are not added.
+- An unconfigured physical interface at its switch-role default retains the ordinary bulk-create path and is never converted into a
   per-interface transition, preserving the workflow's scale advantage.
 - Interface inventory and safety data must be complete and internally consistent before planning or mutation; incomplete or
   contradictory controller results cause the workflow to fail safely.
@@ -311,8 +317,8 @@ notes:
   that resource group. Aggregate-interface members remain visible inside the requested port-channel or vPC policy instead of being mixed
   into the result as unrelated Ethernet-family records.
 - Target-scoped C(before) and C(after) include C(policy_type), including when a requested identity starts in another eligible policy family.
-  A deleted logical interface is absent from C(after). A deleted physical NX-OS Ethernet interface remains present with the normalized
-  default V(trunkHost) policy; a deleted IOS-XE routed interface remains present with a defaults-only V(iosXeRoutedHost) policy.
+  A deleted logical interface is absent from C(after). A deleted physical Ethernet interface remains present with the defaults-only
+  policy for its switch role, which is V(trunkHost) or V(routedHost) on NX-OS and V(iosXeTrunkHost) or V(iosXeRoutedHost) on IOS-XE.
 - C(resources[].operations) is the single operation ledger. It combines create, update, transition, physical-reset, and logical-delete
   actions with their target identities and execution status; update-like actions can include leaf-level C(changes).
 - A member-limited update also reports C(requested_state), C(effective_state), C(member_limited=true), C(applied_fields), and
@@ -746,9 +752,10 @@ resources:
         reconciliation attempt even when verification is disabled.
       - Like C(before), each target reports C(policy_type) at top level; loopback and routed-Ethernet input use the nested policy
         discriminator.
-      - A removed logical interface is absent. A reset physical NX-OS Ethernet interface remains present with C(policy_type=trunkHost)
-        and its normalized default configuration. A reset IOS-XE routed interface remains present with
-        C(policy_type=iosXeRoutedHost) and defaults-only policy configuration.
+      - A removed logical interface is absent. A reset physical Ethernet interface remains present with the defaults-only policy for
+        its switch role. On leaf and ToR switches that is C(policy_type=trunkHost) on NX-OS and C(policy_type=iosXeTrunkHost) on
+        IOS-XE. On spine, super spine, router, and border switches it is C(policy_type=routedHost) on NX-OS and
+        C(policy_type=iosXeRoutedHost) on IOS-XE.
       - For V(overridden), all identities in the selected family's eligible override scope. Omitted IOS-XE physical Ethernet ports are
         outside that scope and are not reset.
       type: list

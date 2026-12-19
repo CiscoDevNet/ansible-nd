@@ -1,0 +1,22 @@
+---
+# Switch-role default reset tests for nd_interface_ethernet_trunk_host (issue #723)
+# Copyright: (c) 2026, Allen Robel (@allenrobel)
+
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+
+# state: deleted returns a physical port to the default for its switch role, not
+# always to a trunk host. The cases come from role_default_cases in vars/main.yaml.
+
+- name: "ROLE DEFAULT: Report the role cases that are not configured in the inventory"
+  ansible.builtin.debug:
+    msg: "SKIPPED role-default case '{{ item.label }}': its switch IP variable is not set in the inventory."
+  loop: "{{ role_default_cases | selectattr('switch_ip', 'equalto', '') | list }}"
+  loop_control:
+    label: "{{ item.label }}"
+
+- name: "ROLE DEFAULT: Run each configured role case"
+  ansible.builtin.include_tasks: role_default_case.yaml
+  loop: "{{ role_default_cases | rejectattr('switch_ip', 'equalto', '') | list }}"
+  loop_control:
+    loop_var: rd_case
+    label: "{{ rd_case.label }}"
