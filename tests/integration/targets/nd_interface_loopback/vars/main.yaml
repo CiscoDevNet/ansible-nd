@@ -165,3 +165,67 @@ loopback_207_mpls_empty_tag:
         policy_type: mplsLoopback
         ip: "10.101.0.207"
         dci_routing_tag: ""
+# ND4x harness loopback configs.
+loopback_100:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_name: loopback100
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: loopback
+        admin_state: true
+        ip: "10.100.100.1"
+        description: "Ansible integration test loopback100"
+        vrf: default
+        route_map_tag: "12345"
+
+loopback_101:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_name: loopback101
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: loopback
+        admin_state: true
+        ip: "10.100.101.1"
+        description: "Ansible integration test loopback101"
+
+loopback_102:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_name: loopback102
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: loopback
+        admin_state: true
+        ip: "10.100.102.1"
+        description: "Ansible integration test loopback102"
+
+loopback_100_updated:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_name: loopback100
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: loopback
+        admin_state: true
+        ip: "10.100.100.2"
+        description: "Updated loopback100 description"
+        vrf: default
+        route_map_tag: "54321"
+
+loopback_101_updated:
+  switch_ip: "{{ test_switch_ip }}"
+  interface_name: loopback101
+  config_data:
+    network_os:
+      network_os_type: nx-os
+      policy:
+        policy_type: loopback
+        admin_state: false
+        ip: "10.100.101.2"
+        description: "Updated loopback101 description"
