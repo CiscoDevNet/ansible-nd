@@ -501,7 +501,8 @@ def test_ethernet_role_reset_target_00250(monkeypatch, orchestrator_class, recor
 
 @pytest.mark.parametrize("orchestrator_class", MODULES)
 @pytest.mark.parametrize("with_child", [True, False], ids=["child-subinterface-exists", "no-child"])
-def test_ethernet_role_reset_target_00260(monkeypatch, orchestrator_class, with_child) -> None:
+@pytest.mark.parametrize("fabric_type", [None, "aimlVxlanEbgp", "aimlVxlanIbgp"])
+def test_ethernet_role_reset_target_00260(monkeypatch, orchestrator_class, with_child, fabric_type) -> None:
     """
     # Summary
 
@@ -522,7 +523,13 @@ def test_ethernet_role_reset_target_00260(monkeypatch, orchestrator_class, with_
     """
     orchestrator = _orchestrator(orchestrator_class, "spine")
     orchestrator.deploy = True
-    _existing(orchestrator, "routed", NX_ROUTED_431)
+    policy = NX_ROUTED_431
+    if fabric_type:
+        context = orchestrator.fabric_context
+        context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "fabricMtu": 9216}}
+        context._switch_records_by_id[SWITCH_ID].update({"fabricName": "fabric_1", "fabricType": fabric_type, "additionalData": {"platformType": "nx-os"}})
+        policy = {"adminState": True, "mtu": 9216, "netflow": False, "policyType": "routedHost", "speed": "auto"}
+    _existing(orchestrator, "routed", policy)
     _existing(orchestrator, "routed", NX_ROUTED_431, name="Ethernet1/600")
     if with_child:
         child = {"interfaceName": "Ethernet1/60.110", "interfaceType": "subInterface", "switchId": SWITCH_ID, "configData": {"mode": "routed"}}
@@ -535,6 +542,8 @@ def test_ethernet_role_reset_target_00260(monkeypatch, orchestrator_class, with_
         return bool(model_instances)
 
     monkeypatch.setattr(type(orchestrator), "_reconcile_deploy_models", _capture)
+    verified = []
+    monkeypatch.setattr(type(orchestrator), "verify_ai_ebgp_resets", lambda _self, targets: verified.extend(targets))
 
     if with_child:
         with pytest.raises(RuntimeError, match=r"Ethernet1/60 on switch SERIAL1 .* child subinterfaces still exist"):
@@ -543,6 +552,7 @@ def test_ethernet_role_reset_target_00260(monkeypatch, orchestrator_class, with_
     else:
         assert orchestrator.reconcile_absent_deletes([_delete_model(orchestrator)]) is True
         assert replayed == ["Ethernet1/60"]
+    assert verified == ([("Ethernet1/60", SWITCH_ID)] if fabric_type and not with_child else [])
     assert orchestrator.rest_send.response_count == 0
 
 
