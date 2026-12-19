@@ -57,7 +57,9 @@ options:
           - The format depends on scope_type.
           - "fabric / device: free-form string, e.g. 'l3_vni_fabric'."
           - "device_pair: two tildes required, e.g. 'SER1~SER2~label'."
-          - "device_interface: one tilde required, e.g. 'SER~Ethernet1/13'."
+          - "device_interface: use one tilde for an ordinary interface, e.g. 'SER~Ethernet1/13'."
+          - "For a shared vPC VTEP loopback, use two chassis serials and the loopback name, e.g. 'SER1~SER2~loopback1'.
+            Use C(pool_type=IP), the matching loopback IP pool, and a single switch selector for the first chassis."
           - "link: three tildes required, e.g. 'SER1~Eth1/3~SER2~Eth1/3'."
           - Required for C(state=merged) and C(state=deleted).
           - Optional filter for C(state=gathered).
@@ -136,7 +138,9 @@ extends_documentation_fragment:
 notes:
   - Requires Nexus Dashboard 3.x or higher with the ND Manage API (v1).
   - Idempotence checking compares the existing resource value to the desired value.
-  - Entity name matching is order-insensitive for tilde-separated serial numbers.
+  - The peer order does not matter when matching an existing shared vPC VTEP reservation for C(state=merged) or C(state=deleted).
+    The module keeps the owner already recorded by Nexus Dashboard.
+  - For a new shared vPC VTEP reservation, provide an explicit IP address. Changing the value or preallocation flag of an existing shared reservation is unsupported.
   - For C(state=gathered), partial filter entries are supported (e.g., just C(entity_name) or just C(switches)) to retrieve specific subsets of resources.
 """
 
@@ -214,6 +218,20 @@ EXAMPLES = """
         switches:                               # provide the switch information to which the given resource is to be attached
           - 192.168.10.150
         resource: "fe:80:05::05/64"
+
+- name: Reserve a shared vPC VTEP IP address
+  cisco.nd.nd_manage_resource_manager:
+    state: merged
+    fabric_name: test_fabric
+    config:
+      - entity_name: "9H1Q6YOL08G~9B4ZC3JGND5~loopback1"
+        pool_type: IP
+        pool_name: LOOPBACK1_IP_POOL
+        scope_type: device_interface
+        switches:
+          - "9H1Q6YOL08G"
+        resource: "192.0.2.10"
+        is_pre_allocated: true
 
 # DELETING RESOURCES
 # ==================
