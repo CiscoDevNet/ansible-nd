@@ -1,0 +1,42 @@
+---
+- name: "ND4X PREFLIGHT: Query Nexus Dashboard version"
+  cisco.nd.nd_version:
+    output_level: "{{ nd_info.output_level }}"
+  register: nd4x_tor_version
+
+- name: "ND4X PREFLIGHT: Record nd_manage_tor harness support"
+  ansible.builtin.set_fact:
+    nd4x_tor_supported: >-
+      {{
+        nd4x_tor_version.current.platformVersion
+        is version('4.2.1', '>=')
+      }}
+
+- name: "ND4X PREFLIGHT: Define fabric-wide ToR association snapshot"
+  ansible.builtin.set_fact:
+    nd4x_tor_check_mode_queries:
+      - name: Snapshot all ToR associations in the test fabric
+        path: >-
+          /api/v1/manage/fabrics/{{ test_fabric_name
+          }}/accessAssociations?includeCandidates=false
+        expected_status: 200
+        # The harness interprets unordered_paths relative to the response's
+        # `current` object. The ND endpoint returns the collection as
+        # `current.associations`, not `current.accessAssociations`.
+        unordered_paths: [/associations]
+  when: nd4x_tor_supported | bool
+
+- name: "ND4X PREFLIGHT: Verify ToR snapshot coverage"
+  ansible.builtin.assert:
+    that:
+      - nd4x_tor_check_mode_queries | length == 1
+    fail_msg: >-
+      The nd_manage_tor harness requires one fabric-wide predictive snapshot.
+  when: nd4x_tor_supported | bool
+
+- name: "ND4X PREFLIGHT: Explain unsupported controller skip"
+  ansible.builtin.debug:
+    msg: >-
+      Skipping ND 4.x nd_manage_tor harness scenarios because controller
+      version {{ nd4x_tor_version.current.platformVersion }} is older than 4.2.1.
+  when: not nd4x_tor_supported | bool

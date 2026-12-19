@@ -1,0 +1,52 @@
+---
+- name: "NEGATIVE: Accept a vPC leaf pair without supplied resources in check mode"
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_tor
+    state: merged
+    check_mode: true
+    idempotency: false
+    common_args:
+      output_level: "{{ nd_info.output_level }}"
+      fabric_name: "{{ test_fabric_name }}"
+    config: "{{ tor_vpc_association_without_resources }}"
+    expected:
+      check_mode:
+        failed: false
+  check_mode: true
+  register: negative_vpc_without_resources
+
+- name: "NEGATIVE: Verify vPC-without-resources validation succeeds"
+  ansible.builtin.assert:
+    that:
+      - not (negative_vpc_without_resources.check_mode_result.failed | default(false) | bool)
+      - negative_vpc_without_resources.check_mode_result.changed | bool
+      - negative_vpc_without_resources.idempotency_attempts == 0
+
+- name: "NEGATIVE: Reject config_actions deploy without save"
+  cisco.nd.nd4x_module_test:
+    module: cisco.nd.nd_manage_tor
+    state: merged
+    check_mode: true
+    idempotency: false
+    common_args:
+      output_level: "{{ nd_info.output_level }}"
+      fabric_name: "{{ test_fabric_name }}"
+    module_args:
+      config_actions:
+        save: false
+        deploy: true
+    config: "{{ tor_single_association_with_resources }}"
+    expected:
+      check_mode:
+        failed: true
+  check_mode: true
+  register: negative_config_actions
+
+- name: "NEGATIVE: Verify config_actions validation failure"
+  ansible.builtin.assert:
+    that:
+      - negative_config_actions.check_mode_result.failed | bool
+      - negative_config_actions.check_mode_result.msg
+        is search('config_actions.deploy=true requires config_actions.save=true')
+      - negative_config_actions.idempotency_attempts == 0
+      - negative_config_actions.nd_query_results | length == 0
