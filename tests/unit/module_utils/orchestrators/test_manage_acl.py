@@ -18,14 +18,13 @@ their own base-class test module.
 # pylint: disable=disallowed-name,protected-access,redefined-outer-name,too-many-lines
 # pylint: disable=use-implicit-booleaness-not-comparison
 
-from __future__ import absolute_import, annotations, division, print_function
-
-__metaclass__ = type  # pylint: disable=invalid-name
+from __future__ import annotations
 
 import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.models.acl.acl import AclModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.manage_acl import ManageAclOrchestrator
+from ansible_collections.cisco.nd.plugins.module_utils.pagination import PaginationError
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.tests.unit.module_utils.common_utils import does_not_raise
@@ -160,6 +159,7 @@ def test_manage_acl_00030() -> None:
 
     def responses():
         yield responses_manage_acl("acls_ok")
+        yield responses_manage_acl("empty_acls")
 
     gen_responses = ResponseGenerator(responses())
     rest_send = _build_rest_send(gen_responses)
@@ -171,7 +171,7 @@ def test_manage_acl_00030() -> None:
     assert rest_send.verb == HttpVerbEnum.GET.value
     assert "/accessControlLists" in rest_send.path
     assert "max=100" in rest_send.path
-    assert "offset=0" in rest_send.path
+    assert "offset=1" in rest_send.path
     assert isinstance(result, list)
     assert len(result) == 1
     assert result[0]["name"] == "ACL-IPV4-WEB"
@@ -211,14 +211,13 @@ def test_manage_acl_00035(monkeypatch) -> None:
     # Summary
 
     Verify ``query_all`` follows offset pagination across multiple pages and
-    stops on the first short (< page size) page, returning every ACL.
+    confirms the final short page with an explicit empty page.
 
     ## Test
 
-    - With a page size of 2, three GETs are issued (offset 0, 2, 4).
-    - Pages 1 and 2 are full (2 rows) so the walk continues; page 3 is short
-      (1 row) so it terminates.
-    - All 5 ACLs across the three pages are collected, in order.
+    - With a page size of 2, four GETs are issued (offset 0, 2, 4, 5).
+    - Pages 1 and 2 are full, page 3 is short, and page 4 is empty.
+    - All 5 ACLs are collected in order.
     - The final request carries ``max``/``offset`` reflecting the last page.
 
     ## Classes and Methods
@@ -231,6 +230,7 @@ def test_manage_acl_00035(monkeypatch) -> None:
         yield responses_manage_acl("acls_page_1")
         yield responses_manage_acl("acls_page_2")
         yield responses_manage_acl("acls_page_3")
+        yield responses_manage_acl("empty_acls")
 
     gen_responses = ResponseGenerator(responses())
     rest_send = _build_rest_send(gen_responses)
@@ -247,9 +247,9 @@ def test_manage_acl_00035(monkeypatch) -> None:
         "ACL-PAGE-4",
         "ACL-PAGE-5",
     ]
-    # Last request was the short page at offset 4.
+    # Last request confirms exhaustion at offset 5.
     assert "max=2" in rest_send.path
-    assert "offset=4" in rest_send.path
+    assert "offset=5" in rest_send.path
 
 
 def test_manage_acl_00036(monkeypatch) -> None:
@@ -263,8 +263,7 @@ def test_manage_acl_00036(monkeypatch) -> None:
 
     - With a page size of 2, page 1 is full; page 2 is also full but its rows
       duplicate page 1 (no new names).
-    - The de-duplication guard detects zero new rows and fails closed rather
-      than returning an incomplete collection.
+    - The repeated page raises a pagination error.
 
     ## Classes and Methods
 
@@ -280,7 +279,7 @@ def test_manage_acl_00036(monkeypatch) -> None:
     rest_send = _build_rest_send(gen_responses)
     instance = ManageAclOrchestrator(rest_send=rest_send)
 
-    with pytest.raises(Exception, match="Pagination did not advance"):
+    with pytest.raises(PaginationError, match="repeated page"):
         instance.query_all()
 
 
@@ -564,6 +563,13 @@ def test_manage_acl_00220(
         yield {}
 
     row = _gathered_acl("ACL_IPV4")
+    next_row = _gathered_acl("TENANT~ACL_IPV4")
+    pages = iter(
+        [
+            {"accessControlLists": [row], "meta": {"links": {"next": "https://other.example/ignored?max=1&offset=1"}}},
+            {"accessControlLists": [next_row], "meta": {"links": {"next": None}}},
+        ]
+    )
     paths = []
 
     rest_send = _build_rest_send(ResponseGenerator(responses()))
@@ -571,7 +577,7 @@ def test_manage_acl_00220(
 
     def fake_request(*args, **kwargs):
         paths.append(kwargs["path"])
-        return {"accessControlLists": [row]}
+        return next(pages)
 
     monkeypatch.setattr(instance, "_request", fake_request)
 
@@ -584,8 +590,8 @@ def test_manage_acl_00220(
         ]
     )
 
-    assert result == [row]
-    assert paths == ["/api/v1/manage/fabrics/SITE1/accessControlLists?filter=name%3AACL_IPV4&max=100&offset=0"]
+    assert result == [row, next_row]
+    assert paths == [f"/api/v1/manage/fabrics/SITE1/accessControlLists?filter=name%3AACL_IPV4&max=100&offset={offset}&sort=name%3Aasc" for offset in (0, 1)]
 
 
 @pytest.mark.parametrize(
@@ -705,7 +711,7 @@ def test_manage_acl_pagination_limit_fails_closed(monkeypatch: pytest.MonkeyPatc
     instance = ManageAclOrchestrator(rest_send=_build_rest_send(ResponseGenerator(responses())))
     monkeypatch.setattr(instance, "_request", lambda **kwargs: {"accessControlLists": [_gathered_acl("ACL_IPV4")]})
 
-    with pytest.raises(Exception, match="Pagination limit reached"):
+    with pytest.raises(PaginationError, match="maximum page limit 1"):
         instance.query_all()
 
 
@@ -737,3 +743,14 @@ def test_manage_acl_00250(
 
     assert result == expected
     assert calls == [None]
+
+
+def test_missing_acl_collection_fails_on_first_page() -> None:
+    """A 404 for the collection does not establish an empty inventory."""
+
+    def responses():
+        yield {"RETURN_CODE": 404, "METHOD": "GET", "MESSAGE": "Not Found", "DATA": {}}
+
+    instance = ManageAclOrchestrator(rest_send=_build_rest_send(ResponseGenerator(responses())))
+    with pytest.raises(PaginationError, match="accessControlLists.*HTTP 404.*offset=0"):
+        instance.query_all()
