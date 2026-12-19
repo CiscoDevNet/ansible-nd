@@ -13,7 +13,7 @@
         pool_name: "L2_VNI"
         scope_type: "fabric"
         resource: "30061"
-      - entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2}}"
+      - entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}"
         pool_type: "ID"
         pool_name: "VPC_DOMAIN_ID"
         scope_type: "fabric"
@@ -170,11 +170,14 @@
           - "{{ ansible_switch1 }}"
         resource: "10.4.61.0/30"
 
+- name: Prepare VXLAN iBGP pair allocations
+  ansible.builtin.include_tasks: "{{ role_path }}/tasks/prepare_legacy_pair_resources.yaml"
+
 - name: Delete VXLAN iBGP all-pool resources before delete test
   cisco.nd.nd_manage_resource_manager:
     state: deleted
     fabric_name: "{{ ansible_it_fabric }}"
-    config: "{{ rm_ibgp_all_pools_config }}"
+    config: "{{ rm_test_owned_config }}"
   register: result
 
 - name: Assert pre-clean completed
@@ -209,7 +212,7 @@
       ansible.builtin.assert:
         that:
           - 'result.changed == true'
-          - '(result["diff"][0]["merged"] | length) == rm_expected_resource_count'
+          - '(result["diff"][0]["merged"] | length) == (rm_test_owned_config | length)'
           - '(result["diff"][0]["deleted"] | length) == 0'
           - 'result.failed | default(false) == false'
 
@@ -240,19 +243,22 @@
       cisco.nd.nd_manage_resource_manager:
         state: deleted
         fabric_name: "{{ ansible_it_fabric }}"
-        config: "{{ rm_ibgp_all_pools_config }}"
+        config: "{{ rm_test_owned_config }}"
       register: result
 
     - name: Print deleted resource entity names
       ansible.builtin.debug:
-        msg: "{{ rm_ibgp_all_pools_config | map(attribute='entity_name') | list }} deleted"
+        msg: "{{ rm_test_owned_config | map(attribute='entity_name') | list }} deleted"
+
+    - name: Verify VXLAN iBGP pair allocations after cleanup
+      ansible.builtin.include_tasks: "{{ role_path }}/tasks/verify_legacy_pair_resources.yaml"
 
     - name: Assert cleanup completed
       ansible.builtin.assert:
         that:
           - 'result.changed == true'
           - '(result["diff"][0]["merged"] | length) == 0'
-          - '(result["diff"][0]["deleted"] | length) == rm_expected_resource_count'
+          - '(result["diff"][0]["deleted"] | length) == (rm_test_owned_config | length)'
           - 'result.failed | default(false) == false'
 
     - name: Assert cleanup API result details
