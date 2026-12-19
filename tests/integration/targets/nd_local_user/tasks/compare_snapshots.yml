@@ -1,0 +1,23 @@
+---
+- name: Compare local users by identity and domain role membership
+  ansible.builtin.assert:
+    that:
+      - nd_user_canonical_snapshots[0] == nd_user_canonical_snapshots[1]
+    quiet: true
+    fail_msg: The local-user configuration changed between the expected and observed snapshots.
+  vars:
+    nd_user_canonical_snapshots: >-
+      {%- set snapshots = [] -%}
+      {%- for users in [nd_user_expected_snapshot, nd_user_observed_snapshot] -%}
+        {%- set canonical_users = [] -%}
+        {%- for user in users | sort(attribute='login_id', case_sensitive=true) -%}
+          {%- set domains = [] -%}
+          {%- for domain in user.security_domains | default([]) | sort(attribute='name', case_sensitive=true) -%}
+            {%- set roles = domain.roles | default([]) | sort(case_sensitive=true) -%}
+            {%- set ignored = domains.append(domain | combine({'roles': roles})) -%}
+          {%- endfor -%}
+          {%- set ignored = canonical_users.append(user | combine({'security_domains': domains})) -%}
+        {%- endfor -%}
+        {%- set ignored = snapshots.append(canonical_users) -%}
+      {%- endfor -%}
+      {{ snapshots }}

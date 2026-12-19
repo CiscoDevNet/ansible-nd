@@ -153,3 +153,12 @@ def test_local_user_rejects_empty_field_alongside_valid_filter():
             normalize_filter=LocalUserModel.normalize_gathered_filter,
             supported_properties=LocalUserModel.gathered_filter_properties,
         )
+
+
+def test_merge_preserves_existing_email_when_omitted():
+    existing = LocalUserModel.from_response({"loginID": "User1", "email": "user1@example.com"})
+    desired = LocalUserModel.from_config({"login_id": "User1", "first_name": "Updated"})
+
+    existing.merge(desired)
+    assert existing.to_payload() == {"loginID": "User1", "email": "user1@example.com", "firstName": "Updated"}
+    assert existing.get_identifier_value() == "User1"

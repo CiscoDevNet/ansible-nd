@@ -1,0 +1,22 @@
+---
+- name: Verify the merged update result by login ID
+  ansible.builtin.assert:
+    that:
+      - nd_user_merge_result is changed
+      - nd_user_updated_records | length == 1
+      - nd_user_updated_records[0].email is defined
+      - nd_user_updated_records[0].email == nd_user_updated_email
+      - nd_user_updated_records[0].first_name == 'Updated Ansible first name'
+      - nd_user_updated_records[0].last_name == 'Updated Ansible last name'
+      - nd_user_updated_records[0].remote_id_claim == 'nd-updated-' ~ nd_user_suffix
+      - nd_user_updated_records[0].remote_user_authorization
+      - "nd_user_updated_records[0].security_domains == [{'name': 'all', 'roles': ['fabric_admin']}]"
+      - nd_user_unchanged_before | length == 1
+      - nd_user_unchanged_before[0].email == nd_user_primary_email
+      - nd_user_unchanged_before[0].security_domains | map(attribute='name') | list == ['all']
+      - nd_user_unchanged_before[0].security_domains[0].roles | sort == ['observer', 'support_engineer']
+      - nd_user_unchanged_after == nd_user_unchanged_before
+  vars:
+    nd_user_updated_records: "{{ nd_user_merge_result.after | selectattr('login_id', 'eq', nd_user_update_id) | list }}"
+    nd_user_unchanged_before: "{{ nd_user_merge_result.before | selectattr('login_id', 'eq', nd_user_primary_id) | list }}"
+    nd_user_unchanged_after: "{{ nd_user_merge_result.after | selectattr('login_id', 'eq', nd_user_primary_id) | list }}"
