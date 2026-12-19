@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -55,6 +55,11 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manag
 )
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import FabricContext
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import (
+    ai_ebgp_reset_payload,
+    ai_ebgp_reset_target,
+    matches_ai_ebgp_reset,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.interface_membership import (
     EthernetMembershipIndex,
     MissingPeerIdentityError,
@@ -267,6 +272,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         self._pending_resets: list[tuple[str, str]] = []
         self._pending_xe_resets: list[tuple[str, str]] = []
         self._fabric_link_endpoints_cache: dict[tuple[str, str], dict] | None = None
+        self._discovered_fabric_link_endpoints_cache: dict[tuple[str, str], dict] | None = None
         self._fabric_link_evidence_generation: int | None = None
         self._fabric_link_cache_provider: EthernetBaseOrchestrator | None = None
         # Flipped for the rest of the run once the controller rejects the template's empty `description` (ND 4.3.1); see
@@ -422,7 +428,7 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         self._fabric_link_cache_provider = None if provider is self else provider
         self._reset_negotiation_preview_cache_provider = None if provider is self else provider
 
-    def _fabric_link_endpoints(self) -> dict[tuple[str, str], dict]:
+    def _fabric_link_endpoints(self, *, include_discovered: bool = False) -> dict[tuple[str, str], dict]:
         """
         # Summary
 
@@ -430,10 +436,11 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         (`configData.policyType`, e.g. `numbered`, `ebgpVrfLite`, `multisiteUnderlay`), each mapped to its link record. Links without a
         policy are discovered-only neighbor adjacencies (lab-verified 2026-09-03: leaf->ToR uplinks, vPC peer links) with no ND intent
         on the interface, so they do not make an interface fabric-owned. Both ends of a link are indexed, so a link another fabric
-        owns that terminates on this fabric's switch is found under this fabric's listing.
+        owns that terminates on this fabric's switch is found under this fabric's listing. With `include_discovered=True`, also
+        protect every observed endpoint without a controller policy and require complete pagination evidence.
 
         Fetched once per topology-evidence generation via `GET /api/v1/manage/links?fabricName=`, following `meta.counts.remaining` pagination
-        with `offset`. A fabric with no links (HTTP 404 or an empty `links[]`) yields an empty map.
+        with `offset`. The default lookup treats HTTP 404 or an empty `links[]` response as a fabric with no links.
 
         ## Raises
 
@@ -442,37 +449,72 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         - Via `_request` if the links query fails with a non-404 status.
         """
         if self._fabric_link_cache_provider is not None:
+            if include_discovered:
+                return self._fabric_link_cache_provider._fabric_link_endpoints(include_discovered=True)
             return self._fabric_link_cache_provider._fabric_link_endpoints()
         generation = self.state_snapshot.topology_generation
-        if self._fabric_link_endpoints_cache is not None and self._fabric_link_evidence_generation == generation:
-            return self._fabric_link_endpoints_cache
+        if self._fabric_link_evidence_generation != generation:
+            self._fabric_link_endpoints_cache = None
+            self._discovered_fabric_link_endpoints_cache = None
+            self._fabric_link_evidence_generation = generation
+        cached = self._discovered_fabric_link_endpoints_cache if include_discovered else self._fabric_link_endpoints_cache
+        if cached is not None:
+            return cached
         endpoints: dict[tuple[str, str], dict] = {}
         offset = 0
-        while True:
+        expected_total: int | None = None
+        seen_links: set[str] = set()
+        for _page in range(10000):
             api_endpoint = EpManageLinksListGet()
             api_endpoint.endpoint_params.fabric_name = self.fabric_name
             if offset:
                 api_endpoint.endpoint_params.offset = offset
             result = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
             links = result.get("links") if isinstance(result, dict) else None
+            meta = (result.get("meta") or result.get("metadata") or {}) if isinstance(result, dict) else {}
+            counts = meta.get("counts") or {}
+            remaining = counts.get("remaining")
+            if include_discovered:
+                total = counts.get("total")
+                # Reject booleans in pagination counts.
+                if (
+                    not isinstance(links, list)
+                    or type(total) is not int  # pylint: disable=unidiomatic-typecheck
+                    or type(remaining) is not int  # pylint: disable=unidiomatic-typecheck
+                    or remaining < 0
+                    or total != offset + len(links) + remaining
+                    or (expected_total is not None and total != expected_total)
+                    or (remaining and not links)
+                ):
+                    raise ValueError("AI VXLAN EVPN interface removal requires complete fabric link pagination")
+                expected_total = total
             links = links if isinstance(links, list) else []
             for link in links:
-                if not isinstance(link, dict):
-                    continue
-                if not (link.get("configData") or {}).get("policyType"):
+                if include_discovered:
+                    link_id = link.get("linkId") if isinstance(link, dict) else None
+                    if not isinstance(link_id, str) or not link_id.strip() or link_id in seen_links:
+                        raise ValueError("AI VXLAN EVPN interface removal requires unique fabric link identities")
+                    seen_links.add(link_id)
+                elif not isinstance(link, dict) or not (link.get("configData") or {}).get("policyType"):
                     continue
                 for side in ("src", "dst"):
                     switch_id = link.get(f"{side}SwitchId")
                     interface_name = link.get(f"{side}InterfaceName")
-                    if isinstance(switch_id, str) and isinstance(interface_name, str):
+                    if isinstance(switch_id, str) and switch_id.strip() and isinstance(interface_name, str) and interface_name.strip():
+                        if include_discovered:
+                            interface_name = normalize_ethernet_interface_name(interface_name)
                         endpoints[(switch_id, interface_name.lower())] = link
-            meta = (result.get("meta") or result.get("metadata") or {}) if isinstance(result, dict) else {}
-            remaining = (meta.get("counts") or {}).get("remaining")
+                    elif include_discovered:
+                        raise ValueError("AI VXLAN EVPN interface removal requires exact fabric link endpoints")
             if not links or not isinstance(remaining, int) or remaining <= 0:
                 break
             offset += len(links)
-        self._fabric_link_endpoints_cache = endpoints
-        self._fabric_link_evidence_generation = generation
+        else:
+            raise ValueError("Fabric link pagination exceeded its limit")
+        if include_discovered:
+            self._discovered_fabric_link_endpoints_cache = endpoints
+        else:
+            self._fabric_link_endpoints_cache = endpoints
         return endpoints
 
     def _check_xe_fabric_link(self, model_instance: ModelType, existing_data: dict | None = None) -> None:
@@ -1784,13 +1826,14 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         return self._reset_mode(switch_id)
 
     @classmethod
-    def _is_absent_delete_reset_target(cls, existing_data: dict, mode: ResetMode) -> bool:
+    def _is_absent_delete_reset_target(cls, existing_data: dict, mode: ResetMode = "trunk") -> bool:
         """
         # Summary
 
         Return `True` only for the exact defaults-only policy an ethernet reset in `mode` leaves on the interface: `trunkHost` /
         `iosXeTrunkHost` in `trunk` mode, `routedHost` / `iosXeRoutedHost` in `routed` mode. The caller passes the mode for the
         interface's switch role (`_reset_mode`), so a defaults-only policy of the other mode is never mistaken for a completed reset.
+        NaC callers that omit the mode still get the original trunk-default check.
 
         A different host policy can have pending CLI too, but an absent delete from this module has no authority to deploy it. Unknown
         or non-default fields fail closed rather than being mistaken for a completed reset.
@@ -2204,6 +2247,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         if current is None:
             return False
         switch_id = self._resolve_switch_id(model_instance.switch_ip)
+        if ai_ebgp_reset_target(self.fabric_context, switch_id) is not None:
+            return False  # The AI typed reset uses its own scoped preview proof.
         if self._reset_mode(switch_id) == "routed":
             return False
         if self._is_retained_reset_candidate(current):
@@ -2245,6 +2290,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
     def retains_reset_auto_negotiation(self, model_instance: ModelType, current: dict | None) -> bool:
         """Return the preview-proven prospective reset's negotiation retention."""
         switch_id = self._resolve_switch_id(model_instance.switch_ip)
+        if ai_ebgp_reset_target(self.fabric_context, switch_id) is not None:
+            return False
         return self._retain_reset_auto_negotiation(model_instance.interface_name, switch_id, current)
 
     def _refresh_retained_reset_context(self, pairs: Sequence[tuple[str, str]]) -> None:
@@ -2349,21 +2396,31 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             switch_id = record_switch_id if isinstance(record_switch_id, str) else ""
         elif record_switch_id not in (None, switch_id):
             return False
-        eligible = self._is_absent_delete_reset_target(existing_data, self._reset_mode(switch_id))
-        parent_name = existing_data.get("interfaceName")
-        if eligible and isinstance(parent_name, str) and parent_name and switch_id and self._has_blocking_child_subinterfaces(parent_name, switch_id):
+        ai_target = ai_ebgp_reset_target(self.fabric_context, switch_id)
+        name = existing_data.get("interfaceName")
+        if ai_target is not None:
+            if not matches_ai_ebgp_reset(existing_data, ai_target):
+                return False
+            if not isinstance(name, str) or not name:
+                raise RuntimeError("AI VXLAN EVPN reset replay needs an exact interface identity")
+        elif not self._is_absent_delete_reset_target(existing_data, self._reset_mode(switch_id)):
+            return False
+        if isinstance(name, str) and name and switch_id and self._has_blocking_child_subinterfaces(name, switch_id):
             raise RuntimeError(
-                f"Interface {parent_name} on switch {switch_id} is already at its reset default, but child subinterfaces still exist under it. "
+                f"Interface {name} on switch {switch_id} is already at its reset default, but child subinterfaces still exist under it. "
                 "Refusing to deploy its pending configuration; remove the child subinterfaces first."
             )
-        if eligible and has_retained_reset_auto_negotiation(existing_data.get("configData") or {}):
+        if ai_target is not None:
+            if not self.rest_send.check_mode:
+                self.verify_ai_ebgp_resets([(name, switch_id)])
+            return True
+        if has_retained_reset_auto_negotiation(existing_data.get("configData") or {}):
             # Standalone Ethernet modules use this entry point rather than the
             # workflow planner for an accepted reset whose deploy is pending.
-            name = existing_data.get("interfaceName")
             if not isinstance(name, str) or not name or not isinstance(switch_id, str) or not switch_id:
                 raise RuntimeError("Retained reset replay requires an exact switch and interface identity")
             self._retain_reset_auto_negotiation(name, switch_id, existing_data, refresh=True)
-        return eligible
+        return True
 
     @staticmethod
     def _desired_policy_type(model_instance: ModelType) -> str | None:
@@ -2451,6 +2508,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             self._check_port_channel_delete_restriction(model_instance, existing_data, switch_id=switch_id)
             self._check_fabric_ownership(model_instance, existing_data)
             self._check_xe_fabric_link(model_instance, existing_data)
+            if existing_data is not None and ai_ebgp_reset_target(self.fabric_context, switch_id) is not None:
+                self._require_ai_ebgp_reset_source(model_instance.interface_name, switch_id, existing_data)
 
     @staticmethod
     def _existing_port_channel_id(existing_data: dict | None) -> int | None:
@@ -2937,6 +2996,123 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 accepted.append(interface_name)
         return accepted
 
+    def _require_ai_ebgp_reset_source(self, interface_name: str, switch_id: str, raw: dict | None) -> None:
+        """Require a supported host policy and protect ports used by fabric links."""
+        config = (raw or {}).get("configData") or {}
+        network = config.get("networkOS") or {}
+        policy = network.get("policy") or {}
+        allowed = {"access": "accessHost", "trunk": "trunkHost", "routed": "routedHost", "dot1qTunnel": "dot1qTunnelHost"}
+        if (
+            not raw
+            or raw.get("interfaceType") != "ethernet"
+            or raw.get("switchId") not in (None, switch_id)
+            or str(raw.get("interfaceName") or "").casefold() != interface_name.casefold()
+            or network.get("networkOSType") != "nx-os"
+            or not isinstance(config.get("mode"), str)
+            or allowed.get(config["mode"]) != policy.get("policyType")
+            or config["mode"] not in allowed
+            or any(owner not in (None, "") for owner in (raw.get("primaryInterface"), config.get("primaryInterface"), policy.get("primaryInterface")))
+            or any(policy.get(field) not in (None, "") for field in ("extraConfig", "qosPolicy", "queuingPolicy"))
+            or any(policy.get(field) is not None and policy[field] is not False and policy[field] != "false" for field in ("qos", "pfc", "ptp"))
+        ):
+            raise RuntimeError(f"AI VXLAN EVPN Ethernet reset has no safe standalone policy for {switch_id}/{interface_name}")
+
+        if (switch_id, interface_name.casefold()) in self._fabric_link_endpoints(include_discovered=True):
+            raise RuntimeError(f"AI VXLAN EVPN Ethernet reset cannot change the observed fabric link endpoint {switch_id}/{interface_name}")
+
+    def _ai_ebgp_reset_preview_rows(self, switch_ids: set[str]) -> dict[str, dict]:
+        """Recompute only the reset switches; accept a reciprocal peer with no commands."""
+        path = f"/api/v1/manage/fabrics/{quote(self.fabric_name, safe='')}/switchActions/preview?forceShowRun=true&recompute=true&showBrief=false"
+        preview = self._request(path=path, verb=HttpVerbEnum.POST, data={"switchIds": sorted(switch_ids)})
+        rows = preview.get("items") if isinstance(preview, dict) else None
+        if not isinstance(rows, list):
+            raise RuntimeError("AI VXLAN EVPN Ethernet reset preview lacks switch results")
+        verified = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise RuntimeError("AI VXLAN EVPN Ethernet reset preview contains a malformed switch result")
+            switch_id = row.get("switchId")
+            if not isinstance(switch_id, str) or switch_id in verified or row.get("fabricName") != self.fabric_name:
+                raise RuntimeError("AI VXLAN EVPN Ethernet reset preview contains an ambiguous switch identity")
+            record = self.fabric_context.get_switch_record(switch_id) or {}
+            if row.get("switchIp") != record.get("fabricManagementIp") or not record.get("fabricManagementIp"):
+                raise RuntimeError(f"AI VXLAN EVPN Ethernet reset preview changed the identity of {switch_id}")
+            if row.get("status") not in {"inSync", "outOfSync"} or any(
+                not isinstance(row.get(field), list) or not all(isinstance(line, str) for line in row[field])
+                for field in ("runningConfigs", "expectedConfigs", "pendingConfigs")
+            ):
+                raise RuntimeError(f"AI VXLAN EVPN Ethernet reset preview is incomplete for {switch_id}")
+            if switch_id not in switch_ids:
+                peer = (record.get("vpcData") or {}).get("peerSwitchId")
+                peer_record = self.fabric_context.get_switch_record(peer) if isinstance(peer, str) else None
+                if (
+                    peer not in switch_ids
+                    or record.get("fabricName") != self.fabric_name
+                    or (peer_record or {}).get("fabricName") != self.fabric_name
+                    or ((peer_record or {}).get("vpcData") or {}).get("peerSwitchId") != switch_id
+                    or row["status"] != "inSync"
+                    or row["pendingConfigs"]
+                ):
+                    raise RuntimeError(f"AI VXLAN EVPN Ethernet reset preview contains unexpected switch {switch_id}")
+            verified[switch_id] = row
+        if not switch_ids <= set(verified):
+            raise RuntimeError("AI VXLAN EVPN Ethernet reset preview omitted a target switch")
+        return verified
+
+    def verify_ai_ebgp_resets(
+        self,
+        targets: Sequence[tuple[str, str]],
+        *,
+        retired_channels: Mapping[tuple[str, str], int] | None = None,
+    ) -> None:
+        """Verify staged reset policies and removal of old switching CLI."""
+        pairs = tuple(dict.fromkeys(targets))
+        if not pairs:
+            return
+        switch_ids = {switch_id for _name, switch_id in pairs}
+        inventory = self.state_snapshot.refresh(switch_ids)
+        staged = {}
+        for name, switch_id in pairs:
+            current = inventory.get(switch_id, {}).get(name.casefold())
+            target = ai_ebgp_reset_target(self.fabric_context, switch_id)
+            retired_channel_id = (retired_channels or {}).get((name.casefold(), switch_id))
+            if (
+                not current
+                or current.get("switchId") not in (None, switch_id)
+                or str(current.get("interfaceName") or "").casefold() != name.casefold()
+                or target is None
+                or not matches_ai_ebgp_reset(current, target, retired_channel_id=retired_channel_id)
+            ):
+                raise RuntimeError(f"AI VXLAN EVPN Ethernet reset did not reach the exact configured default for {switch_id}/{name}")
+            self._require_ai_ebgp_reset_source(name, switch_id, current)
+            staged[name, switch_id] = (target[0], retired_channel_id)
+
+        previews = self._ai_ebgp_reset_preview_rows(switch_ids)
+        cli = {
+            switch_id: tuple(self._fabric_interface_index(previews[switch_id][field]) for field in ("runningConfigs", "expectedConfigs", "pendingConfigs"))
+            for switch_id in switch_ids
+        }
+        for (name, switch_id), (mode, retired_channel_id) in staged.items():
+            running, expected, pending = (set(blocks.get(name.casefold(), ())) for blocks in cli[switch_id])
+            removed_switching = [
+                line for line in running if line.startswith(("switchport trunk ", "switchport access vlan ", "switchport mode trunk")) and line not in expected
+            ]
+            if not expected or "switchport mode trunk" in expected or any(f"no {line}" not in pending for line in removed_switching):
+                raise RuntimeError(f"AI VXLAN EVPN Ethernet reset preview still carries old switchport intent for {switch_id}/{name}")
+            if mode == "access" and "switchport mode access" not in expected:
+                raise RuntimeError(f"AI VXLAN EVPN access reset preview lacks access mode for {switch_id}/{name}")
+            if mode == "routed" and any(line.startswith("switchport") for line in expected):
+                raise RuntimeError(f"AI VXLAN EVPN routed reset preview contains Layer 2 configuration for {switch_id}/{name}")
+            if retired_channel_id is not None:
+                if any(line.startswith("channel-group ") for line in expected):
+                    raise RuntimeError(f"AI VXLAN EVPN retirement preview still assigns a channel group to {switch_id}/{name}")
+                for line in running:
+                    if not line.startswith("channel-group "):
+                        continue
+                    old_membership = re.fullmatch(rf"channel-group {retired_channel_id} mode (active|passive|on)", line)
+                    if old_membership is None or f"no channel-group {retired_channel_id} force mode {old_membership[1]}" not in pending:
+                        raise RuntimeError(f"AI VXLAN EVPN retirement preview does not remove the old channel group from {switch_id}/{name}")
+
     def _reset_interfaces(self) -> list[ResponseType]:
         """
         # Summary
@@ -2961,11 +3137,17 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         # Iterate over a snapshot: each pair is dequeued as soon as its PUT succeeds, so after a failure the queue holds exactly
         # the failed and not-attempted pairs and the failure-path finalizer (`_unsent_delete_pairs`) never deploys them.
         pending = list(self._pending_resets)
+        accepted_ai = []
         for index, (interface_name, switch_id) in enumerate(pending):
             api_endpoint = self._configure_endpoint(self.update_endpoint(), switch_sn=switch_id)
             api_endpoint.set_identifiers(interface_name)
-            routed = self._reset_mode(switch_id) == "routed"
-            if routed:
+            ai_target = ai_ebgp_reset_target(self.fabric_context, switch_id)
+            routed = ai_target is None and self._reset_mode(switch_id) == "routed"
+            if ai_target is not None:
+                self._require_ai_ebgp_reset_source(interface_name, switch_id, self._existing_interface(interface_name, switch_id))
+                payload = ai_ebgp_reset_payload(interface_name, switch_id, ai_target)
+                self._reset_auto_negotiation_deploy_blocks.add(self._member_key(switch_id, interface_name))
+            elif routed:
                 # The switch role's default is a routed host: replace the policy with the defaults-only routed body. The trunk reset's
                 # negotiation bookkeeping (and its preview reads) does not apply to a routed target.
                 payload = InterfaceDefaultConfig.to_routed_reset_payload(interface_name, switch_id)
@@ -2987,8 +3169,13 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 ) from e
             succeeded.append(interface_name)
             self._pending_resets.remove((interface_name, switch_id))
-            if not routed:
+            if ai_target is not None:
+                accepted_ai.append((interface_name, switch_id))
+            elif not routed:
                 self._verify_reset_auto_negotiation([(interface_name, switch_id)])
+        if accepted_ai:
+            self.verify_ai_ebgp_resets(accepted_ai)
+            self._reset_auto_negotiation_deploy_blocks.difference_update(self._member_key(switch_id, name) for name, switch_id in accepted_ai)
         return results
 
     def _xe_reset_interfaces(self) -> list[ResponseType]:
@@ -3307,7 +3494,11 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 self._queue_xe_reset(model_instance.interface_name, switch_id)
                 self._queue_deploy(model_instance.interface_name, switch_id)
                 return {}
-            if self._reset_mode(switch_id) == "routed" or self._has_unresettable_fields(existing_data):
+            if (
+                ai_ebgp_reset_target(self.fabric_context, switch_id) is not None
+                or self._reset_mode(switch_id) == "routed"
+                or self._has_unresettable_fields(existing_data)
+            ):
                 self._queue_reset(model_instance.interface_name, switch_id)
             else:
                 self._queue_normalize(model_instance.interface_name, switch_id)
@@ -3440,7 +3631,11 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
                 self._queue_xe_reset(model_instance.interface_name, switch_id)
                 self._queue_deploy(model_instance.interface_name, switch_id)
                 continue
-            if self._reset_mode(switch_id) == "routed" or self._has_unresettable_fields(existing_data):
+            if (
+                ai_ebgp_reset_target(self.fabric_context, switch_id) is not None
+                or self._reset_mode(switch_id) == "routed"
+                or self._has_unresettable_fields(existing_data)
+            ):
                 self._queue_reset(model_instance.interface_name, switch_id)
             else:
                 self._queue_normalize(model_instance.interface_name, switch_id)
@@ -3521,6 +3716,8 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
         ### RuntimeError
         - Via `_switch_interfaces` if the interface-list API request fails.
         """
+        state = self.rest_send.params.get("state")
+        named = self._named_interfaces() if state == "overridden" else set()
         all_interfaces = []
         for switch_ip, switch_id in self._switches_to_query().items():
             interfaces = list(self._switch_interfaces(switch_id).values())
@@ -3528,11 +3725,14 @@ class EthernetBaseOrchestrator(NDBaseInterfaceOrchestrator[ModelType]):
             managed = [
                 iface for iface in ethernet_interfaces if iface.get("configData", {}).get("networkOS", {}).get("policy", {}).get("policyType") in managed_types
             ]
+            if state in {"deleted", "overridden"} and managed:
+                ai_target = ai_ebgp_reset_target(self.fabric_context, switch_id)
+                if ai_target is not None:
+                    managed = [iface for iface in managed if (switch_ip, iface.get("interfaceName")) in named or not matches_ai_ebgp_reset(iface, ai_target)]
             for iface in managed:
                 iface["switchIp"] = switch_ip
             all_interfaces.extend(managed)
-        if self.rest_send.params.get("state") == "overridden":
-            named = self._named_interfaces()
+        if state == "overridden":
             all_interfaces = [iface for iface in all_interfaces if not self._is_ios_xe(iface) or (iface.get("switchIp"), iface.get("interfaceName")) in named]
         return all_interfaces
 
