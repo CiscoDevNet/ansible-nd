@@ -1,0 +1,102 @@
+---
+# Gathered state tests for nd_maintenance_mode
+# Copyright: (c) 2026, Deeksha Pandey (@deekpand)
+
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+#
+# Pre-condition: setup.yaml has set the intended mode of both test switches to normal.
+# Stage intent in Nexus Dashboard without deploying to the switches. Restore the
+# normal baseline for merged.yaml. The teardown in main.yaml handles failures.
+
+- name: "GATHERED: Stage maintenance intent for Switch A"
+  cisco.nd.nd_maintenance_mode:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      mode: maintenance
+      deploy: false
+      switches:
+        - switch_ip: "{{ test_switch_ip_a }}"
+    state: merged
+
+- name: "GATHERED: Read intended modes for the fabric"
+  cisco.nd.nd_maintenance_mode: &gather_all
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    state: gathered
+  register: nm_gathered_all
+
+- name: "GATHERED: Verify read-only output and grouping by intended mode"
+  vars:
+    normal_switch_ips: >-
+      {{
+        nm_gathered_all.gathered
+        | selectattr('mode', 'equalto', 'normal')
+        | map(attribute='switches')
+        | flatten
+        | map(attribute='switch_ip')
+        | list
+      }}
+    maintenance_switch_ips: >-
+      {{
+        nm_gathered_all.gathered
+        | selectattr('mode', 'equalto', 'maintenance')
+        | map(attribute='switches')
+        | flatten
+        | map(attribute='switch_ip')
+        | list
+      }}
+  ansible.builtin.assert:
+    that:
+      - nm_gathered_all is not changed
+      - nm_gathered_all.gathered is defined
+      - nm_gathered_all.gathered | type_debug == 'list'
+      - nm_gathered_all.gathered | map(attribute='mode') | sort == ['maintenance', 'normal']
+      - maintenance_switch_ips | select('equalto', test_switch_ip_a) | list | length == 1
+      - normal_switch_ips | select('equalto', test_switch_ip_b) | list | length == 1
+      - test_switch_ip_a not in normal_switch_ips
+      - test_switch_ip_b not in maintenance_switch_ips
+      - nm_gathered_all.before == []
+      - nm_gathered_all.after == []
+      - nm_gathered_all.diff is not defined
+      - nm_gathered_all.proposed is not defined
+
+- name: "GATHERED: Read intended modes in check mode"
+  cisco.nd.nd_maintenance_mode: *gather_all
+  check_mode: true
+  register: cm_gathered_all
+
+- name: "GATHERED: Verify check mode returns the same data without changes"
+  ansible.builtin.assert:
+    that:
+      - cm_gathered_all is not changed
+      - cm_gathered_all.gathered == nm_gathered_all.gathered
+
+- name: "GATHERED: Reject config because the read covers the entire fabric"
+  cisco.nd.nd_maintenance_mode:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      mode: maintenance
+      switches:
+        - switch_ip: "{{ test_switch_ip_a }}"
+    state: gathered
+  register: nm_gathered_with_config
+  ignore_errors: true
+
+- name: "GATHERED: Verify config is rejected"
+  ansible.builtin.assert:
+    that:
+      - nm_gathered_with_config is failed
+      - "'Omit config when state is gathered' in nm_gathered_with_config.msg"
+
+- name: "GATHERED: Restore normal intent for Switch A"
+  cisco.nd.nd_maintenance_mode:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      mode: normal
+      deploy: false
+      switches:
+        - switch_ip: "{{ test_switch_ip_a }}"
+    state: merged
