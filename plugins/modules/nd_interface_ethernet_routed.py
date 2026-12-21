@@ -280,6 +280,7 @@ options:
 extends_documentation_fragment:
 - cisco.nd.modules
 - cisco.nd.check_mode
+- cisco.nd.verification
 notes:
 - This module is only supported on Nexus Dashboard.
 - This module supports both NX-OS and IOS-XE routed ethernet interfaces (interface_type C(ethernet), mode C(routed)),
@@ -483,6 +484,20 @@ EXAMPLES = r"""
 """
 
 RETURN = r"""
+after_status:
+  description: Origin of the final snapshot when verification runs.
+  returned: when verification runs
+  type: str
+  sample: observed
+verification_failed:
+  description: Whether the final controller readback failed.
+  returned: on readback failure
+  type: bool
+  sample: true
+verification_error:
+  description: Diagnostic from the failed controller readback.
+  returned: on readback failure
+  type: str
 changed:
   description: Whether the module changed, or in check mode would change, the routed interface configuration.
   returned: always
@@ -623,7 +638,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_l
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import require_pydantic
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_routed_interface import EthernetRoutedInterfaceModel
 from ansible_collections.cisco.nd.plugins.module_utils.module_failure import fail_from_exception
-from ansible_collections.cisco.nd.plugins.module_utils.nd_argument_specs import config_actions_spec, nd_argument_spec
+from ansible_collections.cisco.nd.plugins.module_utils.nd_argument_specs import config_actions_spec, nd_argument_spec, verify_spec
 from ansible_collections.cisco.nd.plugins.module_utils.nd_state_machine import NDStateMachine
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import NDBaseInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_routed_interface import EthernetRoutedInterfaceOrchestrator
@@ -642,6 +657,7 @@ def main():
     """
     argument_spec = nd_argument_spec()
     argument_spec.update(EthernetRoutedInterfaceModel.get_argument_spec())
+    argument_spec.update(verify_spec())
     argument_spec.update(config_actions_spec(include=("deploy",)))
 
     module = AnsibleModule(
@@ -694,6 +710,8 @@ def main():
             nd_state_machine.model_orchestrator.remove_pending()
             nd_state_machine.model_orchestrator.deploy_pending()
 
+        if (module.params.get("verify") or {}).get("enabled"):
+            nd_state_machine.finalize_result()
         module.exit_json(**nd_state_machine.output.format())
 
     except Exception as e:  # pylint: disable=broad-except

@@ -107,19 +107,17 @@ def test_manage_vpc_pair_resources_00010_refresh_failure_after_real_change_repor
     nrm = _make_nrm(logs=[{"identifier": ("SW-A", "SW-B"), "status": "deleted"}])
 
     with pytest.raises(VpcPairResourceError) as exc:
-        resources.VpcPairStateMachine._refresh_after_state(nrm)
+        resources.VpcPairStateMachine._refresh_after_state(nrm, changed=True)
 
     assert exc.value.details["changed"] is True
 
 
-def test_manage_vpc_pair_resources_00020_refresh_failure_with_no_logged_change_reports_changed_false():
-    """A refresh failure with nothing logged as created/updated/deleted reports changed=False."""
+def test_manage_vpc_pair_resources_00020_noop_skips_refresh():
+    """A no-op makes no post-write inventory request."""
     nrm = _make_nrm(logs=[])
 
-    with pytest.raises(VpcPairResourceError) as exc:
-        resources.VpcPairStateMachine._refresh_after_state(nrm)
-
-    assert exc.value.details["changed"] is False
+    assert resources.VpcPairStateMachine._refresh_after_state(nrm, changed=False) is None
+    nrm.model_orchestrator.query_all.assert_not_called()
 
 
 @pytest.mark.parametrize("check_mode", [False, True])
@@ -213,3 +211,73 @@ def test_manage_vpc_pair_resources_00050_check_mode_warnings_mirror_real_run(mon
     assert check_warnings[:2] == real_warnings[:2]
     assert "use_virtual_peer_link=true was ignored for vPC pair SER-A/SER-B" in real_warnings[2]
     assert "use_virtual_peer_link=true would be ignored for vPC pair SER-A/SER-B" in check_warnings[2]
+
+
+@pytest.mark.parametrize("read_failed", [False, True])
+def test_service_refreshes_after_deploy_only_change(monkeypatch, read_failed):
+    nrm = _make_nrm(logs=[])
+    nrm.module.params["config_actions"] = {"save": True, "deploy": True, "type": "switch"}
+    nrm.model_class = VpcPairModel
+    order = []
+
+    def manage(_machine):
+        order.append("write")
+        return {"changed": False, "after": [{"switch_id": "old"}]}
+
+    def deploy(*_):
+        order.append("deploy")
+        return {"changed": True, "deployment_needed": True}
+
+    def read(*, verify_post_delete):
+        assert verify_post_delete is True
+        order.append("read")
+        if read_failed:
+            raise RuntimeError("list query failed")
+        return []
+
+    nrm.model_orchestrator.query_all.side_effect = read
+    refresh = VpcPairStateMachine._refresh_after_state
+    nrm._refresh_after_state = lambda **kwargs: refresh(nrm, **kwargs)
+    monkeypatch.setattr(resources, "VpcPairStateMachine", lambda module: nrm)
+    service = resources.VpcPairResourceService(nrm.module, manage, deploy, lambda *_: False)
+
+    if read_failed:
+        with pytest.raises(VpcPairResourceError) as exc:
+            service.execute("fab1")
+        result = exc.value.details
+        assert result["after"] == [{"switch_id": "old"}]
+        assert result["verification_failed"] is True
+    else:
+        result = service.execute("fab1")
+        assert result["after"] == result["current"] == []
+        assert result["after_status"] == "observed"
+    assert order == ["write", "deploy", "read"]
+    assert result["changed"] is True
+    assert result["deployment"]["changed"] is True
+
+
+def test_switch_deploy_keeps_fresh_target_evidence_and_reads_after_actions(monkeypatch):
+    nrm = _make_nrm(logs=[])
+    nrm.module.params["config_actions"] = {"save": True, "deploy": True, "type": "switch"}
+    order = []
+
+    def refresh(*, changed, for_deploy=False):
+        assert changed
+        if for_deploy:
+            order.append("targets")
+            nrm.module.params["_not_in_sync_pairs"] = [{"switchId": "SER-A", "peerSwitchId": "SER-B"}]
+            return None
+        order.append("readback")
+        return NDConfigCollection(model_class=VpcPairModel)
+
+    def deploy(*_):
+        assert nrm.module.params["_not_in_sync_pairs"][0]["switchId"] == "SER-A"
+        order.append("deploy")
+        return {"changed": True, "deployment_needed": True}
+
+    nrm._refresh_after_state = refresh
+    monkeypatch.setattr(resources, "VpcPairStateMachine", lambda module: nrm)
+    service = resources.VpcPairResourceService(nrm.module, lambda _: {"changed": True}, deploy, lambda *_: False)
+
+    assert service.execute("fab1")["after_status"] == "observed"
+    assert order == ["targets", "deploy", "readback"]

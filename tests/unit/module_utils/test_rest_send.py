@@ -2071,3 +2071,38 @@ def test_rest_send_add_result_type_error():
     match = r"RestSend\.add_result:.*value must be a dict"
     with pytest.raises(TypeError, match=match):
         instance.add_result("invalid")  # type: ignore[arg-type]
+
+
+def test_verification_get_uses_empty_payload_after_lost_mutation_response(monkeypatch):
+    from ansible_collections.cisco.nd.plugins.module_utils.rest.exceptions import RestTransportError
+
+    sender = Sender()
+    sender.ansible_module = MockAnsibleModule()
+    sender.gen = ResponseGenerator(iter([{"RETURN_CODE": 200, "MESSAGE": "OK", "DATA": {}}]))
+    transport = RestSend({})
+    transport.sender = sender
+    transport.response_handler = ResponseHandler()
+    transport.path = "/api/v1/test"
+    wire_requests = []
+    sleeps = []
+
+    def dispatch():
+        wire_requests.append((sender.verb, sender.payload))
+        if len(wire_requests) < 3:
+            raise RestTransportError("Lost response")
+
+    monkeypatch.setattr(sender, "commit", dispatch)
+    monkeypatch.setattr(rest_send_module, "sleep", sleeps.append)
+    transport.verb = HttpVerbEnum.POST
+    transport.payload = {"body": "mutation"}
+    with pytest.raises(ValueError, match="Lost response"):
+        transport.commit()
+
+    with transport.verification_gets(2, 1):
+        transport.verb = HttpVerbEnum.GET
+        transport.commit()
+
+    assert wire_requests == [(HttpVerbEnum.POST, {"body": "mutation"}), (HttpVerbEnum.GET, None), (HttpVerbEnum.GET, None)]
+    assert sleeps == [1]
+    assert transport.mutation_attempt_count == 1
+    assert transport.success

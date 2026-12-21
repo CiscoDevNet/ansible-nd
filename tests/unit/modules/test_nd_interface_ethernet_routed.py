@@ -107,6 +107,7 @@ class _FakeAnsibleModule:
             "state": state,
             "config_actions": None if config_actions is OMITTED else config_actions,
             "output_level": "normal",
+            "verify": {"enabled": True} if kwargs.get("verify") else None,
         }
         self.check_mode = check_mode
 
@@ -219,6 +220,7 @@ def _run_main(
     failure: Exception | None = None,
     state: str = "merged",
     config: list[dict[str, Any]] | None = None,
+    verify: bool = False,
 ) -> tuple[type[Exception], dict[str, Any], _RecordingOrchestrator]:
     """
     # Summary
@@ -245,6 +247,7 @@ def _run_main(
             check_mode=check_mode,
             state=state,
             config=config,
+            verify=verify,
             **kwargs,
         ),
     )
@@ -831,3 +834,17 @@ def test_nd_interface_ethernet_routed_00220(monkeypatch: pytest.MonkeyPatch) -> 
     assert orchestrator.rest_send.committed_payload == {"interfaces": [{"interfaceName": "Ethernet1/31", "switchId": "FDO11111AAA"}]}
     assert orchestrator._pending_normalizes == [("Ethernet1/32", "FDO11111AAA")]
     assert orchestrator._pending_deploys == [("Ethernet1/32", "FDO11111AAA")]
+
+
+def test_verify_reads_after_routed_interface_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
+    events = []
+
+    def finalize(machine):
+        assert machine.model_orchestrator._deployed == [[ACCEPTED_PAIR]]
+        events.append("readback")
+
+    monkeypatch.setattr(_FakeStateMachine, "finalize_result", finalize, raising=False)
+    exit_kind = _run_main(monkeypatch, config_actions={"deploy": True}, verify=True)[0]
+
+    assert exit_kind is _ExitJson
+    assert events == ["readback"]

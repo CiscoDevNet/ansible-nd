@@ -15,10 +15,12 @@ import copy
 import inspect
 import json
 import logging
+from contextlib import contextmanager
 from time import monotonic, process_time, sleep
 from typing import Any, Optional, Union
 
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
+from ansible_collections.cisco.nd.plugins.module_utils.rest.exceptions import RestTransportError
 from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.response_handler import ResponseHandlerProtocol
 from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.sender import SenderProtocol
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
@@ -134,6 +136,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
         self._sender: Optional[SenderProtocol] = None
         self._timeout: int = 300
         self._max_attempts: int | None = None
+        self._verification_retry: tuple[int, int] | None = None
         self._unit_test: bool = False
         self._verb: HttpVerbEnum = HttpVerbEnum.GET
         # Counts dispatches even if the transport raises before recording a response.
@@ -150,6 +153,16 @@ class RestSend:  # pylint: disable=too-many-public-methods
         msg = "ENTERED RestSend(): "
         msg += f"check_mode: {self.check_mode}"
         self.log.debug(msg)
+
+    @contextmanager
+    def verification_gets(self, attempts: int, interval: int):
+        """Override retries for GETs within a final readback."""
+        previous = self._verification_retry
+        self._verification_retry = (attempts, interval)
+        try:
+            yield
+        finally:
+            self._verification_retry = previous
 
     def restore_settings(self) -> None:
         """
@@ -348,10 +361,15 @@ class RestSend:  # pylint: disable=too-many-public-methods
 
         self.sender.path = self.path
         self.sender.verb = self.verb
+        verification = self._verification_retry if self.verb == HttpVerbEnum.GET else None
+        if verification is not None:
+            # A mutation whose sender raised may have left its payload behind.
+            self._payload = None
         self.sender.payload = self.payload
         sensitive = getattr(self.sender, "sensitive_payload", False)
         success = False
         attempts = 0
+        max_attempts, interval = verification if verification is not None else (self.max_attempts, self.send_interval)
         while timeout > 0 and success is False:
             msg = f"{self.class_name}.{method_name}: "
             msg += "Calling sender.commit(): "
@@ -374,6 +392,10 @@ class RestSend:  # pylint: disable=too-many-public-methods
                     profile.record_request(
                         verb=self.verb.value, path=self.path, payload=self._payload, response=None, start_wall=start_wall, start_cpu=start_cpu
                     )
+                if verification is not None and isinstance(error, RestTransportError) and attempts < verification[0]:
+                    if interval and not self.unit_test:
+                        sleep(interval)
+                    continue
                 if sensitive:
                     raise
                 raise ValueError(error) from error
@@ -420,7 +442,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
 
             success = self.result_current["success"]
             if success is False:
-                if self.max_attempts is not None and attempts >= self.max_attempts:
+                if max_attempts is not None and attempts >= max_attempts:
                     break
                 if self.result_current.get("retryable", True) is False:
                     msg = f"{self.class_name}.{method_name}: "
@@ -428,9 +450,10 @@ class RestSend:  # pylint: disable=too-many-public-methods
                     msg += f"verb {self.verb}, path {self.path}."
                     self.log.debug(msg)
                     break
-                if self.unit_test is False:
-                    sleep(self.send_interval)
-                timeout -= self.send_interval
+                if not self.unit_test and interval:
+                    sleep(interval)
+                if verification is None:
+                    timeout -= interval
                 msg = f"{self.class_name}.{method_name}: "
                 msg += f"Subtracted {self.send_interval} from timeout. "
                 msg += f"timeout: {timeout}."
@@ -653,9 +676,10 @@ class RestSend:  # pylint: disable=too-many-public-methods
         """
         return copy.deepcopy(self._response)
 
-    def iter_request_outcomes(self):
+    def iter_request_outcomes(self, *, start: int = 0):
         """Yield immutable accounting metadata without copying controller bodies."""
-        for response, result in zip(self._response, self._result):
+        for index in range(start, min(len(self._response), len(self._result))):
+            response, result = self._response[index], self._result[index]
             yield (
                 str(response.get("METHOD") or "").upper(),
                 str(response.get("REQUEST_PATH") or ""),
