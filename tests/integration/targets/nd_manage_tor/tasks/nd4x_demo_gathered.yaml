@@ -1,0 +1,184 @@
+---
+- name: Run nd_manage_tor gathered harness scenarios
+  block:
+    - name: "GATHERED SETUP: Remove reserved ToR associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_harness_cleanup_associations }}"
+        state: deleted
+
+    - name: "GATHERED EMPTY: Gather all ToR associations before setup"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: gathered
+        check_mode: false
+        idempotency: false
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config:
+          - aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+        expected:
+          apply:
+            changed: false
+            failed: false
+        nd_queries:
+          - name: Validate gathered association endpoint
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: "$.current.associations"
+                exists: true
+      register: gathered_empty
+
+    - name: "GATHERED EMPTY: Verify read-only gathered result"
+      ansible.builtin.assert:
+        that:
+          - not gathered_empty.first_run_result.changed | bool
+          - gathered_empty.first_run_result.before
+            == gathered_empty.first_run_result.after
+          - gathered_empty.nd_query_results | length == 1
+
+    - name: "GATHERED SETUP: Create single and VPC associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config:
+          - "{{ tor_single_association_with_resources[0] }}"
+          - "{{ tor_vpc_association_with_resources[0] }}"
+        state: merged
+
+    - name: "GATHERED AFTER CREATE: Gather all ToR associations"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: gathered
+        check_mode: false
+        idempotency: false
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config:
+          - aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+        expected:
+          apply:
+            changed: false
+            failed: false
+        nd_queries:
+          - name: Validate gathered single ToR association
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: true
+          - name: Validate gathered single ToR controller resources
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_leaf_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}' &
+                  @.resources.accessOrTorPortChannelId == 501 &
+                  @.resources.aggregationOrLeafPortChannelId == 502
+                  )]
+                exists: true
+          - name: Validate gathered ToR VPC controller resources
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?aggregationOrLeafSwitchId={{ test_vpc_leaf_switch_id
+              }}&aggregationOrLeafPeerSwitchId={{ test_vpc_leaf_peer_switch_id
+              }}&includeCandidates=true
+            method: get
+            expected_status: 200
+      register: gathered_after_create
+
+    - name: "GATHERED AFTER CREATE: Verify exact VPC controller identity and resources"
+      ansible.builtin.include_tasks:
+        file: nd4x_assert_vpc_controller.yaml
+      vars:
+        nd4x_vpc_query_result: "{{ gathered_after_create.nd_query_results[2] }}"
+        nd4x_vpc_expected_present: true
+
+    - name: "GATHERED AFTER CREATE: Verify gathered associations"
+      ansible.builtin.assert:
+        that:
+          - not gathered_after_create.first_run_result.changed | bool
+          - gathered_after_create.first_run_result.before | length >= 2
+          - gathered_after_create.first_run_result.before
+            == gathered_after_create.first_run_result.after
+          - gathered_after_create.nd_query_results | length == 3
+
+    - name: "GATHERED SETUP: Remove created associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_harness_cleanup_associations }}"
+        state: deleted
+
+    - name: "GATHERED AFTER DELETE: Gather all ToR associations"
+      cisco.nd.nd4x_module_test:
+        module: cisco.nd.nd_manage_tor
+        state: gathered
+        check_mode: false
+        idempotency: false
+        common_args:
+          output_level: "{{ nd_info.output_level }}"
+          fabric_name: "{{ test_fabric_name }}"
+        config:
+          - aggregation_or_leaf_switch: "{{ test_leaf_switch_id }}"
+        expected:
+          apply:
+            changed: false
+            failed: false
+        nd_queries:
+          - name: Verify single ToR association is absent
+            path: >-
+              /api/v1/manage/fabrics/{{ test_fabric_name
+              }}/accessAssociations?includeCandidates=false
+            method: get
+            expected_status: 200
+            expect:
+              - jsonpath: >-
+                  $.current.associations[?(
+                  @.accessOrTorSwitchId == '{{ test_tor_switch_id }}' &
+                  @.aggregationOrLeafSwitchId == '{{ test_leaf_switch_id }}'
+                  )]
+                exists: false
+      register: gathered_after_delete
+
+    - name: "DELETED GATHERED: Verify exact VPC controller absence"
+      ansible.builtin.include_tasks:
+        file: nd4x_assert_vpc_controller.yaml
+      vars:
+        nd4x_vpc_query_result: "{{ gathered_after_delete.nd_query_results[0] }}"
+        nd4x_vpc_expected_present: false
+
+    - name: "GATHERED AFTER DELETE: Verify read-only result"
+      ansible.builtin.assert:
+        that:
+          - not gathered_after_delete.first_run_result.changed | bool
+          - gathered_after_delete.first_run_result.before
+            == gathered_after_delete.first_run_result.after
+
+  always:
+    - name: "GATHERED CLEANUP: Remove reserved ToR associations"
+      cisco.nd.nd_manage_tor:
+        output_level: "{{ nd_info.output_level }}"
+        fabric_name: "{{ test_fabric_name }}"
+        config: "{{ tor_harness_cleanup_associations }}"
+        state: deleted
