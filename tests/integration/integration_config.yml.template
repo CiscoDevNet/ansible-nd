@@ -9,3 +9,8 @@ fabric_name: <FABRIC_NAME>
 switch_serial_1: <SWITCH_SERIAL_1>
 switch_serial_2: <SWITCH_SERIAL_2>
 switch_serial_3: <SWITCH_SERIAL_3>
+
+# Optional nd_interface_subinterface_managed harness opt-ins. Keep both false
+# unless the IOS-XE host port and reserved subinterface IDs are dedicated to testing.
+nd_test_subinterface_managed_xe_tests_enabled: false
+nd_test_subinterface_managed_destructive_tests_enabled: false
