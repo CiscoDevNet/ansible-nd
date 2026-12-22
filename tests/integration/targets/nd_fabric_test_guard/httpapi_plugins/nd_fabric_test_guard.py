@@ -146,7 +146,7 @@ class HttpApi(NdHttpApi):
             raise ConnectionError("Fabric test payload is outside the exact fixture names and types")
         return name
 
-    def _create(self, name, data):
+    def _create(self, name, data, *, sensitive_payload=False):
         if name in self._attempted_creates or self._uncertain_creates or self._pending_deletes:
             raise ConnectionError("Fabric create is blocked after a previous attempt or an unverified mutation")
         category = self._fixtures[name][0]
@@ -156,7 +156,7 @@ class HttpApi(NdHttpApi):
         self._attempted_creates.add(name)
         self._uncertain_creates.add(name)
         try:
-            response = super().send_request("POST", COLLECTION, data)
+            response = super().send_request("POST", COLLECTION, data, sensitive_payload=sensitive_payload)
             if response.get("RETURN_CODE") in SUCCESS:
                 receipt = response.get("body")
                 for attempt in range(READ_ATTEMPTS):
@@ -189,7 +189,7 @@ class HttpApi(NdHttpApi):
                 time.sleep(0.5)
         raise ConnectionError(f"Cleanup could not verify absence of {name!r}")
 
-    def _delete(self, name, data=None):
+    def _delete(self, name, data=None, *, sensitive_payload=False):
         if self._check_owner(name) is None:
             self._verify_absence(name)
             return {"RETURN_CODE": 404, "status": 404, "body": {}, "DATA": {}}
@@ -197,7 +197,7 @@ class HttpApi(NdHttpApi):
             raise ConnectionError(f"Cleanup will not repeat the DELETE request for {name!r}")
         self._pending_deletes.add(name)
         try:
-            response = super().send_request("DELETE", f"{COLLECTION}/{name}", data)
+            response = super().send_request("DELETE", f"{COLLECTION}/{name}", data, sensitive_payload=sensitive_payload)
         except Exception:
             raise ConnectionError(f"DELETE outcome is uncertain for {name!r}") from None
         self._verify_absence(name)
@@ -239,23 +239,23 @@ class HttpApi(NdHttpApi):
         self._attempted_creates.clear()
         return {"changed": changed}
 
-    def send_request(self, method, path, data=None):
+    def send_request(self, method, path, data=None, *, sensitive_payload=False):
         method = method.upper()
         if method == "GET":
-            return super().send_request(method, path, data)
+            return super().send_request(method, path, data, sensitive_payload=sensitive_payload)
         self._require_run(self._run_token)
         if method == "POST" and path == COLLECTION:
-            return self._create(self._write_payload(data), data)
+            return self._create(self._write_payload(data), data, sensitive_payload=sensitive_payload)
         name = path.removeprefix(f"{COLLECTION}/")
         if not path.startswith(f"{COLLECTION}/") or not NAME.fullmatch(name):
             raise ConnectionError("Fabric integration guard blocked an out-of-scope request")
         if method == "DELETE":
-            return self._delete(name, data)
+            return self._delete(name, data, sensitive_payload=sensitive_payload)
         if method == "PUT":
             if self._uncertain_creates or self._pending_deletes:
                 raise ConnectionError("Fabric update is blocked after an unverified mutation")
             if self._write_payload(data) == name and self._check_owner(name) is not None:
-                return super().send_request(method, path, data)
+                return super().send_request(method, path, data, sensitive_payload=sensitive_payload)
         raise ConnectionError("Fabric integration guard blocked an out-of-scope request")
 
     def send_txt_request(self, method, path, txt=None):

@@ -27,6 +27,7 @@ class FakeFabricTransport:
     def __init__(self):
         self.fabrics = {}
         self.requests = []
+        self.sensitive_requests = []
         self.create_timeout = set()
         self.create_returns_accepted = set()
         self.create_receipt_ids = {}
@@ -47,8 +48,10 @@ class FakeFabricTransport:
     def writes(self):
         return [(method, path) for method, path in self.requests if method != "GET"]
 
-    def send(self, method, path, data=None):
+    def send(self, method, path, data=None, *, sensitive_payload=False):
         self.requests.append((method, path))
+        if sensitive_payload:
+            self.sensitive_requests.append((method, path))
         request = urlsplit(path)
         if method == "GET" and request.path == FABRICS:
             query = parse_qs(request.query)
@@ -99,8 +102,8 @@ class FakeFabricTransport:
 def controller(monkeypatch):
     transport = FakeFabricTransport()
 
-    def transport_send(_self, method, path, data=None):
-        return transport.send(method, path, data)
+    def transport_send(_self, method, path, data=None, *, sensitive_payload=False):
+        return transport.send(method, path, data, sensitive_payload=sensitive_payload)
 
     monkeypatch.setattr(NDHttpApi, "send_request", transport_send)
     spec = importlib.util.spec_from_file_location("fabric_integration_guard", GUARD_PATH)
@@ -272,3 +275,25 @@ def test_mutations_are_blocked_until_the_guard_is_armed_and_outside_the_fabric_p
         create(guard, transport, "unknown")
 
     assert transport.writes == []
+
+
+@pytest.mark.parametrize(
+    "method, path",
+    (
+        ("GET", FABRICS + "?category=fabric&max=100&offset=0&sort=name"),
+        ("POST", FABRICS),
+        ("PUT", FABRICS + "/fixture"),
+        ("DELETE", FABRICS + "/fixture"),
+    ),
+)
+def test_sensitive_module_requests_reach_the_transport_marked_sensitive(controller, method, path):
+    """Accept the module's sensitive_payload keyword and forward it only on the module's own request."""
+    guard, transport = controller
+    guard.fabric_test_begin({"fixture": "vxlanIbgp"})
+    if method in ("PUT", "DELETE"):
+        create(guard, transport, "fixture")
+    payload = json.dumps(transport.fabric("fixture")) if method in ("POST", "PUT") else None
+
+    guard.send_request(method, path, payload, sensitive_payload=True)
+
+    assert transport.sensitive_requests == [(method, path)]
