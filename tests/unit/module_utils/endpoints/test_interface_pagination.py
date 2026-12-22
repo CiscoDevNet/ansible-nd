@@ -66,6 +66,24 @@ def test_accepts_metadata_wrapper_string_counts_and_next_link(next_link: str) ->
     assert [item["interfaceName"] for item in result] == ["Ethernet1/1", "Ethernet1/2"]
 
 
+@pytest.mark.parametrize("terminal_metadata", [{}, {"meta": {"links": {"next": None}}}])
+def test_accepts_empty_terminal_page_after_link_only_page(terminal_metadata: dict) -> None:
+    pages = iter(
+        [
+            {"interfaces": [_row("Ethernet1/1")], "meta": {"links": {"next": "?offset=1"}}},
+            {"interfaces": [], **terminal_metadata},
+        ]
+    )
+    offsets: list[int] = []
+
+    def fetch(offset: int, _page_size: int) -> dict:
+        offsets.append(offset)
+        return next(pages)
+
+    assert InterfaceOffsetPaginator().collect(fetch_page=fetch, identity=_identity, require_collection_wrapper=True) == [_row("Ethernet1/1")]
+    assert offsets == [0, 1]
+
+
 def test_full_page_without_metadata_uses_length_fallback() -> None:
     responses = [
         {"interfaces": [_row("Ethernet1/1"), _row("Ethernet1/2")]},

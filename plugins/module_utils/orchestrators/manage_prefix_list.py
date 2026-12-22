@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, ClassVar
 
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.base import NDEndpointBaseModel
@@ -28,6 +29,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.models.base import NDBase
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_prefix_list.manage_prefix_list import PrefixListModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base import NDBaseOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.types import ResponseType
+from ansible_collections.cisco.nd.plugins.module_utils.pagination import OffsetPaginator, PaginationError, decode_collection_page
 
 _QUERY_PAGE_SIZE = 100
 _SCOPED_QUERY_MAX_IDENTIFIERS = 8
@@ -157,40 +159,13 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
                 raise ValueError(f"Unsupported ip_version '{version}' for prefix list '{model.name}'. Expected 'ipv4' or 'ipv6'.")
         return grouped
 
-    def _configure_endpoint(
-        self,
-        api_endpoint: NDEndpointBaseModel,
-        max_records: int | None = None,
-        offset: int | None = None,
-    ) -> NDEndpointBaseModel:
+    def _configure_endpoint(self, api_endpoint: NDEndpointBaseModel) -> NDEndpointBaseModel:
         """Attach shared fabric and query parameters before endpoint path generation."""
         api_endpoint.fabric_name = self.fabric_name
         endpoint_params = getattr(api_endpoint, "endpoint_params", None)
-        if endpoint_params is None:
-            return api_endpoint
         if self.cluster_name is not None and hasattr(endpoint_params, "cluster_name"):
             endpoint_params.cluster_name = self.cluster_name
-        if max_records is not None and hasattr(endpoint_params, "max"):
-            endpoint_params.max = max_records
-        if offset is not None and hasattr(endpoint_params, "offset"):
-            endpoint_params.offset = offset
-        lucene_params = getattr(api_endpoint, "lucene_params", None)
-        if lucene_params is not None:
-            if max_records is not None:
-                lucene_params.max = max_records
-            if offset is not None:
-                lucene_params.offset = offset
         return api_endpoint
-
-    @staticmethod
-    def _coerce_int(value: Any) -> int | None:
-        """Return ``value`` as int when possible, otherwise ``None``."""
-        if value is None:
-            return None
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return None
 
     @staticmethod
     def _raw_items_from_params(params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -243,46 +218,39 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
                 results.append(item)
         return results
 
-    def _has_next_page(self, result: dict[str, Any], page_count: int, offset: int) -> bool:
-        """Determine whether another offset/max page should be fetched."""
-        if page_count == 0:
-            return False
-        meta = result.get("meta") or {}
-        counts = meta.get("counts") or {}
-        total = self._coerce_int(counts.get("total"))
-        if total is not None:
-            return offset + page_count < total
-        remaining = self._coerce_int(counts.get("remaining"))
-        if remaining is not None:
-            return remaining > 0
-        return page_count == _QUERY_PAGE_SIZE
-
-    def _query_all_for_version(self, version: str, expression: str | None = None) -> list[dict[str, Any]]:
-        """Fetch all prefix lists for one address family, optionally filtered by Lucene expression."""
+    def _query_all_for_version(self, version: str) -> list[dict[str, Any]]:
+        """Fetch the complete prefix list collection for one address family."""
         config = self._config_for_version(version)
-        results: list[dict[str, Any]] = []
-        offset = 0
-        for _page_number in range(self.query_all_max_pages):
-            api_endpoint = self._configure_endpoint(config["list"](), max_records=_QUERY_PAGE_SIZE, offset=offset)
-            if expression is not None:
-                lucene_params = getattr(api_endpoint, "lucene_params", None)
-                if lucene_params is not None:
-                    lucene_params.filter = expression
-            raw = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
-            if not raw:
-                break
-            page = raw.get(config["list_key"], []) or []
-            for item in page:
-                item["ipVersion"] = version
-                results.append(item)
-            if not self._has_next_page(raw, len(page), offset):
-                break
-            offset += len(page)
-        else:
-            raise RuntimeError(
-                f"Pagination limit reached ({self.query_all_max_pages} pages, " f"{len(results)} {version} prefix lists collected). Results may be incomplete."
-            )
-        return results
+        collection_key = config["list_key"]
+        api_endpoint = self._configure_endpoint(config["list"]())
+        # Different tenants can return the same bare name.
+        api_endpoint.lucene_params.sort = "name:asc,tenantName:asc"
+
+        def fetch_page(offset: int, page_size: int) -> ResponseType:
+            api_endpoint.lucene_params.max = page_size
+            api_endpoint.lucene_params.offset = offset
+            response = self._request(path=api_endpoint.path, verb=api_endpoint.verb, not_found_ok=True)
+            if self.rest_send.return_code == 404:
+                raise PaginationError("received HTTP 404 for the collection")
+            return response
+
+        def identity(row: Mapping[str, Any]) -> tuple[str, str | None, str]:
+            normalized = PrefixListModel.normalize_tenant_scoped_name(row)
+            name = normalized.get("name")
+            tenant = normalized.get("tenantName", normalized.get("tenant_name"))
+            if not isinstance(name, str) or not name:
+                raise ValueError("Prefix list name must be a non-empty string")
+            if tenant is not None and not isinstance(tenant, str):
+                raise ValueError("Prefix list tenant name must be a string")
+            return version, tenant, name
+
+        rows = OffsetPaginator(page_size=_QUERY_PAGE_SIZE, max_pages=self.query_all_max_pages).collect(
+            fetch_page=fetch_page,
+            decode_page=lambda response: decode_collection_page(response, collection_key),
+            identity=identity,
+            context=f"{collection_key} collection",
+        )
+        return [dict(row, ipVersion=version) for row in rows]
 
     def _bulk_create_for_version(self, version: str, items: list[PrefixListModel]) -> ResponseType:
         """Send a single bulk-create request for all items of the given ip_version."""
@@ -367,6 +335,8 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
             for version in _VERSION_CONFIG:
                 results.extend(self._query_all_for_version(version))
             return results
+        except PaginationError:
+            raise
         except Exception as e:
             raise Exception(f"Query all failed: {e}") from e
 
@@ -382,14 +352,7 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
         filter_items = gathered_filters or [{}]
         versions_to_query = self._gathered_versions(filter_items)
 
-        results = []
-        seen: set[tuple[str, str | None, str]] = set()
-
-        for version in versions_to_query:
-            for item in self._query_all_for_version(version):
-                self._append_unique(item, version, seen, results)
-
-        return results
+        return [row for version in versions_to_query for row in self._query_all_for_version(version)]
 
     def _gathered_versions(self, filter_items: list[dict]) -> tuple[str, ...]:
         """Determine which address families to query based on ip_version filters."""
@@ -397,14 +360,6 @@ class ManagePrefixListOrchestrator(NDBaseOrchestrator[PrefixListModel]):
             return tuple(_VERSION_CONFIG)
         versions = {item["ip_version"] for item in filter_items}
         return tuple(v for v in _VERSION_CONFIG if v in versions)
-
-    @staticmethod
-    def _append_unique(item: dict, version: str, seen: set, results: list) -> None:
-        """Deduplicate gathered results by (version, tenantName, name)."""
-        ident = (version, item.get("tenantName"), item.get("name"))
-        if ident not in seen:
-            seen.add(ident)
-            results.append(item)
 
     def create_bulk(self, model_instances: list[PrefixListModel], **kwargs) -> ResponseType:
         """

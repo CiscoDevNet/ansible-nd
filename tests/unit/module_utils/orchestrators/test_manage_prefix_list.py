@@ -24,6 +24,7 @@ import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_prefix_list.manage_prefix_list import PrefixListModel
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.manage_prefix_list import _SCOPED_QUERY_MAX_IDENTIFIERS, ManagePrefixListOrchestrator
+from ansible_collections.cisco.nd.plugins.module_utils.pagination import PaginationError
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
@@ -481,7 +482,9 @@ def test_manage_prefix_list_00120() -> None:
 
     def responses():
         yield responses_manage_prefix_list("ipv4_prefix_lists_ok")
+        yield responses_manage_prefix_list("empty_ipv4_lists")
         yield responses_manage_prefix_list("ipv6_prefix_lists_ok")
+        yield responses_manage_prefix_list("empty_ipv6_lists")
 
     gen_responses = ResponseGenerator(responses())
     rest_send = _build_rest_send(gen_responses)
@@ -651,7 +654,9 @@ def test_manage_prefix_list_00138() -> None:
 
     def responses():
         yield responses_manage_prefix_list("ipv4_prefix_lists_ok")
+        yield responses_manage_prefix_list("empty_ipv4_lists")
         yield responses_manage_prefix_list("ipv6_prefix_lists_ok")
+        yield responses_manage_prefix_list("empty_ipv6_lists")
 
     configs = [
         {
@@ -670,8 +675,11 @@ def test_manage_prefix_list_00138() -> None:
         result = instance.query_all()
 
     assert len(result) == 2
-    assert results.path[0].endswith("/ipv4PrefixLists?max=100&offset=0")
-    assert results.path[1].endswith("/ipv6PrefixLists?max=100&offset=0")
+    assert results.path == [
+        f"/api/v1/manage/fabrics/SITE1/{version}PrefixLists?max=100&offset={offset}&sort=name%3Aasc%2CtenantName%3Aasc"
+        for version in ("ipv4", "ipv6")
+        for offset in (0, 1)
+    ]
 
 
 def test_manage_prefix_list_00136() -> None:
@@ -717,8 +725,8 @@ def test_manage_prefix_list_00136() -> None:
 
     assert [row["name"] for row in result] == ["PL-IPV4-PAGE-1", "PL-IPV4-PAGE-2"]
     assert {row["ipVersion"] for row in result} == {"ipv4"}
-    assert results.path[0].endswith("/ipv4PrefixLists?max=100&offset=0")
-    assert results.path[1].endswith("/ipv4PrefixLists?max=100&offset=1")
+    assert results.path[0].endswith("/ipv4PrefixLists?max=100&offset=0&sort=name%3Aasc%2CtenantName%3Aasc")
+    assert results.path[1].endswith("/ipv4PrefixLists?max=100&offset=1&sort=name%3Aasc%2CtenantName%3Aasc")
 
 
 # =============================================================================
@@ -1243,11 +1251,67 @@ def test_manage_prefix_list_00340_pagination_limit_fails_closed(monkeypatch) -> 
     def fake_request(*args, **kwargs):
         nonlocal call_count
         call_count += 1
-        return {"ipv4PrefixLists": [{"name": f"PL{call_count}"}], "meta": {"counts": {"remaining": 1}}}
+        return {"ipv4PrefixLists": [{"name": f"PL{call_count}"}], "meta": {"counts": {"total": 3}}}
 
     monkeypatch.setattr(ManagePrefixListOrchestrator, "query_all_max_pages", 2)
     monkeypatch.setattr(instance, "_request", fake_request)
 
-    with pytest.raises(RuntimeError, match="Pagination limit reached"):
+    with pytest.raises(PaginationError, match="maximum page limit 2"):
         instance._query_all_for_version("ipv4")
     assert call_count == 2
+
+
+def test_gathered_prefix_lists_preserve_family_cluster_and_tenant_scope() -> None:
+    """Follow the IPv6 continuation within the configured fabric and cluster."""
+    pages = [
+        {"ipv6PrefixLists": [{"name": "SHARED", "tenantName": "TENANT1"}], "metadata": {"total": 2}},
+        {"ipv6PrefixLists": [{"name": "SHARED", "tenantName": "TENANT2"}]},
+    ]
+
+    def responses():
+        for data in pages:
+            yield {"RETURN_CODE": 200, "METHOD": "GET", "MESSAGE": "OK", "DATA": data}
+
+    rest_send = _build_rest_send(ResponseGenerator(responses()), cluster_name="CLUSTER-1", state="gathered")
+    results = Results()
+    orchestrator = ManagePrefixListOrchestrator(rest_send=rest_send, results=results)
+
+    rows = orchestrator.query_all(gathered_filters=[{"ip_version": "ipv6", "name": "SHARED"}])
+
+    assert [PrefixListModel.from_response(row).get_identifier_value() for row in rows] == [
+        ("ipv6", "TENANT1", "SHARED"),
+        ("ipv6", "TENANT2", "SHARED"),
+    ]
+    assert results.path == [
+        f"/api/v1/manage/fabrics/SITE1/ipv6PrefixLists?clusterName=CLUSTER-1&max=100&offset={offset}&sort=name%3Aasc%2CtenantName%3Aasc" for offset in (0, 1)
+    ]
+    assert all("ipVersion" not in page["ipv6PrefixLists"][0] for page in pages)
+
+
+def test_rejects_duplicate_normalized_prefix_list_identity() -> None:
+    """The same tenant and name stay one identity across wire spellings."""
+
+    def responses():
+        for name in ("TENANT1~SHARED", "SHARED"):
+            yield {
+                "RETURN_CODE": 200,
+                "METHOD": "GET",
+                "MESSAGE": "OK",
+                "DATA": {"ipv4PrefixLists": [{"name": name, "tenantName": "TENANT1"}], "meta": {"total": 2}},
+            }
+
+    instance = ManagePrefixListOrchestrator(rest_send=_build_rest_send(ResponseGenerator(responses())))
+    with pytest.raises(PaginationError, match="duplicate row identity|repeated page"):
+        instance.query_all(gathered_filters=[{"ip_version": "ipv4"}])
+
+
+def test_missing_ipv6_collection_after_complete_ipv4_scan_fails() -> None:
+    """A missing address-family endpoint cannot establish an empty inventory."""
+
+    def responses():
+        yield responses_manage_prefix_list("empty_ipv4_lists")
+        yield {"RETURN_CODE": 404, "METHOD": "GET", "MESSAGE": "Not Found", "DATA": {}}
+
+    instance = ManagePrefixListOrchestrator(rest_send=_build_rest_send(ResponseGenerator(responses()), state="overridden"))
+    with pytest.raises(PaginationError, match="ipv6PrefixLists.*HTTP 404.*offset=0"):
+        instance.query_all()
