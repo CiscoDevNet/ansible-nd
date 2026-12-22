@@ -185,10 +185,32 @@
           - entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}~base_vpc_id_pair"
       register: result
 
+    # An entity_name-only filter matches that name in every pool, so ND-owned
+    # allocations sharing a fixture name can also be returned. Check identities, not a count.
     - name: BASE common pools - Assert sanity gathered resources
       ansible.builtin.assert:
         that:
-          - '(result["gathered"] | length) == (rm_expected_entity_names | length)'
+          - rm_sanity_missing_keys | length == 0
+          - rm_sanity_unrequested_entities | length == 0
+          - rm_sanity_pair_pools == ['VPC_DOMAIN_ID']
+        fail_msg: >-
+          Missing sanity resources: {{ rm_sanity_missing_keys }}.
+          Unrequested entity names: {{ rm_sanity_unrequested_entities }}.
+          Pools gathered for the switch pair: {{ rm_sanity_pair_pools }}.
+          Gathered pool|entity keys: {{ rm_sanity_gathered_keys }}.
+        success_msg: >-
+          Gathered all {{ rm_sanity_expected_keys | length }} sanity resources.
+          Other resources with requested entity names: {{ rm_sanity_gathered_keys | difference(rm_sanity_expected_keys) }}.
+      vars:
+        rm_sanity_requested_entities: "{{ rm_expected_entity_names | map('split', '~') | map('sort') | map('join', '~') | list }}"
+        rm_sanity_config_entities: "{{ rm_ibgp_all_pools_config | map(attribute='entity_name') | map('split', '~') | map('sort') | map('join', '~') | list }}"
+        rm_sanity_gathered_entities: "{{ result.gathered | map(attribute='entity_name') | map('split', '~') | map('sort') | map('join', '~') | list }}"
+        rm_sanity_expected_keys: "{{ rm_ibgp_all_pools_config | map(attribute='pool_name') | zip(rm_sanity_config_entities) | map('join', '|') | list }}"
+        rm_sanity_gathered_keys: "{{ result.gathered | map(attribute='pool_name') | zip(rm_sanity_gathered_entities) | map('join', '|') | list }}"
+        rm_sanity_missing_keys: "{{ rm_sanity_expected_keys | difference(rm_sanity_gathered_keys) }}"
+        rm_sanity_unrequested_entities: "{{ rm_sanity_gathered_entities | difference(rm_sanity_requested_entities) }}"
+        rm_sanity_pair_names: ["{{ ansible_sno_1 }}~{{ ansible_sno_2 }}", "{{ ansible_sno_2 }}~{{ ansible_sno_1 }}"]
+        rm_sanity_pair_pools: "{{ result.gathered | selectattr('entity_name', 'in', rm_sanity_pair_names) | map(attribute='pool_name') | unique | list }}"
 
     - name: BASE common pools - Sanity delete resources
       cisco.nd.nd_manage_resource_manager: *rm_delete

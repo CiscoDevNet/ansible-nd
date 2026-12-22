@@ -91,4 +91,10 @@ before any cleanup. All fixture resources remain in the merge and gather checks;
 create/delete counts include only the resources owned by the test. Resource
 uniqueness is counted by `(pool_name, entity_name)`, not entity name alone.
 
+A gathered filter with only `entity_name` matches that name in every pool, so it
+can also return ND-owned allocations that share a fixture name (for example on
+a fabric link between the pair). The sanity gather therefore does not expect an
+exact count. It requires every fixture `(pool_name, entity_name)`, rejects
+unrequested entity names, and accepts only `VPC_DOMAIN_ID` for the switch pair.
+
 These tests modify allocations and must run only on a dedicated test fabric.
