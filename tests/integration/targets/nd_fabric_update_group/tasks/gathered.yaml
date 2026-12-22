@@ -326,7 +326,7 @@
     fabric_name: "{{ test_fabric_name }}"
     config:
       - update_group_switches:
-          - "{{ test_switch_ip }}"
+          - "{{ test_switch_a }}"
     state: gathered
   register: nm_gathered_unsupported
   ignore_errors: true
