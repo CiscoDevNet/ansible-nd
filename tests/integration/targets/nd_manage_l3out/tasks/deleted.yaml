@@ -76,3 +76,13 @@
   ansible.builtin.assert:
     that:
       - nm_deleted_bulk_idem is not changed
+
+# --- CLEANUP: Remove DCI link prerequisite after all tests ---
+- name: "CLEANUP: Remove DCI link created for setup"
+  cisco.nd.nd_manage_links:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric1_name }}"
+    state: deleted
+    config:
+      - name: "ANSIBLE_L3OUT_DCI_LINK_SETUP"
+  ignore_errors: true
