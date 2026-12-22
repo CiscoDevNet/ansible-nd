@@ -26,7 +26,6 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import 
     NDModuleError,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
-
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.controller import (
     ConfigActionsController,
 )
@@ -643,6 +642,8 @@ class SwitchDiffEngine:
 
         configs_list = config if isinstance(config, list) else [config]
         log.debug("Normalized to %s configuration(s)", len(configs_list))
+        module = getattr(nd, "module", None)
+        secret_sources = getattr(module, "params", None)
 
         validated_configs: list[SwitchConfigModel] = []
         for idx, cfg in enumerate(configs_list):
@@ -688,6 +689,7 @@ class SwitchDiffEngine:
             seen_ips.add(cfg.seed_ip)
         if duplicate_ips:
             error_msg = f"Duplicate seed_ip entries found in config: " f"{sorted(duplicate_ips)}. Each switch must appear only once."
+            error_msg = mask_log_fields(error_msg, config, secret_sources)
             log.error(error_msg)
             if hasattr(nd, "module"):
                 nd.module.fail_json(msg=error_msg)
@@ -1220,7 +1222,13 @@ class SwitchDiscoveryService:
 
             log.debug("Extracted %s switches from discovery response", len(switches_data))
 
-            ApiDataChecker.check(response_data, f"Switch discovery for {seed_ips}", log, nd.module.fail_json, [nd.module.params, payload])
+            ApiDataChecker.check(
+                response_data,
+                f"Switch discovery for {seed_ips}",
+                log,
+                nd.module.fail_json,
+                secret_sources=nd.module.params,
+            )
 
             # Fail early for any unreachable switches — before data touches models.
             # The API returns status="notReachable" with an empty serialNumber and
@@ -1557,8 +1565,9 @@ class SwitchFabricOps:
             return serial_numbers
 
         except Exception as e:
-            log.error("Bulk delete failed: %s", mask_log_fields(str(e), self.ctx.nd.module.params))
-            raise SwitchOperationError(f"Bulk delete failed for {serial_numbers}: {e}") from e
+            detail = mask_log_fields(str(e), self.ctx.nd.module.params, getattr(e, "response_payload", None))
+            log.error("Bulk delete failed: %s", detail)
+            raise SwitchOperationError(f"Bulk delete failed for {serial_numbers}: {detail}") from e
 
     def bulk_save_credentials(
         self,
@@ -2997,6 +3006,7 @@ class NDSwitchResourceModule:
             self._check_mode_config_actions: list[dict[str, Any]] = []
         except _FABRIC_OPERATION_ERRORS as e:
             msg = f"Failed to query fabric '{self.fabric}' inventory " f"during initialization: {e}"
+            msg = mask_log_fields(msg, nd.module.params, getattr(e, "response_payload", None))
             log.error(msg)
             nd.module.fail_json(msg=msg)
 
@@ -3101,7 +3111,8 @@ class NDSwitchResourceModule:
             self.nd.module.fail_json(msg=msg)
         except _FABRIC_OPERATION_ERRORS as exc:
             msg = f"Failed to query fabric '{self.fabric}' capabilities: {exc}"
-            self.log.error("%s", mask_log_fields(msg, self.module.params))
+            msg = mask_log_fields(msg, self.nd.module.params, getattr(exc, "response_payload", None))
+            self.log.error(msg)
             self.nd.module.fail_json(msg=msg)
 
     def _validate_supported_fabric(self) -> None:
@@ -3125,7 +3136,8 @@ class NDSwitchResourceModule:
             self.nd.module.fail_json(msg=msg)
         except _FABRIC_OPERATION_ERRORS as exc:
             msg = f"Failed to query fabric '{self.fabric}' capabilities: {exc}"
-            self.log.error("%s", mask_log_fields(msg, self.module.params))
+            msg = mask_log_fields(msg, self.nd.module.params, getattr(exc, "response_payload", None))
+            self.log.error(msg)
             self.nd.module.fail_json(msg=msg)
 
     @staticmethod
@@ -3551,7 +3563,8 @@ class NDSwitchResourceModule:
                     self.inventory = self._load_fabric_switch_inventory(refresh=True)
                 except _FABRIC_OPERATION_ERRORS as exc:
                     msg = f"Failed to query fabric '{self.fabric}' inventory during finalization: {exc}"
-                    self.log.error("%s", mask_log_fields(msg, self.module.params))
+                    msg = mask_log_fields(msg, self.nd.module.params, getattr(exc, "response_payload", None))
+                    self.log.error(msg)
                     final["msg"] = msg
                     final["changed"] = True
                     final["failed"] = True

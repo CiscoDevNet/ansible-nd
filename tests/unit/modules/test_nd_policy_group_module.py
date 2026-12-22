@@ -35,6 +35,7 @@ from typing import Any
 
 import pytest
 import yaml
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import SecretLogFilter
 from ansible_collections.cisco.nd.plugins.modules import nd_manage_policy_group
 from ansible_collections.cisco.nd.plugins.modules.nd_manage_policy_group import (
     _FabricInventoryRestClient,
@@ -120,7 +121,11 @@ def test_policy_group_masks_known_secret_in_error_and_traceback(monkeypatch, cap
     module = FakeModule({"state": "gathered", "password": "policyGroupSecret"})
     monkeypatch.setattr(nd_manage_policy_group, "AnsibleModule", lambda **kwargs: module)
     monkeypatch.setattr(nd_manage_policy_group, "require_pydantic", lambda supplied: None)
-    monkeypatch.setattr(nd_manage_policy_group, "Log", lambda: SimpleNamespace(commit=lambda: None))
+    monkeypatch.setattr(
+        nd_manage_policy_group,
+        "setup_logging",
+        lambda actual_module: caplog.handler.addFilter(SecretLogFilter(actual_module.params)),
+    )
 
     def fail_sender():
         raise RuntimeError("controller echoed policyGroupSecret")

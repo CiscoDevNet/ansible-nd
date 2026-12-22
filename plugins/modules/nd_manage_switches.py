@@ -670,7 +670,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module impo
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     require_pydantic,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.common.log import Log
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
 from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.config_actions.parser import (
     parse_config_actions,
@@ -744,13 +744,9 @@ def main():
         module.fail_json(msg="'bootstrap_wait.interval' must be greater than zero")
 
     # Initialize logging
-    try:
-        log_config = Log()
-        log_config.commit()
-        # Create logger instance for this module
-        log = logging.getLogger("nd.nd_manage_switches")
-    except ValueError as error:
-        module.fail_json(msg=str(error))
+    setup_logging(module)
+    # Create logger instance for this module
+    log = logging.getLogger("nd.nd_manage_switches")
 
     # Get parameters
     output_level = module.params.get("output_level")

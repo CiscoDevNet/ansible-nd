@@ -13,6 +13,7 @@ import pytest
 
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDModuleError
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import SecretLogFilter
 from ansible_collections.cisco.nd.plugins.module_utils.manage_switches import nd_switch_resources as resources
 from ansible_collections.cisco.nd.plugins.module_utils.rest.results import Results
 from ansible_collections.cisco.nd.plugins.modules import nd_manage_switches as module_entry
@@ -213,7 +214,11 @@ def test_switch_module_failure_masks_error_and_result_logs(monkeypatch, caplog):
     monkeypatch.setattr(module_entry, "parse_config_actions", lambda **kwargs: {})
     monkeypatch.setattr(module_entry, "NDModule", lambda supplied: controller)
     monkeypatch.setattr(module_entry, "NDSwitchResourceModule", lambda **kwargs: SimpleNamespace(manage_state=fail_state))
-    monkeypatch.setattr(module_entry, "Log", lambda: SimpleNamespace(commit=lambda: None))
+    monkeypatch.setattr(
+        module_entry,
+        "setup_logging",
+        lambda actual_module: caplog.handler.addFilter(SecretLogFilter(actual_module.params)),
+    )
 
     with caplog.at_level(logging.ERROR, logger="nd.nd_manage_switches"), pytest.raises(ModuleFinished):
         module_entry.main()
@@ -286,7 +291,7 @@ def test_real_module_boundary_preserves_accepted_changes_when_bootstrap_wait_fai
     monkeypatch.setattr(module_entry, "AnsibleModule", lambda **kwargs: module)
     monkeypatch.setattr(module_entry, "NDModule", lambda supplied: controller)
     monkeypatch.setattr(module_entry, "NDSwitchResourceModule", resource_factory)
-    monkeypatch.setattr(module_entry, "Log", lambda: SimpleNamespace(commit=lambda: None))
+    monkeypatch.setattr(module_entry, "setup_logging", lambda _module: None)
     with pytest.raises(ModuleFinished) as outcome:
         module_entry.main()
     result = outcome.value.result

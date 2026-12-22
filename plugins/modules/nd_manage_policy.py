@@ -701,7 +701,7 @@ msg:
 import logging
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
-from ansible_collections.cisco.nd.plugins.module_utils.common.log import Log
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
 from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     require_pydantic,
@@ -896,12 +896,8 @@ def main():
     require_pydantic(module)
 
     # Initialize logging
-    try:
-        log_config = Log()
-        log_config.commit()
-        log = logging.getLogger("nd.nd_manage_policy")
-    except ValueError as error:
-        module.fail_json(msg=str(error))
+    setup_logging(module)
+    log = logging.getLogger("nd.nd_manage_policy")
 
     # Initialize NDModule (REST client)
     try:

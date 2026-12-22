@@ -135,8 +135,12 @@ class FabricSwitchInventory:
         try:
             response = nd.request(path=endpoint.path, verb=endpoint.verb)
         except Exception as exc:
-            msg = f"Failed to retrieve switch inventory for fabric '{fabric}': {exc}"
-            log.error("%s", mask_log_fields(msg, nd.module.params))
+            msg = mask_log_fields(
+                f"Failed to retrieve switch inventory for fabric '{fabric}': {exc}",
+                nd.module.params,
+                getattr(exc, "response_payload", None),
+            )
+            log.error(msg)
             nd.module.fail_json(msg=msg)
             return []
 
@@ -148,7 +152,7 @@ class FabricSwitchInventory:
             f"Switch inventory query for fabric '{fabric}'",
             log,
             nd.module.fail_json,
-            nd.module.params,
+            secret_sources=nd.module.params,
         )
 
         if isinstance(response, list):

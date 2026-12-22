@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import ast
+import base64
 import json
 import re
 from copy import deepcopy
@@ -18,6 +20,12 @@ MASK = "********"
 _SECRET_FIELD_NAMES = (
     "password",
     "secret",
+    "api_key",
+    "token",
+    "jwttoken",
+    "authorization",
+    "cookie",
+    "x-nd-apikey",
     "bgp_passwd_encrypt_secret",
     "discovery_password",
     "switch_password",
@@ -53,7 +61,38 @@ def _wire_name(name: str) -> str:
     return first + "".join(part.capitalize() for part in rest)
 
 
-LOG_SECRET_FIELDS = frozenset(name for field in _SECRET_FIELD_NAMES for name in (field, _wire_name(field), field.upper()))
+_SECRET_FIELD_ALIASES = {
+    "password": "password",
+    "discovery_password": "discoveryPassword",
+    "switch_password": "switchPassword",
+    "bgp_password": "bgpPassword",
+    "md5_authentication_key": "md5AuthenticationKey",
+    "ospf_authentication_key": "ospfAuthenticationKey",
+    "bgp_authentication_key": "bgpAuthenticationKey",
+    "bfd_authentication_key": "bfdAuthenticationKey",
+    "pim_hello_authentication_key": "pimHelloAuthenticationKey",
+    "isis_authentication_key": "isisAuthenticationKey",
+    "macsec_key_string": "macsecKeyString",
+    "macsec_fallback_key_string": "macsecFallbackKeyString",
+    "vrf_lite_macsec_key_string": "vrfLiteMacsecKeyString",
+    "vrf_lite_macsec_fallback_key_string": "vrfLiteMacsecFallbackKeyString",
+    "user_password": "password",
+    "auth_key": "authKey",
+    "ebgp_password": "ebgpPassword",
+    "default_vrf_ebgp_neighbor_password": "defaultVrfEbgpNeighborPassword",
+}
+
+LOG_SECRET_FIELDS = frozenset(
+    name
+    for field in _SECRET_FIELD_NAMES
+    for name in (field, _SECRET_FIELD_ALIASES.get(field, _wire_name(field)), field.upper())
+) | frozenset({"Authorization", "Cookie", "X-Nd-Apikey"})
+
+_INLINE_SECRET = re.compile(
+    r"""(?P<prefix>["'](?P<key>%s)["']\s*:\s*)(?P<value>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|-?\d+(?:\.\d+)?)"""
+    % "|".join(re.escape(field) for field in sorted(LOG_SECRET_FIELDS, key=len, reverse=True)),
+    re.IGNORECASE,
+)
 
 _FREEFORM_FIELDS = frozenset(
     name
@@ -134,6 +173,7 @@ def mask_sensitive_fields(data: Any, fields: Iterable[str], mask: str = MASK) ->
 def collect_sensitive_values(data: Any, fields: Iterable[str]) -> set[str]:
     """Collect scalar secret values for value-based masking of error text."""
     keys = frozenset(fields)
+    folded_keys = {key.casefold() for key in keys}
     values: set[str] = set()
 
     def collect(value: Any) -> None:
@@ -149,11 +189,21 @@ def collect_sensitive_values(data: Any, fields: Iterable[str]) -> set[str]:
         elif isinstance(value, list):
             for item in value:
                 collect(item)
-        elif isinstance(value, str) and value.lstrip().startswith(("{", "[")):
-            try:
-                collect(json.loads(value))
-            except json.JSONDecodeError:
-                pass
+        elif isinstance(value, str):
+            if value.lstrip().startswith(("{", "[")):
+                try:
+                    collect(json.loads(value))
+                except json.JSONDecodeError:
+                    pass
+            for match in _INLINE_SECRET.finditer(value):
+                if match.group("key").casefold() not in folded_keys:
+                    continue
+                try:
+                    secret = ast.literal_eval(match.group("value"))
+                except (ValueError, SyntaxError):
+                    continue
+                if isinstance(secret, (str, int, float)) and not isinstance(secret, bool) and str(secret):
+                    values.add(str(secret))
 
     collect(data)
     return values
@@ -227,6 +277,26 @@ def collect_log_secret_values(data: Any) -> set[str]:
     values = collect_sensitive_values(data, LOG_SECRET_FIELDS)
     _walk_freeform(data, values=values)
     _walk_ntp_keys(data, values=values)
+
+    def collect_encoded_credentials(value: Any) -> None:
+        if isinstance(value, BaseModel):
+            collect_encoded_credentials(value.model_dump())
+        elif isinstance(value, dict):
+            site_password = value.get("site_password")
+            if isinstance(site_password, str) and site_password:
+                values.add(base64.b64encode(site_password.encode("utf-8")).decode("ascii"))
+            clusters = value.get("clusters")
+            if isinstance(clusters, list):
+                for cluster in clusters:
+                    if isinstance(cluster, dict) and isinstance(cluster.get("password"), str) and cluster["password"]:
+                        values.add(base64.b64encode(cluster["password"].encode("utf-8")).decode("ascii"))
+            for item in value.values():
+                collect_encoded_credentials(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect_encoded_credentials(item)
+
+    collect_encoded_credentials(data)
     values.discard("")
     return values
 
@@ -237,6 +307,7 @@ def _mask_values(data: Any, values: set[str]) -> Any:
     if isinstance(data, list):
         return [_mask_values(value, values) for value in data]
     if isinstance(data, str):
+        data = _INLINE_SECRET.sub(lambda match: match.group("prefix") + '"' + MASK + '"', data)
         for value in sorted(values, key=len, reverse=True):
             data = data.replace(value, MASK)
     return data
@@ -252,7 +323,4 @@ def mask_log_fields(data: Any, *sources: Any) -> Any:
 
 def mask_log_error(message: str, data: Any) -> str:
     """Remove registered secret values from errors associated with a request."""
-    values = collect_log_secret_values(data)
-    for value in sorted(values, key=len, reverse=True):
-        message = message.replace(value, MASK)
-    return message
+    return mask_log_fields(message, data)

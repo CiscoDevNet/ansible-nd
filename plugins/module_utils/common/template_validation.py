@@ -54,6 +54,8 @@ import logging
 import re
 from typing import Any, Callable
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
+
 # =============================================================================
 # Module-level pre-compiled regex patterns
 # =============================================================================
@@ -230,7 +232,8 @@ def fetch_template_params(
         data = request_fn(ep.path, ep.verb)
     except Exception as exc:  # noqa: BLE001
         if logger is not None:
-            logger.warning(f"Failed to fetch template '{template_name}' parameters: {exc}. Skipping template input validation.")
+            detail = mask_log_fields(str(exc), getattr(exc, "response_payload", None))
+            logger.warning(f"Failed to fetch template '{template_name}' parameters: {detail}. Skipping template input validation.")
         cache[template_name] = []
         return []
 

@@ -202,7 +202,7 @@ def invoke(monkeypatch):
             }
             return data
 
-    monkeypatch.setattr(nd_manage_policy, "Log", lambda: SimpleNamespace(commit=lambda: None))
+    monkeypatch.setattr(nd_manage_policy, "setup_logging", lambda _module: None)
 
     def run(
         controller,

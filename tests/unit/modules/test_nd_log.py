@@ -17,6 +17,7 @@ import json
 
 import pytest
 from ansible.module_utils import basic as ansible_basic
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import SecretLogFilter
 from ansible_collections.cisco.nd.plugins.modules import nd_log
 from ansible_collections.cisco.nd.plugins.modules.nd_log import log_message
 
@@ -65,6 +66,7 @@ def test_nd_log_00100(caplog: pytest.LogCaptureFixture, severity: str, expected_
     ],
 )
 def test_nd_log_masks_recognized_secrets(caplog, message, expected):
+    caplog.handler.addFilter(SecretLogFilter())
     with caplog.at_level(logging.INFO, logger="nd.nd_log"):
         log_message("INFO", message)
     assert caplog.records[-1].getMessage() == expected
@@ -77,6 +79,7 @@ def test_nd_log_hides_message_in_invocation(monkeypatch, capsys, caplog):
     logs = []
     monkeypatch.setattr(ansible_basic.AnsibleModule, "log", lambda self, msg, **kwargs: logs.append(msg))
     monkeypatch.setattr(nd_log, "setup_logging", lambda module: None)
+    caplog.handler.addFilter(SecretLogFilter())
     with caplog.at_level(logging.INFO, logger="nd.nd_log"), pytest.raises(SystemExit):
         nd_log.main()
     assert message not in str(logs)

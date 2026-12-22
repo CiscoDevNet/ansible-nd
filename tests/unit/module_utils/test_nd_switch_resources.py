@@ -237,7 +237,14 @@ def test_switch_api_failure_masks_request_and_response_secrets_in_log():
 
 
 def test_switch_api_embedded_error_masks_input_secret_in_log():
-    response = {"DATA": {"code": 400, "message": "failed for inputSecret"}, "RETURN_CODE": 200}
+    response = {
+        "DATA": {
+            "code": 400,
+            "message": "failed for inputSecret and controllerSecret",
+            "discoveryPassword": "controllerSecret",
+        },
+        "RETURN_CODE": 200,
+    }
     nd = FakeND(response_current=response)
     nd.module.params = {"password": "inputSecret"}
     logger = ListLogger()
@@ -247,6 +254,7 @@ def test_switch_api_embedded_error_masks_input_secret_in_log():
     with pytest.raises(FailJsonError):
         ctx.api_call(ApiCallSpec(endpoint=endpoint, payload={"name": "leaf"}, action="test", op_type=OperationType.CREATE, context="test"))
     assert "inputSecret" not in str(logger.messages)
+    assert "controllerSecret" not in str(logger.messages)
     assert "********" in str(logger.messages)
 
 
@@ -3308,7 +3316,7 @@ def test_exit_json_reports_post_mutation_inventory_refresh_failure(monkeypatch, 
         assert final["api_payload"][-1] == {"serialNumber": "SERIAL2", "password": "********"}
         assert final["api_diff"][-1] == final["diff"][-1]
     assert resource.module.exit_kwargs is None
-    assert any(level == "error" and "during finalization" in args[1] for level, args in resource.log.messages)
+    assert any(level == "error" and "during finalization" in " ".join(str(arg) for arg in args) for level, args in resource.log.messages)
 
 
 def test_exit_json_normal_reuses_inventory_when_no_mutation(monkeypatch):
