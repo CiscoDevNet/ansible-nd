@@ -1,0 +1,92 @@
+---
+- name: Gather the complete roster on the dedicated lab
+  cisco.nd.nd_local_user:
+    state: gathered
+  register: nd_user_override_before
+
+- name: Verify the fixture and protected account roster before preview
+  ansible.builtin.assert:
+    that:
+      - "'admin' in protected_ids"
+      - nd_user_override_before.gathered | map(attribute='login_id') | sort(case_sensitive=true)
+        == (protected_ids + [nd_user_primary_id, nd_user_update_id, nd_user_replace_id]) | sort(case_sensitive=true)
+  vars:
+    protected_ids: "{{ nd_user_baseline.gathered | map(attribute='login_id') | list }}"
+
+- name: Verify the protected accounts still match the initial roster
+  ansible.builtin.include_tasks: compare_snapshots.yml
+  vars:
+    nd_user_expected_snapshot: "{{ nd_user_baseline.gathered }}"
+    nd_user_observed_snapshot: "{{ nd_user_override_before.gathered | rejectattr('login_id', 'in', nd_user_fixture_ids) | list }}"
+
+- name: Preview replacement of the protected records using their current configuration
+  cisco.nd.nd_local_user:
+    state: replaced
+    config: "{{ nd_user_override_before.gathered | rejectattr('login_id', 'in', nd_user_fixture_ids) | list }}"
+  check_mode: true
+  register: nd_user_protected_projection
+
+- name: Require the protected configuration to produce no updates
+  ansible.builtin.assert:
+    that:
+      - nd_user_protected_projection is not changed
+
+- name: Compose the override from the live protected records and owned fixtures
+  ansible.builtin.set_fact:
+    nd_user_override_config: >-
+      {{ (nd_user_override_before.gathered | rejectattr('login_id', 'in', nd_user_fixture_ids) | list)
+         + [{"login_id": nd_user_primary_id, "email": "overridden-" ~ nd_user_suffix ~ "@example.com",
+             "first_name": "Overridden Ansible name", "security_domains": [{"name": "all", "roles": ["observer"]}]},
+            {"login_id": nd_user_override_id, "user_password": nd_user_override_password, "security_domains": [{"name": "all"}]}] }}
+  no_log: true
+
+- name: Preview overriding only accounts owned by the test
+  cisco.nd.nd_local_user: &nd_user_override
+    state: overridden
+    config: "{{ nd_user_override_config }}"
+  check_mode: true
+  register: nd_user_override_preview
+  no_log: true
+
+- name: Require the override projection to preserve all protected accounts
+  ansible.builtin.assert:
+    that:
+      - nd_user_override_preview is changed
+      - nd_user_override_preview.before | map(attribute='login_id') | sort(case_sensitive=true)
+        == nd_user_override_before.gathered | map(attribute='login_id') | sort(case_sensitive=true)
+      - nd_user_override_preview.after | map(attribute='login_id') | sort(case_sensitive=true)
+        == ((nd_user_baseline.gathered | map(attribute='login_id') | list) + [nd_user_primary_id, nd_user_override_id]) | sort(case_sensitive=true)
+    fail_msg: The override preview cannot establish that all protected accounts are preserved.
+
+- name: Require the projected configuration to retain every protected record
+  ansible.builtin.include_tasks: compare_snapshots.yml
+  vars:
+    nd_user_expected_snapshot: "{{ nd_user_override_preview.before | rejectattr('login_id', 'in', nd_user_fixture_ids) | list }}"
+    nd_user_observed_snapshot: "{{ nd_user_override_preview.after | rejectattr('login_id', 'in', nd_user_fixture_ids) | list }}"
+
+- name: Override the local users on the dedicated lab
+  cisco.nd.nd_local_user: *nd_user_override
+  register: nd_user_override_write
+  no_log: true
+
+- name: Gather the entire roster again after the override
+  cisco.nd.nd_local_user:
+    state: gathered
+  register: nd_user_override_readback
+
+- name: Verify the fixture override persisted
+  ansible.builtin.assert:
+    that:
+      - nd_user_override_write is changed
+      - nd_user_override_readback.gathered | selectattr('login_id', 'in', nd_user_fixture_ids) | map(attribute='login_id') | sort
+        == [nd_user_primary_id, nd_user_override_id]
+      - updated | length == 1
+      - updated[0].email == 'overridden-' ~ nd_user_suffix ~ '@example.com'
+  vars:
+    updated: "{{ nd_user_override_readback.gathered | selectattr('login_id', 'eq', nd_user_primary_id) | list }}"
+
+- name: Verify the override preserved every protected account
+  ansible.builtin.include_tasks: compare_snapshots.yml
+  vars:
+    nd_user_expected_snapshot: "{{ nd_user_baseline.gathered }}"
+    nd_user_observed_snapshot: "{{ nd_user_override_readback.gathered | rejectattr('login_id', 'in', nd_user_fixture_ids) | list }}"

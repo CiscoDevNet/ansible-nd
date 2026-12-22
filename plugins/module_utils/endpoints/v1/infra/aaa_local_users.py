@@ -8,9 +8,11 @@ ND Infra AAA Local Users endpoint models.
 This module contains endpoint definitions for AAA Local Users operations in the ND Infra API.
 """
 
-from __future__ import absolute_import, annotations, division, print_function
+from __future__ import annotations
 
 from typing import Literal
+from urllib.parse import quote
+
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import Field
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.base import NDEndpointBaseModel
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.mixins import LoginIdMixin
@@ -39,10 +41,10 @@ class _EpInfraAaaLocalUsersBase(LoginIdMixin, NDEndpointBaseModel):
         - Complete endpoint path string, optionally including login_id
         """
         if self.login_id is not None:
-            return BasePath.path("aaa", "localUsers", self.login_id)
+            return BasePath.path("aaa", "localUsers", quote(self.login_id, safe=""))
         return BasePath.path("aaa", "localUsers")
 
-    def set_identifiers(self, identifier: IdentifierKey = None):
+    def set_identifiers(self, identifier: IdentifierKey | None = None) -> None:
         self.login_id = identifier
 
 

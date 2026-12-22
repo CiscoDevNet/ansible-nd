@@ -8,13 +8,7 @@ Unit tests for infra_aaa_local_users.py
 Tests the ND Infra AAA endpoint classes
 """
 
-from __future__ import absolute_import, annotations, division, print_function
-
-# pylint: disable=invalid-name
-__metaclass__ = type
-# pylint: enable=invalid-name
-
-import pytest  # pylint: disable=unused-import
+import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.infra.aaa_local_users import (
     EpInfraAaaLocalUsersDelete,
     EpInfraAaaLocalUsersGet,
@@ -435,3 +429,11 @@ def test_endpoints_api_v1_infra_aaa_00520():
         instance.login_id = "newuser"
         assert instance.login_id == "newuser"
         assert instance.path == "/api/v1/infra/aaa/localUsers/newuser"
+
+
+@pytest.mark.parametrize("endpoint_type", [EpInfraAaaLocalUsersGet, EpInfraAaaLocalUsersPut, EpInfraAaaLocalUsersDelete])
+def test_local_user_paths_encode_only_the_login_id(endpoint_type):
+    endpoint = endpoint_type()
+    endpoint.set_identifiers("user/name%?#")
+    assert endpoint.path == "/api/v1/infra/aaa/localUsers/user%2Fname%25%3F%23"
+    assert endpoint.login_id == "user/name%?#"
