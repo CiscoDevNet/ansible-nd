@@ -216,6 +216,48 @@ def _ctx(nd=None, results=None, log=None):
     )
 
 
+def test_switch_api_failure_masks_request_and_response_secrets_in_log():
+    response = {"DATA": {"discoveryPassword": "controllerSecret"}, "MESSAGE": "failure controllerSecret", "RETURN_CODE": 400}
+    nd = FakeND(response_current=response, result_current={"success": False})
+    nd.module.params = {"password": "inputSecret"}
+    logger = ListLogger()
+    ctx = _ctx(nd=nd, log=logger)
+    payload = {"password": "inputSecret", "name": "leaf"}
+    endpoint = SimpleNamespace(path="/test", verb="POST")
+
+    with pytest.raises(FailJsonError):
+        ctx.api_call(ApiCallSpec(endpoint=endpoint, payload=payload, action="test", op_type=OperationType.CREATE, context="test"))
+
+    logged = str(logger.messages)
+    assert "inputSecret" not in logged
+    assert "controllerSecret" not in logged
+    assert "********" in logged
+    assert nd.calls[0]["data"] == payload
+    assert response["DATA"]["discoveryPassword"] == "controllerSecret"
+
+
+def test_switch_api_embedded_error_masks_input_secret_in_log():
+    response = {
+        "DATA": {
+            "code": 400,
+            "message": "failed for inputSecret and controllerSecret",
+            "discoveryPassword": "controllerSecret",
+        },
+        "RETURN_CODE": 200,
+    }
+    nd = FakeND(response_current=response)
+    nd.module.params = {"password": "inputSecret"}
+    logger = ListLogger()
+    ctx = _ctx(nd=nd, log=logger)
+    endpoint = SimpleNamespace(path="/test", verb="POST")
+
+    with pytest.raises(FailJsonError):
+        ctx.api_call(ApiCallSpec(endpoint=endpoint, payload={"name": "leaf"}, action="test", op_type=OperationType.CREATE, context="test"))
+    assert "inputSecret" not in str(logger.messages)
+    assert "controllerSecret" not in str(logger.messages)
+    assert "********" in str(logger.messages)
+
+
 def _empty_plan(**overrides):
     data = {
         "to_add": [],
@@ -713,6 +755,23 @@ def test_validate_configs_redacts_generic_validation_errors(monkeypatch, caplog)
 
     assert secret not in nd.module.fail_kwargs["msg"]
     assert secret not in caplog.text
+
+
+def test_validate_configs_masks_config_secret_without_registered_module_values(monkeypatch):
+    secret = "SyntheticConfigSecret!"
+    config = {"seed_ip": "192.0.2.30", "password": secret}
+    logger = ListLogger()
+
+    def reject_config(*_args, **_kwargs):
+        raise ValueError(f"Custom validation rejected {secret}")
+
+    monkeypatch.setattr(SwitchConfigModel, "model_validate", reject_config)
+    with pytest.raises(ValueError) as caught:
+        SwitchDiffEngine.validate_configs(config, "merged", SimpleNamespace(), logger)
+
+    assert secret not in str(caught.value)
+    assert secret not in str(logger.messages)
+    assert config["password"] == secret
 
 
 def test_validate_configs_without_module_raises_sanitized_value_error():
@@ -3274,7 +3333,7 @@ def test_exit_json_reports_post_mutation_inventory_refresh_failure(monkeypatch, 
         assert final["api_payload"][-1] == {"serialNumber": "SERIAL2", "password": "********"}
         assert final["api_diff"][-1] == final["diff"][-1]
     assert resource.module.exit_kwargs is None
-    assert any(level == "error" and "during finalization" in args[0] for level, args in resource.log.messages)
+    assert any(level == "error" and "during finalization" in " ".join(str(arg) for arg in args) for level, args in resource.log.messages)
 
 
 def test_exit_json_normal_reuses_inventory_when_no_mutation(monkeypatch):

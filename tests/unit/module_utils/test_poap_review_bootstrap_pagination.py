@@ -23,7 +23,7 @@ class BootstrapND:
     def __init__(self, pages):
         self.pages = pages
         self.calls = []
-        self.module = SimpleNamespace(fail_json=self.unexpected_fail_json)
+        self.module = SimpleNamespace(params={}, fail_json=self.unexpected_fail_json)
 
     @staticmethod
     def unexpected_fail_json(**_kwargs):

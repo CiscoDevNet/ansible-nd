@@ -142,6 +142,35 @@ def test_log_00010(tmp_path, monkeypatch) -> None:
     assert method_name in log_file.read_text(encoding="UTF-8")
 
 
+def test_configured_handlers_mask_records_and_tracebacks(tmp_path):
+    log_file = tmp_path / "nd.log"
+    config_file = tmp_path / "logging.json"
+    config_file.write_text(json.dumps(logging_config(str(log_file))), encoding="utf-8")
+    params = {"password": "input-secret", "extra_config": "password cli-secret"}
+    module = MagicMock()
+    module.params = params
+    setup_logging(module, config=str(config_file))
+    logger = logging.getLogger("nd.test_masked_handler")
+    payload = {"bgpPassword": "response-secret", "name": "BLUE"}
+
+    logger.info("response %s", payload)
+    logger.info("preformatted response: %s", f"{payload}")
+    logging.getLogger("nd.nd_log").info("password cli-secret")
+    try:
+        raise ValueError("failed for input-secret")
+    except ValueError:
+        logger.exception("request failed")
+
+    text = log_file.read_text(encoding="utf-8")
+    assert "input-secret" not in text
+    assert "cli-secret" not in text
+    assert "response-secret" not in text
+    assert "BLUE" in text
+    assert "ValueError: failed for ********" in text
+    assert payload["bgpPassword"] == "response-secret"
+    assert params["password"] == "input-secret"
+
+
 def test_log_00020(tmp_path, monkeypatch) -> None:
     """
     # Summary

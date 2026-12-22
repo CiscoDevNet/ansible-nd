@@ -67,6 +67,33 @@ def run_plugin(plugin):
         return plugin.run(task_vars={})
 
 
+def test_action_result_masks_secrets_without_mutating_source(action_plugin, monkeypatch):
+    action_plugin._task.args["common_args"]["password"] = "input-secret"
+    raw = {"current": {"secret": "controller-secret"}, "msg": "failed for input-secret"}
+    monkeypatch.setattr(action_plugin, "_run", lambda tmp, task_vars: raw)
+
+    result = action_plugin.run(task_vars={})
+
+    assert result == {"current": {"secret": "********"}, "msg": "failed for ********"}
+    assert raw["current"]["secret"] == "controller-secret"
+
+
+def test_action_failure_masks_message_and_traceback(action_plugin, monkeypatch):
+    action_plugin._task.args["common_args"]["password"] = "input-secret"
+
+    def fail(tmp, task_vars):
+        raise AnsibleActionFail("failed for input-secret", result={"secret": "controller-secret"})
+
+    monkeypatch.setattr(action_plugin, "_run", fail)
+    with pytest.raises(AnsibleActionFail) as exc_info:
+        action_plugin.run(task_vars={})
+
+    assert "input-secret" not in str(exc_info.value)
+    assert "input-secret" not in str(exc_info.value.result)
+    assert "controller-secret" not in str(exc_info.value.result)
+    assert exc_info.value.result["failed"] is True
+
+
 def check_mode_query(unordered_paths=None, ignore_keys=None):
     query = {
         "name": "Snapshot managed interfaces",

@@ -29,10 +29,13 @@ deleted / query) is **not** exercised here -- it requires the full
 
 from __future__ import annotations
 
+import logging
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import SecretLogFilter
 from ansible_collections.cisco.nd.plugins.modules import nd_manage_policy_group
 from ansible_collections.cisco.nd.plugins.modules.nd_manage_policy_group import (
     _FabricInventoryRestClient,
@@ -112,6 +115,26 @@ class FakeModule:
 
     def warn(self, msg: str) -> None:
         self.warnings.append(msg)
+
+
+def test_policy_group_masks_known_secret_in_error_and_traceback(monkeypatch, caplog):
+    module = FakeModule({"state": "gathered", "password": "policyGroupSecret"})
+    monkeypatch.setattr(nd_manage_policy_group, "AnsibleModule", lambda **kwargs: module)
+    monkeypatch.setattr(nd_manage_policy_group, "require_pydantic", lambda supplied: None)
+    monkeypatch.setattr(
+        nd_manage_policy_group,
+        "setup_logging",
+        lambda actual_module: caplog.handler.addFilter(SecretLogFilter(actual_module.params)),
+    )
+
+    def fail_sender():
+        raise RuntimeError("controller echoed policyGroupSecret")
+
+    monkeypatch.setattr(nd_manage_policy_group, "Sender", fail_sender)
+    with caplog.at_level(logging.ERROR, logger="nd.nd_manage_policy_group"), pytest.raises(FailJsonError):
+        nd_manage_policy_group.main()
+    assert "policyGroupSecret" not in caplog.text
+    assert "controller echoed ********" in caplog.text
 
 
 class ListLogger:
@@ -626,6 +649,21 @@ def test_nd_policy_group_module_00250() -> None:
 # =============================================================================
 # Test: _handle_gathered_state
 # =============================================================================
+
+
+def test_gathered_masks_controller_secrets_in_parse_warning(monkeypatch):
+    group = {"policyId": "P1", "password": "controllerSecret"}
+    orch = FakeOrchestrator(query_all_result=[group])
+    log = ListLogger()
+
+    def reject_group(_group):
+        raise ValueError("Invalid group for controllerSecret")
+
+    monkeypatch.setattr(nd_manage_policy_group.PolicyGroupGathered, "from_api_policy_group", reject_group)
+    assert _handle_gathered_state(orch, config=[], log=log) == []
+    assert "controllerSecret" not in str(log.warning_msgs)
+    assert "********" in str(log.warning_msgs)
+    assert group["password"] == "controllerSecret"
 
 
 def test_nd_policy_group_module_00300() -> None:

@@ -46,6 +46,7 @@ from typing import Optional, Tuple
 from ansible.module_utils._text import to_native, to_text
 from ansible.module_utils.connection import ConnectionError
 from ansible.plugins.httpapi import HttpApiBase
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_error, mask_log_fields
 
 # Auth endpoint constants
 AUTH_BASE_PATH_NEW = "/api/v1/infra"
@@ -93,6 +94,23 @@ class HttpApi(HttpApiBase):
 
     def set_params(self, params):
         self.params = params
+
+    def _secret_sources(self, data=None):
+        auth = self.connection._auth
+        session_key = self.connection.get_option("session_key")
+        sources = {
+            "data": data,
+            "params": self.params,
+            "headers": self.headers,
+            "password": self.connection.get_option("password"),
+            "authentication": auth if isinstance(auth, dict) else {},
+            "session": session_key if isinstance(session_key, dict) else {},
+        }
+        if isinstance(auth, dict):
+            authorization = auth.get("Authorization")
+            if isinstance(authorization, str) and authorization.startswith("Bearer "):
+                sources["token"] = authorization[7:]
+        return sources
 
     def set_backup_hosts(self):
         try:
@@ -175,7 +193,9 @@ class HttpApi(HttpApiBase):
         """
         method = "POST"
         data = json.dumps(payload)
-        self.connection.queue_message("info", "login() - connection.send({0}, LOGIN_PAYLOAD_NOT_SHOWN, {1}, {2})".format(path, method, self.headers))
+        self.connection.queue_message(
+            "info", "login() - connection.send({0}, LOGIN_PAYLOAD_NOT_SHOWN, {1}, {2})".format(path, method, mask_log_fields(self.headers))
+        )
         response, response_data = self.connection.send(path, data, method=method, headers=self.headers)
         status = response.getcode()
         if status not in [200, 201] or (status == 200 and response_data.seek(0, 2) == 0):
@@ -231,7 +251,9 @@ class HttpApi(HttpApiBase):
                     except Exception as e:
                         self.connection.queue_message(
                             "debug",
-                            "login() - new auth endpoint {0} failed ({1}), falling back to legacy endpoint".format(AUTH_BASE_PATH_NEW + LOGIN_ENDPOINT, e),
+                            "login() - new auth endpoint {0} failed ({1}), falling back to legacy endpoint".format(
+                                AUTH_BASE_PATH_NEW + LOGIN_ENDPOINT, mask_log_error(str(e), self._secret_sources(payload))
+                            ),
                         )
                         token, self.status = None, -1
 
@@ -258,11 +280,15 @@ class HttpApi(HttpApiBase):
                 }
 
             except ConnectionError as connection_err:
-                self.connection.queue_message("error", "login() - ConnectionError Exception: {0}".format(connection_err))
+                detail = mask_log_error(str(connection_err), self._secret_sources(payload))
+                self.connection.queue_message("error", "login() - ConnectionError Exception: {0}".format(detail))
+                if detail != str(connection_err):
+                    raise ConnectionError(detail) from None
                 raise
             except Exception as e:
-                self.connection.queue_message("error", "login() - Generic Exception: {0}".format(e))
-                self.error = dict(code=self.status, message="Authentication failed: Request failed: {0}".format(e))
+                detail = mask_log_error(str(e), self._secret_sources(payload))
+                self.connection.queue_message("error", "login() - Generic Exception: {0}".format(detail))
+                self.error = dict(code=self.status, message="Authentication failed: Request failed: {0}".format(detail))
                 raise ConnectionError(json.dumps(self._verify_response(None, "POST", self.connection.get_option("host") + LOGIN_ENDPOINT, None)))
 
     def logout(self) -> None:
@@ -274,11 +300,12 @@ class HttpApi(HttpApiBase):
             path = LOGOUT_ENDPOINT
 
         try:
-            self.connection.queue_message("info", "logout() - connection.send({0}, {1}, {2})".format(path, method, self.headers))
+            self.connection.queue_message("info", "logout() - connection.send({0}, {1}, {2})".format(path, method, mask_log_fields(self.headers)))
             response, response_data = self.connection.send(path, {}, method=method, headers=self.headers)
         except Exception as e:
-            self.connection.queue_message("error", "logout() - Generic Exception: {0}".format(e))
-            self.error = dict(code=self.status, message="Error on attempt to logout from ND. {0}".format(e))
+            detail = mask_log_error(str(e), self._secret_sources())
+            self.connection.queue_message("error", "logout() - Generic Exception: {0}".format(detail))
+            self.error = dict(code=self.status, message="Error on attempt to logout from ND. {0}".format(detail))
             raise ConnectionError(json.dumps(self._verify_response(None, method, self.connection.get_option("host") + path, None)))
         self.connection._auth = None
 
@@ -381,15 +408,23 @@ class HttpApi(HttpApiBase):
             return self._verify_sensitive_response(response, method, full_path, rdata)
 
         try:
-            self.connection.queue_message("info", "send_request() - connection.send({0}, {1}, {2}, {3})".format(path, data, method, self.headers))
+            self.connection.queue_message(
+                "info", "send_request() - connection.send({0}, {1}, {2}, {3})".format(
+                    mask_log_fields(path, self._secret_sources(data)), mask_log_fields(data), method, mask_log_fields(self.headers)
+                )
+            )
             response, rdata = self.connection.send(path, data, method=method, headers=self.headers)
         except ConnectionError as connection_err:
-            self.connection.queue_message("info", "send_request() - ConnectionError Exception: {0}".format(connection_err))
-            raise
+            message = mask_log_error(str(connection_err), self._secret_sources(data))
+            self.connection.queue_message("info", "send_request() - ConnectionError Exception: {0}".format(message))
+            if message != str(connection_err):
+                raise ConnectionError(message) from None
+            raise ConnectionError(message) from connection_err
         except Exception as e:
-            self.connection.queue_message("info", "send_request() - Generic Exception: {0}".format(e))
+            self.connection.queue_message("info", "send_request() - Generic Exception: {0}".format(mask_log_error(str(e), self._secret_sources(data))))
             if self.error is None:
-                self.error = dict(code=self.status, message="ND HTTPAPI send_request() Exception: {0} - {1}".format(e, traceback.format_exc()))
+                detail = "ND HTTPAPI send_request() Exception: {0} - {1}".format(e, traceback.format_exc())
+                self.error = dict(code=self.status, message=mask_log_error(detail, self._secret_sources(data)))
             raise ConnectionError(json.dumps(self._verify_response(None, method, full_path, None)))
         return self._verify_response(response, method, full_path, rdata)
 
@@ -464,7 +499,8 @@ class HttpApi(HttpApiBase):
             data_str = StringIO()
             json.dump(data, data_str)
         except Exception as e:
-            self.error = dict(code=self.status, message="ND HTTPAPI create data field Exception: {0} - {1}".format(e, traceback.format_exc()))
+            detail = "ND HTTPAPI create data field Exception: {0} - {1}".format(e, traceback.format_exc())
+            self.error = dict(code=self.status, message=mask_log_error(detail, self._secret_sources(data)))
             raise ConnectionError(json.dumps(self._verify_response(None, method, path, None)))
 
         try:
@@ -487,10 +523,16 @@ class HttpApi(HttpApiBase):
 
             mp_encoder = MultipartEncoder(fields=fields)
             multiheader = {"Content-Type": mp_encoder.content_type, "Accept": "*/*", "Accept-Encoding": "gzip, deflate, br"}
-            self.connection.queue_message("debug", "send_file_request() - connection.send({0}, {1}, {2}, {3})".format(path, method, fields, multiheader))
+            self.connection.queue_message(
+                "debug",
+                "send_file_request() - connection.send({0}, {1}, field names={2}, {3})".format(
+                    mask_log_fields(path, self._secret_sources(data)), method, list(fields), mask_log_fields(multiheader)
+                ),
+            )
             response, rdata = self.connection.send(path, mp_encoder.to_string(), method=method, headers=multiheader)
         except Exception as e:
-            self.error = dict(code=self.status, message="ND HTTPAPI MultipartEncoder Exception: {0} - {1} ".format(e, traceback.format_exc()))
+            detail = "ND HTTPAPI MultipartEncoder Exception: {0} - {1} ".format(e, traceback.format_exc())
+            self.error = dict(code=self.status, message=mask_log_error(detail, self._secret_sources(data)))
             raise ConnectionError(json.dumps(self._verify_response(None, method, path, None)))
         return self._verify_response(response, method, path, rdata)
 

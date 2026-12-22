@@ -22,6 +22,7 @@ from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import (
     NDModuleError,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_fabrics import (
     EpManageFabricConfigDeployPost,
 )
@@ -82,6 +83,7 @@ class ApiDataChecker:
         context: str,
         log: logging.Logger,
         fail_callback=None,
+        secret_sources: Any = None,
     ) -> None:
         """
         # Summary
@@ -98,6 +100,8 @@ class ApiDataChecker:
                            accepts a ``msg`` keyword argument.  When provided
                            it is called on error instead of raising
                            ``SwitchOperationError``.
+        - `secret_sources`: Additional structured input used to identify values
+                            that must be masked in log messages.
 
         ## Raises
 
@@ -110,16 +114,17 @@ class ApiDataChecker:
         # Check for error object in response (some APIs return this structure)
         if isinstance(data, dict) and "error" in data:
             error_obj = data.get("error", {})
-            log.debug(f"ApiDataChecker.check: Found error object: {error_obj}")
+            log.debug("ApiDataChecker.check: Found error object: %s", mask_log_fields(error_obj, data, secret_sources))
             if isinstance(error_obj, dict) and "code" in error_obj:
                 # Extract message from nested structure
                 error_msg = error_obj.get("message", "Unknown error")
                 if isinstance(error_msg, dict):
                     error_msg = error_msg.get("message") or error_msg.get("status") or str(error_msg)
                 msg = f"{context} failed — controller returned error: " f"{error_msg} (code={error_obj['code']})"
-                log.error(msg)
+                msg = mask_log_fields(msg, data, secret_sources)
+                log.error("%s", msg)
                 if fail_callback is not None:
-                    log.debug(f"ApiDataChecker.check: Calling fail_callback with msg: {msg}")
+                    log.debug("ApiDataChecker.check: Calling fail_callback with msg: %s", msg)
                     fail_callback(msg=msg)
                     return
                 raise SwitchOperationError(msg)
@@ -128,9 +133,10 @@ class ApiDataChecker:
         if isinstance(data, dict) and "code" in data:
             error_msg = data.get("message", "Unknown error")
             msg = f"{context} failed — controller returned error: " f"{error_msg} (code={data['code']})"
-            log.error(msg)
+            msg = mask_log_fields(msg, data, secret_sources)
+            log.error("%s", msg)
             if fail_callback is not None:
-                log.debug(f"ApiDataChecker.check: Calling fail_callback with msg: {msg}")
+                log.debug("ApiDataChecker.check: Calling fail_callback with msg: %s", msg)
                 fail_callback(msg=msg)
                 return
             raise SwitchOperationError(msg)
@@ -223,7 +229,7 @@ class SwitchFabricUtils:
                     attempt,
                     max_retries,
                     self.fabric,
-                    exc,
+                    mask_log_fields(str(exc), self.nd.module.params),
                 )
                 if attempt < max_retries:
                     self.log.info(
@@ -283,14 +289,15 @@ class SwitchFabricUtils:
                 verb=self.ep_switch_deploy.verb,
                 data={"switchIds": serial_numbers},
             )
-            ApiDataChecker.check(response, f"Switch-level deploy for fabric '{self.fabric}'", self.log)
+            ApiDataChecker.check(response, f"Switch-level deploy for fabric '{self.fabric}'", self.log, secret_sources=self.nd.module.params)
             self.log.info("Switch-level deploy completed for fabric: %s", self.fabric)
             return response
         except SwitchOperationError:
             raise
         except Exception as e:
-            self.log.error("Switch-level deploy failed for fabric %s: %s", self.fabric, e)
-            raise SwitchOperationError(f"Switch-level deploy failed for fabric {self.fabric}: {e}") from e
+            detail = mask_log_fields(str(e), self.nd.module.params, getattr(e, "response_payload", None))
+            self.log.error("Switch-level deploy failed for fabric %s: %s", self.fabric, detail)
+            raise SwitchOperationError(f"Switch-level deploy failed for fabric {self.fabric}: {detail}") from e
 
     # -----------------------------------------------------------------
     # Internal helpers
@@ -318,14 +325,15 @@ class SwitchFabricUtils:
         self.log.info("%s for fabric: %s", action, self.fabric)
         try:
             response = self.nd.request(endpoint.path, verb=endpoint.verb)
-            ApiDataChecker.check(response, f"{action} for fabric '{self.fabric}'", self.log)
+            ApiDataChecker.check(response, f"{action} for fabric '{self.fabric}'", self.log, secret_sources=self.nd.module.params)
             self.log.info("%s completed for fabric: %s", action, self.fabric)
             return response
         except SwitchOperationError:
             raise
         except Exception as e:
-            self.log.error("%s failed for fabric %s: %s", action, self.fabric, e)
-            raise SwitchOperationError(f"{action} failed for fabric {self.fabric}: {e}") from e
+            detail = mask_log_fields(str(e), self.nd.module.params, getattr(e, "response_payload", None))
+            self.log.error("%s failed for fabric %s: %s", action, self.fabric, detail)
+            raise SwitchOperationError(f"{action} failed for fabric {self.fabric}: {detail}") from e
 
 
 # =========================================================================
@@ -547,12 +555,12 @@ def group_switches_by_add_credentials(
 # =========================================================================
 
 
-def _bootstrap_page(result: Any, log: logging.Logger) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _bootstrap_page(result: Any, log: logging.Logger, secret_sources: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Validate a wrapped or legacy bare bootstrap page without inferring absence."""
     if isinstance(result, list):
         page, meta = result, {}
     elif isinstance(result, dict):
-        ApiDataChecker.check(result, "Bootstrap observation", log)
+        ApiDataChecker.check(result, "Bootstrap observation", log, secret_sources=secret_sources)
         page = result.get("switches")
         meta = result.get("meta", result.get("metadata", {}))
         if "meta" in result and "metadata" in result and result["meta"] != result["metadata"]:
@@ -638,8 +646,9 @@ def query_bootstrap_switches(
         try:
             result = nd.request(path=endpoint.path, verb=endpoint.verb)
         except _REQUEST_ERRORS as error:
-            raise SwitchOperationError(f"Failed to query bootstrap switches for fabric '{fabric}': {error}") from error
-        page, meta = _bootstrap_page(result, log)
+            detail = mask_log_fields(str(error), nd.module.params, getattr(error, "response_payload", None))
+            raise SwitchOperationError(f"Failed to query bootstrap switches for fabric '{fabric}': {detail}") from error
+        page, meta = _bootstrap_page(result, log, nd.module.params)
         links = meta.get("links", {})
         if not isinstance(links, dict):
             raise SwitchOperationError("Bootstrap pagination links must be an object.")
@@ -1055,7 +1064,7 @@ class SwitchWaitUtils:
                 return status
 
             if status and status.get("status") in self.FAILED_STATUSES:
-                self.log.error("Discovery failed for %s: %s", seed_ip, status)
+                self.log.error("Discovery failed for %s: %s", seed_ip, mask_log_fields(status, self.nd.module.params))
                 return None
 
             self.log.debug("Discovery attempt %s/%s for %s", attempt + 1, attempts, seed_ip)
@@ -1360,7 +1369,8 @@ class SwitchWaitUtils:
             )
             return response.get("switches", [])
         except _REQUEST_ERRORS as e:
-            self.log.error("Failed to fetch switch data: %s", e)
+            detail = mask_log_fields(str(e), self.nd.module.params, getattr(e, "response_payload", None))
+            self.log.error("Failed to fetch switch data: %s", detail)
             return None
 
     def _trigger_rediscovery(self, serial_numbers: list[str]) -> None:
@@ -1382,7 +1392,8 @@ class SwitchWaitUtils:
                 data=payload,
             )
         except _REQUEST_ERRORS as e:
-            self.log.warning("Failed to trigger rediscovery: %s", e)
+            detail = mask_log_fields(str(e), self.nd.module.params, getattr(e, "response_payload", None))
+            self.log.warning("Failed to trigger rediscovery: %s", detail)
 
     def _get_discovery_status(
         self,
@@ -1408,7 +1419,8 @@ class SwitchWaitUtils:
                     return switch
             return None
         except _REQUEST_ERRORS as e:
-            self.log.debug("Discovery status check failed: %s", e)
+            detail = mask_log_fields(str(e), self.nd.module.params, getattr(e, "response_payload", None))
+            self.log.debug("Discovery status check failed: %s", detail)
             return None
 
     def _is_greenfield_debug_enabled(self) -> bool:
@@ -1431,5 +1443,6 @@ class SwitchWaitUtils:
             self.log.debug("Greenfield debug flag enabled: %s", greenfield_debug_enabled)
             return greenfield_debug_enabled
         except _REQUEST_ERRORS as e:
-            self.log.debug("Failed to get greenfield debug flag: %s", e)
+            detail = mask_log_fields(str(e), self.nd.module.params, getattr(e, "response_payload", None))
+            self.log.debug("Failed to get greenfield debug flag: %s", detail)
             return False

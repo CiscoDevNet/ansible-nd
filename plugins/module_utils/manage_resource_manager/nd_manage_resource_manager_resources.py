@@ -34,6 +34,8 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manag
 )
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_fabrics import EpManageFabricsGet
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDModuleError
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import log_masked_exception
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_switches.switch_data_models import (
     SwitchDataModel,
 )
@@ -961,14 +963,15 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
             entity_name = resp_item.get("entityName") if isinstance(resp_item, dict) else resp_item.entity_name
             status = resp_item.get("status") if isinstance(resp_item, dict) else resp_item.status
             message = resp_item.get("message") if isinstance(resp_item, dict) else resp_item.message
+            safe_item = mask_log_fields({"entity_name": entity_name, "status": status, "message": message}, resp_item)
 
             # Log each response item for debugging
             self.log.debug(
                 "_validate_batch_create_response_for_failures: response_item[%s] entity_name=%s, status=%s, message=%s",
                 idx,
-                entity_name,
-                status,
-                message,
+                safe_item["entity_name"],
+                safe_item["status"],
+                safe_item["message"],
             )
 
             # Check if status indicates failure (if status is present and not success-like)
@@ -979,17 +982,17 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
                     failed_items.append(
                         {
                             "index": idx,
-                            "entity_name": entity_name or "unknown",
-                            "status": status,
-                            "message": message or "no details provided",
+                            "entity_name": safe_item["entity_name"] or "unknown",
+                            "status": safe_item["status"],
+                            "message": safe_item["message"] or "no details provided",
                         }
                     )
                     self.log.error(
                         "_validate_batch_create_response_for_failures: response_item[%s] has failure status: entity_name=%s, status=%s, message=%s",
                         idx,
-                        entity_name,
-                        status,
-                        message,
+                        safe_item["entity_name"],
+                        safe_item["status"],
+                        safe_item["message"],
                     )
 
         if failed_items:
@@ -997,7 +1000,7 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
                 f"  [{item['index']}] entity_name={item['entity_name']}: status={item['status']}, message={item['message']}" for item in failed_items
             )
             failed_msg = f"Partial success in batch create: {len(failed_items)} out of {pending_count} resource(s) failed:\n{failed_details}"
-            self.log.error("_validate_batch_create_response_for_failures: %s", failed_msg)
+            self.log.error("_validate_batch_create_response_for_failures: %s", mask_log_fields(failed_msg, batch_response.resources))
             raise ValueError(failed_msg)
 
         self.log.info(
@@ -1041,15 +1044,25 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
             message = resp_item.get("message") if isinstance(resp_item, dict) else resp_item.message
             entity_name = resp_item.get("entityName") if isinstance(resp_item, dict) else getattr(resp_item, "entity_name", None)
             pool_name = resp_item.get("poolName") if isinstance(resp_item, dict) else getattr(resp_item, "pool_name", None)
+            safe_item = mask_log_fields(
+                {
+                    "resource_value": resource_value,
+                    "entity_name": entity_name,
+                    "pool_name": pool_name,
+                    "status": status,
+                    "message": message,
+                },
+                resp_item,
+            )
 
             self.log.debug(
                 "_validate_remove_response_for_failures: response_item[%s] resource_value=%s, entity_name=%s, pool_name=%s, status=%s, message=%s",
                 idx,
-                resource_value,
-                entity_name,
-                pool_name,
-                status,
-                message,
+                safe_item["resource_value"],
+                safe_item["entity_name"],
+                safe_item["pool_name"],
+                safe_item["status"],
+                safe_item["message"],
             )
 
             if status:
@@ -1058,22 +1071,22 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
                     failed_items.append(
                         {
                             "index": idx,
-                            "resource_value": resource_value or "unknown",
-                            "entity_name": entity_name or "unknown",
-                            "pool_name": pool_name or "unknown",
-                            "status": status,
-                            "message": message or "no details provided",
+                            "resource_value": safe_item["resource_value"] or "unknown",
+                            "entity_name": safe_item["entity_name"] or "unknown",
+                            "pool_name": safe_item["pool_name"] or "unknown",
+                            "status": safe_item["status"],
+                            "message": safe_item["message"] or "no details provided",
                         }
                     )
                     self.log.error(
                         "_validate_remove_response_for_failures: response_item[%s] has failure status: resource_value=%s, entity_name=%s,"
                         " pool_name=%s, status=%s, message=%s",
                         idx,
-                        resource_value,
-                        entity_name,
-                        pool_name,
-                        status,
-                        message,
+                        safe_item["resource_value"],
+                        safe_item["entity_name"],
+                        safe_item["pool_name"],
+                        safe_item["status"],
+                        safe_item["message"],
                     )
 
         if failed_items:
@@ -1081,7 +1094,7 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
                 f"  [{item['index']}] resource_value={item['resource_value']}: status={item['status']}, message={item['message']}" for item in failed_items
             )
             failed_msg = f"Partial success in batch delete: {len(failed_items)} out of {pending_count} resource(s) failed:\n{failed_details}"
-            self.log.error("_validate_remove_response_for_failures: %s", failed_msg)
+            self.log.error("_validate_remove_response_for_failures: %s", mask_log_fields(failed_msg, remove_response.resources))
             raise ValueError(failed_msg)
 
         self.log.info(
@@ -1218,11 +1231,11 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
             try:
                 remove_resp_data = self.nd.request(remove_ep.path, remove_ep.verb, data=remove_req.to_payload())
             except Exception:
-                self.log.exception(
-                    "manage_merged: Update delete API call failed after %.3f second(s) (path=%s, resource_count=%s)",
-                    time.monotonic() - api_start,
-                    remove_ep.path,
-                    len(update_resource_ids),
+                log_masked_exception(
+                    self.log,
+                    "manage_merged: Update delete API call failed after %.3f second(s) (path=%s, resource_count=%s)"
+                    % (time.monotonic() - api_start, remove_ep.path, len(update_resource_ids)),
+                    self.nd.module.params,
                 )
                 raise ValueError(
                     f"manage_merged: Update delete API call failed {time.monotonic() - api_start:.3f} second(s) "
@@ -1273,11 +1286,11 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
         try:
             resp_data = self.nd.request(create_ep.path, create_ep.verb, data=batch.to_payload())
         except Exception:
-            self.log.exception(
-                "manage_merged: Batch create API call failed after %.3f second(s) (path=%s, resource_count=%s)",
-                time.monotonic() - api_start,
-                create_ep.path,
-                len(pending_payloads),
+            log_masked_exception(
+                self.log,
+                "manage_merged: Batch create API call failed after %.3f second(s) (path=%s, resource_count=%s)"
+                % (time.monotonic() - api_start, create_ep.path, len(pending_payloads)),
+                self.nd.module.params,
             )
             raise ValueError(
                 f"manage_merged: Batch create API call failed {time.monotonic() - api_start:.3f} second(s)"
@@ -1470,11 +1483,11 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
         try:
             resp_data = self.nd.request(ep.path, ep.verb, data=remove_req.to_payload())
         except Exception:
-            self.log.exception(
-                "manage_deleted: Delete API call failed after %.3f second(s) (path=%s, resource_count=%s)",
-                time.monotonic() - api_start,
-                ep.path,
-                len(resource_ids),
+            log_masked_exception(
+                self.log,
+                "manage_deleted: Delete API call failed after %.3f second(s) (path=%s, resource_count=%s)"
+                % (time.monotonic() - api_start, ep.path, len(resource_ids)),
+                self.nd.module.params,
             )
             raise ValueError(
                 f"manage_deleted: Delete API call failed {time.monotonic() - api_start:.3f} second(s) (path={ep.path}, resource_count={len(resource_ids)})"

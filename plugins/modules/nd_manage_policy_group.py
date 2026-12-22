@@ -550,11 +550,12 @@ import logging
 from copy import deepcopy
 from typing import ClassVar
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import (
     NDStateMachineError,
 )
-from ansible_collections.cisco.nd.plugins.module_utils.common.log import Log
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     PrivateAttr,
     require_pydantic,
@@ -1355,7 +1356,7 @@ def _handle_gathered_state(orchestrator, config, log):
             model = PolicyGroupGathered.from_api_policy_group(group)
             gathered.append(model.to_gathered_config())
         except Exception as exc:
-            log.warning("Failed to parse policy group %s for gathered output: %s", pid, exc)
+            log.warning("Failed to parse policy group %s for gathered output: %s", pid, mask_log_fields(str(exc), group))
 
     log.info("Gathered %d unique policy groups", len(gathered))
     return gathered
@@ -1673,12 +1674,8 @@ def main():
     require_pydantic(module)
 
     # Initialize logging
-    try:
-        log_config = Log()
-        log_config.commit()
-        log = logging.getLogger("nd.nd_manage_policy_group")
-    except ValueError as error:
-        module.fail_json(msg=str(error))
+    setup_logging(module)
+    log = logging.getLogger("nd.nd_manage_policy_group")
 
     state = module.params.get("state")
     config = module.params.get("config") or []
@@ -2105,9 +2102,9 @@ def main():
         import traceback
 
         tb_str = traceback.format_exc()
-        log.error("Unexpected error during module execution: %s", str(e))
+        log.error("Unexpected error during module execution: %s", mask_log_fields(str(e), module.params))
         log.error("Error type: %s", e.__class__.__name__)
-        log.error("Traceback:\n%s", tb_str)
+        log.error("Traceback:\n%s", mask_log_fields(tb_str, module.params))
 
         fail_kwargs = _group_failure_result(
             orchestrator,

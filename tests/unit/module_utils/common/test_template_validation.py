@@ -76,6 +76,19 @@ class ListLogger:
         self.error_msgs.append(msg % args if args else msg)
 
 
+def test_template_validation_masks_secret_values_in_log_without_changing_errors():
+    logger = ListLogger()
+    inputs = {"bgpPassword": "invalidSecret"}
+    params = [{"name": "bgpPassword", "parameterType": "integer", "optional": True}]
+
+    errors = validate_template_inputs("example", inputs, params, logger=logger)
+
+    assert "invalidSecret" in errors[0]
+    assert "invalidSecret" not in str(logger.warning_msgs)
+    assert "********" in str(logger.warning_msgs)
+    assert inputs == {"bgpPassword": "invalidSecret"}
+
+
 class FakeEndpoint:
     """Endpoint stand-in exposing ``template_name``, ``path``, ``verb`` and
     ``endpoint_params``.

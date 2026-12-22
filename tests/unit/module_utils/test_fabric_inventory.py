@@ -25,6 +25,9 @@ class FailJsonError(RuntimeError):
 class FakeModule:
     """Small AnsibleModule stand-in for unit tests."""
 
+    def __init__(self):
+        self.params = {}
+
     def fail_json(self, **kwargs):
         raise FailJsonError(kwargs.get("msg", "fail_json called"))
 

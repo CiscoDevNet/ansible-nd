@@ -49,6 +49,7 @@ import logging
 from typing import Any, Optional
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.exceptions import NDModuleError
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 
 # nd_argument_spec is re-exported for backward compatibility: this file previously defined its own copy and nd_manage_switches imports it from here.
@@ -268,7 +269,7 @@ class NDModule:
             msg += f"path: {path}"
             if data:
                 rest_send.payload = data
-                msg += f", data: {data}"
+                msg += f", data: {mask_log_fields(data)}"
             self.log.debug(msg)
             rest_send.commit()
         except (TypeError, ValueError) as error:

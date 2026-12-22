@@ -6,13 +6,45 @@ from __future__ import absolute_import, division, print_function
 
 import json
 import logging
+import traceback
 from enum import Enum
 from logging.config import dictConfig
 from os import environ
 from typing import TYPE_CHECKING, Optional
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_error, mask_log_fields
+
 if TYPE_CHECKING:
     from ansible.module_utils.basic import AnsibleModule
+
+
+def log_masked_exception(logger: logging.Logger, message: str, data) -> None:
+    """Log the active traceback without registered secret values from data."""
+    logger.error("%s", mask_log_error(f"{message}\n{traceback.format_exc()}", data))
+
+
+class SecretLogFilter(logging.Filter):
+    """Redact recognized secrets before collection log records reach a handler."""
+
+    def __init__(self, secret_sources=None):
+        super().__init__()
+        self.secret_sources = secret_sources
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not (record.name == "nd" or record.name.startswith(("nd.", "ansible_collections.cisco.nd."))):
+            return True
+        args = list(record.args) if isinstance(record.args, tuple) else record.args
+        sources = (self.secret_sources, record.msg, args)
+        record.msg = mask_log_fields(record.getMessage(), *sources)
+        record.args = ()
+        if record.exc_info:
+            record.exc_text = mask_log_fields(logging.Formatter().formatException(record.exc_info), *sources)
+            record.exc_info = None
+        elif record.exc_text:
+            record.exc_text = mask_log_fields(record.exc_text, *sources)
+        if record.stack_info:
+            record.stack_info = mask_log_fields(record.stack_info, *sources)
+        return True
 
 
 class ValidLogHandlers(str, Enum):
@@ -219,6 +251,7 @@ class Log:
 
         self._config: Optional[str] = environ.get("ND_LOGGING_CONFIG", None)
         self._develop: bool = False
+        self._secret_sources = None
         if config is not None:
             self.config = config
         self.develop = develop
@@ -281,6 +314,14 @@ class Log:
             msg += f"Unable to configure logging from {self.config}. "
             msg += f"Error detail: {error}"
             raise ValueError(msg) from error
+        loggers = [logging.getLogger()]
+        loggers.extend(logger for logger in logging.root.manager.loggerDict.values() if isinstance(logger, logging.Logger))
+        handlers = {handler for logger in loggers for handler in logger.handlers}
+        for handler in handlers:
+            for existing_filter in handler.filters[:]:
+                if isinstance(existing_filter, SecretLogFilter):
+                    handler.removeFilter(existing_filter)
+            handler.addFilter(SecretLogFilter(self._secret_sources))
 
     def _validate_logging_config(self, logging_config: dict) -> None:
         """
@@ -437,6 +478,8 @@ def setup_logging(module: "AnsibleModule", develop: bool = False, config: Option
     -   If `config` is provided it overrides the `ND_LOGGING_CONFIG` environment
         variable.  Pass `None` (the default) to rely solely on the environment
         variable.
+    -   Configured handlers mask registered secret fields and values from module
+        parameters in collection log messages and tracebacks.
 
     ## Usage
 
@@ -462,6 +505,7 @@ def setup_logging(module: "AnsibleModule", develop: bool = False, config: Option
     """
     try:
         log = Log(develop=develop)
+        log._secret_sources = module.params
         if config is not None:
             log.config = config
         log.commit()

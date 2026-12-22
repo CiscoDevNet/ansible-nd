@@ -9,7 +9,72 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
+from ansible.module_utils import basic as ansible_basic
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import SecretLogFilter
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.utils import has_removals, issubset, prune_to_spec
+
+
+@pytest.mark.parametrize(
+    ("checker", "callback_is_masked"),
+    [
+        ("ansible_collections.cisco.nd.plugins.module_utils.utils", False),
+        ("ansible_collections.cisco.nd.plugins.module_utils.manage_switches.utils", True),
+    ],
+)
+def test_api_error_logging_masks_structured_secrets(checker, callback_is_masked, caplog):
+    import importlib
+    import logging
+
+    checker_class = importlib.import_module(checker).ApiDataChecker
+    data = {"error": {"code": 400, "message": "failed for controllerSecret", "password": "controllerSecret", "name": "leaf"}}
+    calls = []
+    caplog.handler.addFilter(SecretLogFilter(data))
+    with caplog.at_level(logging.DEBUG):
+        checker_class.check(data, "discover", logging.getLogger("nd.test_api_error"), lambda **kwargs: calls.append(kwargs))
+    assert "controllerSecret" not in caplog.text
+    assert "leaf" in caplog.text
+    assert ("controllerSecret" not in calls[0]["msg"]) is callback_is_masked
+    assert ("********" in calls[0]["msg"]) is callback_is_masked
+    assert data["error"]["password"] == "controllerSecret"
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_module_masks_invocation_and_output_without_changing_request(monkeypatch, capsys, fail):
+    cli = "username alice secret 5 mySecret\nfeature bgp"
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": {"config": {"extra_config": cli}}}).encode())
+    logs = []
+    monkeypatch.setattr(ansible_basic.AnsibleModule, "log", lambda self, msg, **kwargs: logs.append(msg))
+    module = SecretAwareAnsibleModule(argument_spec={"config": {"type": "dict"}}, supports_check_mode=True)
+    assert module.params["config"]["extra_config"] == cli
+    assert "mySecret" not in str(logs)
+
+    with pytest.raises(SystemExit):
+        if fail:
+            module.fail_json(msg="error mySecret", data={"ospfAuthenticationKey": "controllerSecret"})
+        else:
+            module.exit_json(data={"ospfAuthenticationKey": "controllerSecret", "extraConfig": cli})
+
+    output = capsys.readouterr().out
+    assert "mySecret" not in output
+    assert "controllerSecret" not in output
+    assert "feature bgp" in output
+
+
+def test_module_masks_invocation_when_argument_validation_fails(monkeypatch, capsys):
+    args = {"config": {"extra_config": "username alice password 7 mySecret"}, "count": "invalid"}
+    monkeypatch.setattr(ansible_basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode())
+
+    with pytest.raises(SystemExit):
+        SecretAwareAnsibleModule(argument_spec={"config": {"type": "dict"}, "count": {"type": "int"}})
+
+    output = capsys.readouterr().out
+    assert "mySecret" not in output
+    assert "failed" in output
 
 
 class TestPruneToSpec:

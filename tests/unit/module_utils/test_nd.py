@@ -7,10 +7,30 @@
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+import json
 
 import pytest
 
 from ansible_collections.cisco.nd.plugins.module_utils.nd import NDModule
+
+
+def test_request_transport_failure_masks_wire_secret_without_modifying_request(monkeypatch):
+    connection = MagicMock()
+    connection.send_request.side_effect = RuntimeError("controller echoed encoded-secret")
+    monkeypatch.setattr("ansible_collections.cisco.nd.plugins.module_utils.nd.Connection", lambda socket_path: connection)
+    module = SimpleNamespace(_socket_path="/tmp/ansible-connection", _debug=False, params={})
+    instance = NDModule(module)
+    def fail_json(**kwargs):
+        raise ValueError(kwargs["msg"])
+
+    instance.fail_json = fail_json
+    payload = {"password": "encoded-secret", "name": "leaf"}
+
+    with pytest.raises(ValueError) as error:
+        instance.request("/api/test", method="POST", data=payload)
+
+    assert str(error.value) == "Unable to parse error output as JSON. Raw error message: controller echoed ********"
+    assert json.loads(connection.send_request.call_args.args[2]) == payload
 
 
 @pytest.mark.parametrize("status", [200, 207])

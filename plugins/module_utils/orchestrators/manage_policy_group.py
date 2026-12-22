@@ -21,6 +21,8 @@ import logging
 from copy import deepcopy
 from typing import TYPE_CHECKING, ClassVar
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
+
 log = logging.getLogger("nd.PolicyGroupOrchestrator")
 
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
@@ -959,7 +961,12 @@ class PolicyGroupOrchestrator(NDBaseOrchestrator[PolicyGroupCreate]):
                 return False
             return cls._direct_update_intent(current_payload) == cls._direct_update_intent(desired_payload)
         except Exception as exc:  # noqa: BLE001
-            log.debug("Could not prove direct update equality for %s (%s: %s); retaining PUT.", policy_group_id, type(exc).__name__, exc)
+            log.debug(
+                "Could not prove direct update equality for %s (%s: %s); retaining PUT.",
+                policy_group_id,
+                type(exc).__name__,
+                mask_log_fields(str(exc), current_group, desired_payload),
+            )
             return False
 
     @classmethod
@@ -1016,7 +1023,7 @@ class PolicyGroupOrchestrator(NDBaseOrchestrator[PolicyGroupCreate]):
                 "_get_current_policy_group: GET for %s failed (%s: %s) — using desired payload as the only update request",
                 policy_group_id,
                 type(exc).__name__,
-                exc,
+                mask_log_fields(str(exc), self.rest_send.params, getattr(exc, "response_payload", None)),
             )
             return {}
 
@@ -1037,7 +1044,7 @@ class PolicyGroupOrchestrator(NDBaseOrchestrator[PolicyGroupCreate]):
             log.debug(
                 "Could not normalize current policy group for split update detection (%s: %s); using single PUT.",
                 type(exc).__name__,
-                exc,
+                mask_log_fields(str(exc), current_group, desired_payload),
             )
             return [desired_payload]
         current_switch_ids = cls._extract_switch_ids(current_payload)
@@ -1194,7 +1201,7 @@ class PolicyGroupOrchestrator(NDBaseOrchestrator[PolicyGroupCreate]):
             # Step 1: Attempt markDelete for all policy groups
             log.debug("delete_bulk: Step 1 - markDelete for policy_ids=%s", policy_ids)
             mark_result = self._mark_delete(policy_ids)
-            log.debug("delete_bulk: markDelete response=%s", mark_result)
+            log.debug("delete_bulk: markDelete response=%s", mask_log_fields(mark_result, self.rest_send.params))
             # Classify the whole batch before accepting a success or using any
             # response ID in a DELETE path. Identical echoes are harmless;
             # conflicting/malformed outcomes cannot confirm that ID's removal.
@@ -1214,7 +1221,7 @@ class PolicyGroupOrchestrator(NDBaseOrchestrator[PolicyGroupCreate]):
                 # fallback is visible even when the fallback ultimately succeeds.
                 log.warning(
                     "delete_bulk: markDelete reported failures (will retry via direct DELETE): %s",
-                    "; ".join(mark_failure_messages),
+                    mask_log_fields("; ".join(mark_failure_messages), self.rest_send.params, mark_result),
                 )
 
             log.debug(
@@ -1400,11 +1407,15 @@ class PolicyGroupOrchestrator(NDBaseOrchestrator[PolicyGroupCreate]):
                 "switchActions/deploy: %d/%d switch(es) returned notExecuted (controller considers them already in-sync): %s",
                 len(not_executed),
                 len(per_switch),
-                not_executed,
+                mask_log_fields(not_executed, result, self.rest_send.params),
             )
 
         if failures:
-            raise Exception("switchActions/deploy reported {0} failed switch(es): {1}".format(len(failures), "; ".join(failures)))
+            raise Exception(
+                "switchActions/deploy reported {0} failed switch(es): {1}".format(
+                    len(failures), mask_log_fields("; ".join(failures), result, self.rest_send.params)
+                )
+            )
 
         return result
 

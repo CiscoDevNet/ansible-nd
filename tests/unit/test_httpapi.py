@@ -5,6 +5,7 @@
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
 from http.client import HTTPMessage
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -39,6 +40,140 @@ def test_send_request_preserves_persistent_command_timeout(connected):
     assert not any(call.args and call.args[0] == "persistent_command_timeout" for call in connection.set_option.call_args_list)
 
 
+def test_httpapi_masks_logged_request_but_sends_original():
+    connection = MagicMock()
+    connection._connected = True
+    options = {"host": "https://nd.example", "session_key": None, "remote_user": "admin"}
+    connection.get_option.side_effect = options.get
+    connection.set_option.side_effect = options.__setitem__
+    connection.send.return_value = (None, '{"ok": true}')
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+    httpapi.params = {}
+    payload = json.dumps(
+        {
+            "vrfTemplateConfig": json.dumps({"bgpPassword": "aabbccdd"}),
+            "name": "BLUE",
+            "extraConfig": "username alice password 7 cliSecret\nfeature bgp",
+            "md5AuthenticationKey": "networkSecret",
+        }
+    )
+
+    httpapi.send_request("POST", "/api/v1/test", payload)
+
+    assert connection.send.call_args.args[1] == payload
+    messages = " ".join(str(call) for call in connection.queue_message.call_args_list)
+    assert "aabbccdd" not in messages
+    assert "cliSecret" not in messages
+    assert "networkSecret" not in messages
+    assert "********" in messages
+    assert "BLUE" in messages
+    assert "feature bgp" in messages
+
+
+def test_httpapi_masks_request_secret_in_connection_errors():
+    connection = MagicMock()
+    connection._connected = True
+    options = {"host": "https://nd.example", "session_key": None, "remote_user": "admin"}
+    connection.get_option.side_effect = options.get
+    connection.set_option.side_effect = options.__setitem__
+    connection.send.side_effect = ConnectionError("request failed for aabbccdd")
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+    httpapi.params = {}
+
+    with pytest.raises(ConnectionError) as error:
+        httpapi.send_request("POST", "/api/v1/test", '{"bgpPassword":"aabbccdd"}')
+
+    assert "aabbccdd" not in str(error.value)
+    assert "aabbccdd" not in str(connection.queue_message.call_args_list)
+
+
+def test_httpapi_masks_session_and_header_secrets_in_error_and_log():
+    connection = MagicMock()
+    connection._connected = True
+    connection._auth = {"Authorization": "Bearer bearer-secret", "Cookie": "AuthCookie=bearer-secret"}
+    options = {"host": "https://nd.example", "session_key": {"X-Nd-Apikey": "api-secret"}, "remote_user": "admin"}
+    connection.get_option.side_effect = options.get
+    connection.set_option.side_effect = options.__setitem__
+    connection.send.side_effect = ConnectionError("api-secret bearer-secret")
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+    httpapi.params = {}
+    headers = {"Authorization": "Bearer bearer-secret", "X-Nd-Apikey": "api-secret"}
+
+    with pytest.raises(ConnectionError) as error:
+        httpapi._send_nd_request("GET", "/api/test", headers)
+
+    assert "api-secret" not in str(error.value)
+    assert "bearer-secret" not in str(error.value)
+    assert "api-secret" not in str(connection.queue_message.call_args_list)
+    assert "bearer-secret" not in str(connection.queue_message.call_args_list)
+    assert connection.send.call_args.kwargs["headers"] == headers
+
+
+def test_httpapi_masks_secret_in_preformatted_connection_error():
+    connection = MagicMock()
+    connection._connected = True
+    connection._auth = None
+    connection.get_option.side_effect = {"host": "https://nd.example", "remote_user": "admin"}.get
+    connection.send.side_effect = ConnectionError("response {'token': 'returned-secret'}")
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+    httpapi.params = {}
+
+    with pytest.raises(ConnectionError) as error:
+        httpapi.send_request("GET", "/api/test")
+
+    assert "returned-secret" not in str(error.value)
+    assert "returned-secret" not in str(connection.queue_message.call_args_list)
+
+
+def test_httpapi_multipart_does_not_log_raw_fields(tmp_path, monkeypatch):
+    from ansible_collections.cisco.nd.plugins.httpapi import nd as httpapi_module
+
+    connection = MagicMock()
+    connection._auth = None
+    connection.get_option.side_effect = {"session_key": None}.get
+    connection.send.return_value = (None, None)
+    httpapi = HttpApi(connection)
+    httpapi._verify_response = MagicMock(return_value={"status": 200})
+    encoder = MagicMock()
+    encoder.content_type = "multipart/form-data"
+    encoder.to_string.return_value = b"original-body"
+    encoder_class = MagicMock(return_value=encoder)
+    monkeypatch.setattr(httpapi_module, "HAS_MULTIPART_ENCODER", True)
+    monkeypatch.setattr(httpapi_module, "MultipartEncoder", encoder_class, raising=False)
+    upload = tmp_path / "file.json"
+    upload.write_text("test", encoding="utf-8")
+    data = {"password": "multipart-secret", "name": "upload"}
+
+    httpapi.send_file_request("POST", "/upload", str(upload), data=data, file_key="importfile")
+
+    assert json.loads(encoder_class.call_args.kwargs["fields"]["spec"])["password"] == "multipart-secret"
+    assert connection.send.call_args.args[1] == b"original-body"
+    assert "multipart-secret" not in str(connection.queue_message.call_args_list)
+
+
+def test_login_masks_password_in_fallback_and_failure_logs():
+    connection = MagicMock()
+    connection._auth = None
+    options = {"host": "https://nd.example", "remote_user": "admin", "password": "loginSecret"}
+    connection.get_option.side_effect = options.get
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+    httpapi.params = {}
+    httpapi._attempt_login = MagicMock(side_effect=RuntimeError("controller echoed loginSecret"))
+
+    with pytest.raises(ConnectionError) as error:
+        httpapi.login("admin", "loginSecret")
+
+    assert "loginSecret" not in str(connection.queue_message.call_args_list)
+    assert "loginSecret" not in str(error.value)
+    assert "********" in str(connection.queue_message.call_args_list)
+
+
+@pytest.mark.parametrize("legacy_first", [False, True])
 @pytest.mark.parametrize(
     ("response", "build_version", "product_version"),
     (
@@ -47,7 +182,6 @@ def test_send_request_preserves_persistent_command_timeout(connected):
         ({"RETURN_CODE": 200, "body": {}}, None, None),
     ),
 )
-@pytest.mark.parametrize("legacy_first", [False, True])
 def test_nd_versions_are_cached_independently_of_legacy_version(response, build_version, product_version, legacy_first):
     httpapi = HttpApi(MagicMock())
     httpapi._send_nd_request = MagicMock(return_value=response)

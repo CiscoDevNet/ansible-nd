@@ -17,6 +17,7 @@ from ansible.module_utils.basic import json
 from ansible.module_utils.connection import Connection
 from ansible.module_utils.six.moves.urllib.parse import urlencode
 from ansible_collections.cisco.nd.plugins.module_utils.constants import ALLOWED_STATES_TO_APPEND_SENT_AND_PROPOSED
+from ansible_collections.cisco.nd.plugins.module_utils.common.secrets import mask_log_fields
 
 # nd_argument_spec is re-exported for backward compatibility: it was originally defined in this file and existing modules import it from here.
 # New code should import it from nd_argument_specs directly (see issue #384).
@@ -215,7 +216,7 @@ class NDModule(object):
             except Exception:
                 error_obj = dict(error=dict(code=-1, message="Unable to parse error output as JSON. Raw error message: {0}".format(e), exception=to_text(e)))
                 pass
-            self.fail_json(msg=error_obj["error"]["message"])
+            self.fail_json(msg=mask_log_fields(error_obj["error"]["message"], data, self.params))
 
         self.response = info.get("msg")
         self.status = info.get("status", -1)

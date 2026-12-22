@@ -346,8 +346,8 @@ msg:
 
 import logging
 
-from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.cisco.nd.plugins.module_utils.common.log import setup_logging
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule as AnsibleModule
+from ansible_collections.cisco.nd.plugins.module_utils.common.log import log_masked_exception, setup_logging
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import require_pydantic
 from ansible_collections.cisco.nd.plugins.module_utils.models.fabric_update_group.fabric_update_group import FabricUpdateGroupModel
 from ansible_collections.cisco.nd.plugins.module_utils.module_failure import fail_from_exception
@@ -487,7 +487,7 @@ def main():
             module_log.debug("auto_assign end")
             module.exit_json(**output.format())
         except Exception as e:
-            module_log.exception("Unhandled exception during auto_assign")
+            log_masked_exception(module_log, "Unhandled exception during auto_assign", module.params)
             module.fail_json(msg=f"Module execution failed: {str(e)}", **output.format())
         return
 

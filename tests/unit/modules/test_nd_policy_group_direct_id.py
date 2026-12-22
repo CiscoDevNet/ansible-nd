@@ -178,7 +178,7 @@ def invoke(monkeypatch):
 
     monkeypatch.setattr(nd_manage_policy_group, "Sender", Sender)
     monkeypatch.setattr(nd_state_machine, "Sender", Sender)
-    monkeypatch.setattr(nd_manage_policy_group, "Log", lambda: SimpleNamespace(commit=lambda: None))
+    monkeypatch.setattr(nd_manage_policy_group, "setup_logging", lambda module: None)
 
     def run(controller, entries=None, *, state="merged", deploy=False, check_mode=False, output_level="normal"):
         active["controller"] = controller
