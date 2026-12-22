@@ -18,12 +18,14 @@
   register: err_auto_assign_with_config
   ignore_errors: true
 
-- name: "AUTO-ASSIGN ERROR: auto_assign with state deleted is rejected"
+# gathered is used because replaced/overridden/deleted require config, so the argument spec would
+# reject them before the module's auto_assign state check runs.
+- name: "AUTO-ASSIGN ERROR: auto_assign with a state other than merged is rejected"
   cisco.nd.nd_fabric_update_group:
     output_level: "{{ nd_info.output_level }}"
     fabric_name: "{{ test_fabric_name }}"
     auto_assign: roleBased
-    state: deleted
+    state: gathered
   register: err_auto_assign_bad_state
   ignore_errors: true
 
