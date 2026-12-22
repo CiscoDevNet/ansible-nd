@@ -731,7 +731,7 @@
           tenant_dhcp: false  # DIfferent from default  to false
           nxapi: false  # DIfferent from default  to false
           nxapi_https_port: 443
-          nxapi_http: true  # DIfferent from default  to true
+          nxapi_http: false  # DIfferent from default  to false
           nxapi_http_port: 80
           snmp_trap: false  # DIfferent from default  to false
           anycast_border_gateway_advertise_physical_ip: true  # DIfferent from default  to true
@@ -823,7 +823,7 @@
           tenant_dhcp: false  # DIfferent from default  to false
           nxapi: false  # DIfferent from default  to false
           nxapi_https_port: 443
-          nxapi_http: true  # DIfferent from default  to true
+          nxapi_http: false  # DIfferent from default  to false
           nxapi_http_port: 80
           snmp_trap: false  # DIfferent from default  to false
           anycast_border_gateway_advertise_physical_ip: true  # DIfferent from default  to true
@@ -1095,7 +1095,7 @@
   assert:
     that:
       - replaced_fabric_config.management.nxapi == true  # default is true
-      - replaced_fabric_config.management.nxapiHttp == false  # NDFC API default is true but Pydantic overrides default with false
+      - replaced_fabric_config.management.nxapiHttp == true  # default is true (was false in 2a)
       - replaced_fabric_config.management.nxapiHttpsPort == 443
       - replaced_fabric_config.management.nxapiHttpPort == 80
       - replaced_fabric_config.management.tenantDhcp == true
@@ -1251,7 +1251,7 @@
       - fabricMtu: 9000 → 9216 (default)
       - vpcAutoRecoveryTimer: 300 → 360 (default)
       - advertisePhysicalIp: true → false (default)
-      - nxapiHttp: true → false (default)
+      - nxapiHttp: false → true (default)
       - perVrfLoopbackAutoProvision: true → false (default)
       ============================================================
   tags: [test_replaced, test_replaced_validation]

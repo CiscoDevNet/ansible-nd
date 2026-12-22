@@ -478,7 +478,7 @@
           site_id: "65004"              # Different from default site_id
           bgp_as_mode: multiAS          # Different from default multiAS
           bgp_allow_as_in_num: 2        # Different from default 1
-          bgp_max_path: 8               # Different from default 4
+          bgp_max_path: 8               # Different from default 64
           auto_configure_ebgp_evpn_peering: true
           target_subnet_mask: 30
           anycast_gateway_mac: "2020.0000.00dd"  # Different from default MAC
@@ -922,12 +922,12 @@
     success_msg: "✓ BGP Allow AS In Num correctly standardized to 1"
   tags: [test_replaced, test_replaced_validation]
 
-- name: "VALIDATION 2: Verify BGP Max Path was standardized to 4"
+- name: "VALIDATION 2: Verify BGP Max Path was standardized to 64"
   assert:
     that:
-      - ebgp_replaced_fabric_config.management.bgpMaxPath == 4
-    fail_msg: "BGP Max Path validation failed. Expected: 4, Actual: {{ ebgp_replaced_fabric_config.management.bgpMaxPath }}"
-    success_msg: "✓ BGP Max Path correctly standardized to 4"
+      - ebgp_replaced_fabric_config.management.bgpMaxPath == 64
+    fail_msg: "BGP Max Path validation failed. Expected: 64, Actual: {{ ebgp_replaced_fabric_config.management.bgpMaxPath }}"
+    success_msg: "✓ BGP Max Path correctly standardized to 64"
   tags: [test_replaced, test_replaced_validation]
 
 # Feature Flag Validations
