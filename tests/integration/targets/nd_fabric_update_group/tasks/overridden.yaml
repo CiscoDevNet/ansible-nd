@@ -2,7 +2,7 @@
 # Overridden state tests for nd_fabric_update_group
 # Copyright: (c) 2026, Allen Robel (@allenrobel)
 
-# Create a second group so overridden has something to remove.
+# Ensure a second group exists so overridden has something to remove (merged.yaml normally created it already).
 - name: "OVERRIDDEN PRE: Add ansible_spine_group via merged"
   cisco.nd.nd_fabric_update_group:
     output_level: "{{ nd_info.output_level }}"

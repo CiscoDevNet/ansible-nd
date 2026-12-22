@@ -68,3 +68,31 @@
       - leaf_after.execution == "parallel"
       - leaf_after.contingency == "pause"
       - leaf_after.report_selection == "advanced"
+
+# --- MERGED CREATE SPINE ---
+# gathered.yaml runs next and expects both ansible_leaf_group and ansible_spine_group.
+
+- name: "MERGED CREATE SPINE: Create ansible_spine_group (check mode)"
+  cisco.nd.nd_fabric_update_group: &merge_spine
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ update_group_spine }}"
+    state: merged
+  check_mode: true
+  register: cm_merged_create_spine
+
+- name: "MERGED CREATE SPINE: Create ansible_spine_group (normal mode)"
+  cisco.nd.nd_fabric_update_group: *merge_spine
+  register: nm_merged_create_spine
+
+- name: "MERGED CREATE SPINE: Verify spine group creation"
+  vars:
+    spine_after: "{{ nm_merged_create_spine.after | selectattr('update_group_name', 'equalto', 'ansible_spine_group') | first }}"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_create_spine is changed
+      - nm_merged_create_spine is changed
+      - spine_after.execution == "parallel"
+      - spine_after.contingency == "continue"
+      - nm_merged_create_spine.after | selectattr('update_group_name', 'equalto', 'ansible_leaf_group') | list | length == 1
