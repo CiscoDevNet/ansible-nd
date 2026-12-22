@@ -44,6 +44,13 @@ vpc_pair_setup:
     switch_keep_alive_local_ip: "{{ test_switch_ip_peer1 }}"
     peer_switch_keep_alive_local_ip: "{{ test_switch_ip_peer2 }}"
 
+# iBGP/eBGP VXLAN fabrics reject vpc_pair_details; the module requires peer IDs only with
+# use_virtual_peer_link false. Selected in tasks/main.yaml by the fabric type.
+vpc_pair_setup_no_details:
+  peer1_switch_id: "{{ test_switch_ip_peer1 }}"
+  peer2_switch_id: "{{ test_switch_ip_peer2 }}"
+  use_virtual_peer_link: false
+
 # When false, the test run treats the vPC pair as pre-existing lab substrate: setup does not
 # create/modify the pair and teardown does not unpair it. Default true preserves the original
 # self-contained behavior (setup creates the pair, teardown unpairs it).
