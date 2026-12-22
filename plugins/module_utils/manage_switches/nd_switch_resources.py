@@ -381,7 +381,7 @@ class SwitchServiceContext:
             )
         except _REQUEST_ERRORS as e:
             msg = f"{spec.context}: {e}" if spec.context else str(e)
-            self.log.error("%s", mask_log_fields(msg, self.nd.module.params, spec.payload))
+            self.log.error("%s", mask_log_fields(msg, self.nd.module.params, spec.payload, getattr(e, "response_payload", None)))
             if spec.raise_on_failure:
                 raise SwitchOperationError(msg) from e
             self.fail_with_accepted_changes(msg)
@@ -389,7 +389,13 @@ class SwitchServiceContext:
         response = self.nd.rest_send.response_current
         result = self.nd.rest_send.result_current
         fail_callback = None if spec.raise_on_failure else self.fail_with_accepted_changes
-        ApiDataChecker.check(response.get("DATA", {}), spec.context, self.log, fail_callback)
+        ApiDataChecker.check(
+            response.get("DATA", {}),
+            spec.context,
+            self.log,
+            fail_callback,
+            secret_sources={"params": self.nd.module.params, "payload": spec.payload, "response": response},
+        )
 
         recorded_payload = mask_password(spec.payload)
         self.results.action = spec.action
@@ -660,6 +666,7 @@ class SwitchDiffEngine:
                     nd,
                     f"Configuration validation failed for config index {idx}: {error_detail}",
                 )
+                error_msg = mask_log_fields(error_msg, cfg, secret_sources)
                 log.error("%s", error_msg)
                 module = getattr(nd, "module", None)
                 if module is not None:
@@ -670,6 +677,7 @@ class SwitchDiffEngine:
                     nd,
                     f"Configuration validation failed for config index {idx}: {exc}",
                 )
+                error_msg = mask_log_fields(error_msg, cfg, secret_sources)
                 log.error("%s", error_msg)
                 module = getattr(nd, "module", None)
                 if module is not None:

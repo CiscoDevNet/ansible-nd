@@ -85,7 +85,7 @@ _SECRET_FIELD_ALIASES = {
 LOG_SECRET_FIELDS = frozenset(
     name
     for field in _SECRET_FIELD_NAMES
-    for name in (field, _SECRET_FIELD_ALIASES.get(field, _wire_name(field)), field.upper())
+    for name in (field, _wire_name(field), _SECRET_FIELD_ALIASES.get(field, field), field.upper())
 ) | frozenset({"Authorization", "Cookie", "X-Nd-Apikey"})
 
 _INLINE_SECRET = re.compile(

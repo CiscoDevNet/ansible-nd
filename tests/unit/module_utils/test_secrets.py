@@ -129,6 +129,7 @@ def test_shared_masking_covers_existing_secret_fields_and_aliases():
         "multisiteInterConnectBgpKey",
         "cloudSecKey",
         "user_password",
+        "userPassword",
         "authKey",
         "ebgpPassword",
         "defaultVrfEbgpNeighborPassword",

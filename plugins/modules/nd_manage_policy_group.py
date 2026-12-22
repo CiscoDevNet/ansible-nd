@@ -1356,7 +1356,7 @@ def _handle_gathered_state(orchestrator, config, log):
             model = PolicyGroupGathered.from_api_policy_group(group)
             gathered.append(model.to_gathered_config())
         except Exception as exc:
-            log.warning("Failed to parse policy group %s for gathered output: %s", pid, exc)
+            log.warning("Failed to parse policy group %s for gathered output: %s", pid, mask_log_fields(str(exc), group))
 
     log.info("Gathered %d unique policy groups", len(gathered))
     return gathered

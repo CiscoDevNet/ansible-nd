@@ -23,6 +23,8 @@ from __future__ import absolute_import, annotations, division, print_function
 
 __metaclass__ = type  # pylint: disable=invalid-name
 
+from unittest.mock import MagicMock
+
 import pytest
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.rest.protocols.response_validation import ResponseValidationStrategy, TerminalClientErrorPolicy
@@ -316,6 +318,25 @@ def test_response_handler_nd_00310():
 # =============================================================================
 # Test: ResponseHandler.commit() validation
 # =============================================================================
+
+
+def test_response_handler_masks_controller_secrets_in_log_without_changing_response():
+    response = {
+        "RETURN_CODE": 200,
+        "MESSAGE": "OK",
+        "DATA": {"extraConfig": "username alice password 7 cliSecret", "discoveryPassword": "controllerSecret"},
+    }
+    handler = ResponseHandler()
+    handler.log = MagicMock()
+    handler.response = response
+    handler.verb = HttpVerbEnum.GET
+
+    handler.commit()
+
+    assert "cliSecret" not in str(handler.log.mock_calls)
+    assert "controllerSecret" not in str(handler.log.mock_calls)
+    assert handler.response == response
+    assert response["DATA"]["discoveryPassword"] == "controllerSecret"
 
 
 def test_response_handler_nd_00400():

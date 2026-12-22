@@ -28,8 +28,10 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import Mock
 
 import pytest
+from ansible_collections.cisco.nd.plugins.module_utils.orchestrators import manage_policy_group as policy_group_module
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manage_fabrics_policy_group_actions import (
     EpManagePolicyGroupActionsMarkDeletePost,
 )
@@ -2260,6 +2262,25 @@ def test_manage_policy_group_orchestrator_00830() -> None:
 
     with pytest.raises(Exception, match="switchActions/deploy reported 1 failed switch.*SN1"):
         instance._switch_deploy(["SN1"])
+
+
+@pytest.mark.parametrize("status", ["notExecuted", "failed"])
+def test_switch_deploy_masks_controller_secret_in_diagnostics(monkeypatch, status):
+    log = Mock()
+    monkeypatch.setattr(policy_group_module, "log", log)
+    body = [{"switchId": "SN1", "status": status, "message": "failed for controllerSecret", "password": "controllerSecret"}]
+    instance = _make_orchestrator(_build_rest_send([_resp(body, method="POST")]))
+
+    if status == "failed":
+        with pytest.raises(Exception) as caught:
+            instance._switch_deploy(["SN1"])
+        assert "controllerSecret" not in str(caught.value)
+        assert "********" in str(caught.value)
+    else:
+        instance._switch_deploy(["SN1"])
+        assert "controllerSecret" not in str(log.warning.call_args)
+        assert "********" in str(log.warning.call_args)
+    assert body[0]["password"] == "controllerSecret"
 
 
 # =============================================================================

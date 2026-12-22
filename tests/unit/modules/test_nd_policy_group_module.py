@@ -651,6 +651,21 @@ def test_nd_policy_group_module_00250() -> None:
 # =============================================================================
 
 
+def test_gathered_masks_controller_secrets_in_parse_warning(monkeypatch):
+    group = {"policyId": "P1", "password": "controllerSecret"}
+    orch = FakeOrchestrator(query_all_result=[group])
+    log = ListLogger()
+
+    def reject_group(_group):
+        raise ValueError("Invalid group for controllerSecret")
+
+    monkeypatch.setattr(nd_manage_policy_group.PolicyGroupGathered, "from_api_policy_group", reject_group)
+    assert _handle_gathered_state(orch, config=[], log=log) == []
+    assert "controllerSecret" not in str(log.warning_msgs)
+    assert "********" in str(log.warning_msgs)
+    assert group["password"] == "controllerSecret"
+
+
 def test_nd_policy_group_module_00300() -> None:
     """
     # Summary

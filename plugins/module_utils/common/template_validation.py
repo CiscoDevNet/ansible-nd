@@ -452,7 +452,12 @@ def validate_template_inputs(
 
     if logger is not None:
         if errors:
-            logger.warning(f"Template input validation found {len(errors)} errors " f"for template '{template_name}': {errors}")
+            logger.warning(
+                "Template input validation found %s errors for template '%s': %s",
+                len(errors),
+                template_name,
+                mask_log_fields(errors, template_inputs, params),
+            )
         else:
             logger.debug(f"Template input validation passed for template '{template_name}'")
         logger.debug("EXIT: validate_template_inputs()")

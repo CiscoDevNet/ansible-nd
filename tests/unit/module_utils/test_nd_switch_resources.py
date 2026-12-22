@@ -757,6 +757,23 @@ def test_validate_configs_redacts_generic_validation_errors(monkeypatch, caplog)
     assert secret not in caplog.text
 
 
+def test_validate_configs_masks_config_secret_without_registered_module_values(monkeypatch):
+    secret = "SyntheticConfigSecret!"
+    config = {"seed_ip": "192.0.2.30", "password": secret}
+    logger = ListLogger()
+
+    def reject_config(*_args, **_kwargs):
+        raise ValueError(f"Custom validation rejected {secret}")
+
+    monkeypatch.setattr(SwitchConfigModel, "model_validate", reject_config)
+    with pytest.raises(ValueError) as caught:
+        SwitchDiffEngine.validate_configs(config, "merged", SimpleNamespace(), logger)
+
+    assert secret not in str(caught.value)
+    assert secret not in str(logger.messages)
+    assert config["password"] == secret
+
+
 def test_validate_configs_without_module_raises_sanitized_value_error():
     """Non-Ansible callers receive useful validation text without submitted values."""
     secret = "SyntheticStandaloneSecret!"

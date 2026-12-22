@@ -175,7 +175,8 @@ class Sender:
                 msg += f" during {self.verb.value} {self.path}"
                 self.log.error(msg)
                 raise ValueError(msg) from None
-            msg += f": {error}"
+            detail = mask_log_fields(str(error), self.payload, self.ansible_module.params, getattr(error, "response_payload", None))
+            msg += f": {detail}"
             self.log.error(msg)
             if detail != str(error):
                 raise ValueError(msg) from None

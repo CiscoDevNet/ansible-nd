@@ -318,7 +318,7 @@ class ResponseHandler:
         if getattr(self, "sensitive_response", False):
             msg += f"verb {self.verb}"
         else:
-            msg += f"response {self.response}, verb {self.verb}"
+            msg += f"response code {self.response.get('RETURN_CODE')}, verb {self.verb}"
         self.log.debug(msg)
         self._handle_response()
 

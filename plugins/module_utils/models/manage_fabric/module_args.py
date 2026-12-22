@@ -3,13 +3,13 @@
 
 from __future__ import annotations
 
-from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 
+from ansible_collections.cisco.nd.plugins.module_utils.common.secret_module import SecretAwareAnsibleModule
 from ansible_collections.cisco.nd.plugins.module_utils.models.base import _strip_none_values
 
 
-class FabricAnsibleModule(AnsibleModule):
+class FabricAnsibleModule(SecretAwareAnsibleModule):
     """Validate the public defaults and preserve supplied fabric input for Pydantic."""
 
     def __init__(self, *, sparse_config_spec: dict, **kwargs) -> None:

@@ -115,7 +115,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
 
         self.params = params
         msg = "ENTERED RestSend(): "
-        msg += "parameters withheld" if self.params.get("_sensitive_fabric_settings") else f"params: {self.params}"
+        msg += "parameters withheld" if self.params.get("_sensitive_fabric_settings") else f"params: {mask_log_fields(self.params)}"
         self.log.debug(msg)
 
         self._check_mode: bool = False
@@ -403,7 +403,7 @@ class RestSend:  # pylint: disable=too-many-public-methods
                 msg = f"{self.class_name}.{method_name}: "
                 msg += "Error building response/result. "
                 if not sensitive:
-                    msg += f"Error detail: {error}"
+                    msg += f"Error detail: {mask_log_fields(str(error), self.params, self.payload, self.response_current)}"
                 self.log.debug(msg)
                 raise ValueError(msg) from error
 

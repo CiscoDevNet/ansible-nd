@@ -705,6 +705,27 @@ def test_sender_registers_controller_password_for_ansible_no_log():
     assert sender.response["DATA"]["fabricData"]["bgpPassword"] == 11223344
 
 
+@pytest.mark.parametrize("error_type", [AnsibleConnectionError, RuntimeError])
+def test_sender_masks_connection_error_with_request_secrets(error_type):
+    module = MagicMock()
+    module.params = {"password": "moduleSecret"}
+    connection = MagicMock()
+    connection.send_request.side_effect = error_type("request echoed payloadSecret and moduleSecret")
+    sender = Sender(ansible_module=module, verb=HttpVerbEnum.POST, path="/test", payload={"bgpPassword": "payloadSecret"})
+    sender.log = MagicMock()
+
+    with patch("ansible_collections.cisco.nd.plugins.module_utils.rest.sender_nd.Connection", return_value=connection):
+        with pytest.raises(ValueError) as caught:
+            sender.commit()
+
+    assert "payloadSecret" not in str(caught.value)
+    assert "moduleSecret" not in str(caught.value)
+    assert caught.value.__suppress_context__
+    assert "payloadSecret" not in str(sender.log.mock_calls)
+    assert "moduleSecret" not in str(sender.log.mock_calls)
+    assert sender.payload == {"bgpPassword": "payloadSecret"}
+
+
 def test_sender_nd_00720():
     """
     # Summary

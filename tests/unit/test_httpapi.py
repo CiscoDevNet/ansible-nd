@@ -11,7 +11,6 @@ from unittest.mock import MagicMock
 import pytest
 from ansible.module_utils.connection import ConnectionError
 
-from ansible.module_utils.connection import ConnectionError
 from ansible_collections.cisco.nd.plugins.httpapi.nd import HttpApi
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
@@ -174,8 +173,7 @@ def test_login_masks_password_in_fallback_and_failure_logs():
     assert "********" in str(connection.queue_message.call_args_list)
 
 
-@pytest.mark.parametrize("response,expected", (({"body": {"buildVersion": "4.3.1.175"}}, "4.3.1.175"), ({"body": {}}, None)))
-
+@pytest.mark.parametrize("legacy_first", [False, True])
 @pytest.mark.parametrize(
     ("response", "build_version", "product_version"),
     (
