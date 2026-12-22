@@ -15,7 +15,7 @@
         scope_type: "fabric"
         resource: "30061"
 
-      - entity_name: "ibgp_all_vpc_domain_fabric"
+      - entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}"
         pool_type: "ID"
         pool_name: "VPC_DOMAIN_ID"
         scope_type: "fabric"
@@ -154,7 +154,7 @@
           - "{{ ansible_switch2 }}"
         resource: "61"
 
-      - entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}~ibgp_all_vpc_peer_link_vlan_pair"
+      - entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}"
         pool_type: "ID"
         pool_name: "vpcPeerLinkVlan"
         scope_type: "device_pair"
@@ -195,17 +195,23 @@
           - "{{ ansible_switch1 }}"
         resource: "10.4.61.0/30"
 
+- name: Prepare VXLAN iBGP pair allocations
+  ansible.builtin.include_tasks: "{{ role_path }}/tasks/prepare_legacy_pair_resources.yaml"
+
 - name: Assert VXLAN iBGP all-pool fixture
   ansible.builtin.assert:
     that:
       - '(rm_ibgp_all_pools_config | length) == rm_expected_resource_count'
-      - '(rm_ibgp_all_pools_config | map(attribute="entity_name") | unique | list | length) == rm_expected_resource_count'
+      - >-
+        (rm_ibgp_all_pools_config | map(attribute='pool_name')
+        | zip(rm_ibgp_all_pools_config | map(attribute='entity_name'))
+        | unique | list | length) == rm_expected_resource_count
 
 - name: Delete VXLAN iBGP all-pool resources before merge
   cisco.nd.nd_manage_resource_manager: &rm_ibgp_all_pools_delete
     state: deleted
     fabric_name: "{{ ansible_it_fabric }}"
-    config: "{{ rm_ibgp_all_pools_config }}"
+    config: "{{ rm_test_owned_config }}"
   register: result
 
 - name: Assert pre-clean completed
@@ -231,21 +237,21 @@
       ansible.builtin.assert:
         that:
           - 'result.changed == true'
-          - '(result["diff"][0]["merged"] | length) == rm_expected_resource_count'
+          - '(result["diff"][0]["merged"] | length) == (rm_test_owned_config | length)'
           - '(result["diff"][0]["deleted"] | length) == 0'
           - '(result["diff"][0]["debugs"] | length) == 0'
           - >-
             (result["diff"][0]["merged"] | map(attribute="entityName") | sort | list)
             ==
-            (rm_ibgp_all_pools_config | map(attribute="entity_name") | sort | list)
+            (rm_test_owned_config | map(attribute="entity_name") | sort | list)
           - >-
             (result["diff"][0]["merged"] | map(attribute="poolName") | sort | list)
             ==
-            (rm_ibgp_all_pools_config | map(attribute="pool_name") | sort | list)
+            (rm_test_owned_config | map(attribute="pool_name") | sort | list)
           - >-
             (result["diff"][0]["merged"] | map(attribute="resourceValue") | sort | list)
             ==
-            (rm_ibgp_all_pools_config | map(attribute="resource") | sort | list)
+            (rm_test_owned_config | map(attribute="resource") | sort | list)
           - >-
             (
               result["diff"][0]["merged"]
@@ -257,7 +263,7 @@
             )
             ==
             (
-              rm_ibgp_all_pools_config
+              rm_test_owned_config
               | map(attribute="scope_type")
               | map("lower")
               | map("replace", "_", "")
@@ -406,6 +412,9 @@
     - name: Delete VXLAN iBGP all-pool resources after merge
       cisco.nd.nd_manage_resource_manager: *rm_ibgp_all_pools_delete
       register: result
+
+    - name: Verify VXLAN iBGP pair allocations after cleanup
+      ansible.builtin.include_tasks: "{{ role_path }}/tasks/verify_legacy_pair_resources.yaml"
 
     - name: Assert cleanup completed
       ansible.builtin.assert:

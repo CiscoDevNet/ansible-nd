@@ -1,0 +1,19 @@
+---
+- name: Gather VXLAN iBGP pair allocations after fixture cleanup
+  cisco.nd.nd_manage_resource_manager:
+    state: gathered
+    fabric_name: "{{ ansible_it_fabric }}"
+    config:
+      - pool_name: VPC_DOMAIN_ID
+        entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}"
+      - pool_name: vpcPeerLinkVlan
+        entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}"
+  register: rm_pair_allocations_after
+
+- name: Assert pre-existing pair allocations were preserved
+  ansible.builtin.assert:
+    that:
+      - >-
+        (rm_pair_allocations_after.gathered | sort(attribute='pool_name'))
+        == (rm_preserved_pair_resources | sort(attribute='pool_name'))
+    fail_msg: Pair allocations changed during the resource-manager test.

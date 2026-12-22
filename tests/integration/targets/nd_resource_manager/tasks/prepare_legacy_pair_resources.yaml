@@ -1,0 +1,51 @@
+---
+- name: Gather existing VXLAN iBGP pair allocations before fixture cleanup
+  cisco.nd.nd_manage_resource_manager:
+    state: gathered
+    fabric_name: "{{ ansible_it_fabric }}"
+    config:
+      - pool_name: VPC_DOMAIN_ID
+        entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}"
+      - pool_name: vpcPeerLinkVlan
+        entity_name: "{{ ansible_sno_1 }}~{{ ansible_sno_2 }}"
+  register: rm_pair_allocations
+
+- name: Assert existing pair allocations are unambiguous
+  ansible.builtin.assert:
+    that:
+      - >-
+        (rm_pair_allocations.gathered | map(attribute='pool_name') | unique | list | length)
+        == (rm_pair_allocations.gathered | length)
+    fail_msg: Cannot safely prepare the fixture with multiple allocations for one pair pool.
+
+- name: Assert existing pair allocations match the fixture scope
+  ansible.builtin.assert:
+    that:
+      - item.pool_name in ['VPC_DOMAIN_ID', 'vpcPeerLinkVlan']
+      - (item.entity_name.split('~') | sort) == ([ansible_sno_1, ansible_sno_2] | sort)
+      - item.scope_type == ('fabric' if item.pool_name == 'VPC_DOMAIN_ID' else 'device_pair')
+      - item.vrf_name | default('default') == 'default'
+      - item.resource is not none
+    fail_msg: Existing pair allocation cannot be reused safely; no fixture cleanup has run.
+  loop: "{{ rm_pair_allocations.gathered }}"
+
+- name: Record pair allocations owned before this test
+  ansible.builtin.set_fact:
+    rm_preserved_pair_resources: "{{ rm_pair_allocations.gathered }}"
+    rm_pair_resource_values: "{{ rm_pair_allocations.gathered | items2dict(key_name='pool_name', value_name='resource') }}"
+    rm_pair_adjusted_config: []
+
+- name: Reuse existing pair values without replacing their allocations
+  ansible.builtin.set_fact:
+    rm_pair_adjusted_config: >-
+      {{
+        rm_pair_adjusted_config
+        + [item | combine({'resource': rm_pair_resource_values[item.pool_name]}
+                          if item.pool_name in rm_pair_resource_values else {})]
+      }}
+  loop: "{{ rm_ibgp_all_pools_config }}"
+
+- name: Separate test-owned resources from pre-existing pair allocations
+  ansible.builtin.set_fact:
+    rm_ibgp_all_pools_config: "{{ rm_pair_adjusted_config }}"
+    rm_test_owned_config: "{{ rm_pair_adjusted_config | rejectattr('pool_name', 'in', rm_pair_resource_values) | list }}"
