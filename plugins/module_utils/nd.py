@@ -235,6 +235,9 @@ class NDModule(object):
         if self.status in (200, 201, 202, 204) or (self._accept_multistatus and self.status == 207):
             if output_format == "raw":
                 return info.get("raw")
+            # nd_rest also serves successful non-JSON exports. Other modules keep the JSON-only default.
+            if output_format == "auto" and info.get("body") is None and isinstance(info.get("raw"), str):
+                return info["raw"]
             return info.get("body")
 
         # 404: Not Found
