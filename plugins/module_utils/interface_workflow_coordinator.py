@@ -21,6 +21,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import (
     FabricContext,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import ai_ebgp_reset_payload, ai_ebgp_reset_target
 from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters import (
     INTERFACE_FAMILY_ADAPTERS,
     InterfaceDeleteStrategy,
@@ -1060,14 +1061,20 @@ class InterfaceWorkflowCoordinator:
                 continue
             if resource.state == "deleted":
                 if resource.adapter.delete_strategy == InterfaceDeleteStrategy.NORMALIZE:
-                    _switch_ip, current = self._raw_target(resource, desired, original=True)
-                    retain = isinstance(resource.orchestrator, EthernetBaseOrchestrator) and resource.orchestrator.retains_reset_auto_negotiation(
-                        desired, current
-                    )
+                    switch_ip, current = self._raw_target(resource, desired, original=True)
                     mode: ResetMode = "trunk"
                     if isinstance(resource.orchestrator, EthernetBaseOrchestrator):
                         context = resource.orchestrator.fabric_context
-                        mode = reset_mode_for_role(context.get_switch_role(context.get_switch_id(getattr(desired, "switch_ip"))))
+                        switch_id = context.get_switch_id(switch_ip)
+                        ai_target = ai_ebgp_reset_target(context, switch_id)
+                        if ai_target is not None:
+                            raw = ai_ebgp_reset_payload(desired.interface_name, switch_id, ai_target)
+                            projected.append(self._serialize_raw_target(raw, switch_ip))
+                            continue
+                        mode = reset_mode_for_role(context.get_switch_role(switch_id))
+                    retain = isinstance(resource.orchestrator, EthernetBaseOrchestrator) and resource.orchestrator.retains_reset_auto_negotiation(
+                        desired, current
+                    )
                     projected.append(self._default_ethernet_target(desired, current, retain_auto_negotiation=retain, mode=mode))
                 continue
             if isinstance(resource.orchestrator, EthernetBaseOrchestrator):
@@ -1402,7 +1409,7 @@ class InterfaceWorkflowCoordinator:
             if profile is not None:
                 result["performance_profile"] = profile.to_dict()
             return result
-        if not plan.changed and not pending_deployment_targets:
+        if not plan.changed and not pending_deployment_targets and not getattr(plan, "ai_ebgp_reset_replays", ()):
             self._verify_missing_member_success(plan)
             with profile.phase("output") if profile is not None else nullcontext():
                 result = self._format_result(plan)

@@ -1,0 +1,254 @@
+---
+- name: Test settings updates without a controller connection
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: '{{ ansible_playbook_python }}'
+  block:
+    - name: Allocate a directory for the synthetic controller state
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: nd-fabric-settings
+      register: nd_settings_test_dir
+
+    - name: Seed a fabric with nondefault writable settings and both settings blocks
+      ansible.builtin.copy:
+        dest: '{{ nd_settings_test_dir.path }}/fixture.json'
+        mode: '0600'
+        content: '{{ nd_settings_test_fixture | combine(nd_settings_test_release_fields, recursive=true) | to_json }}'
+      vars:
+        nd_settings_test_release_fields: >-
+          {{ {'fabric': {'management': {'ospfMaxMetricStartupWait': 450}}}
+             if nd_settings_test_release.product_version == '4.3.1' else {} }}
+        nd_settings_test_fixture:
+          release: '{{ nd_settings_test_release }}'
+          writes: []
+          fabric:
+            name: ndit-settings
+            category: fabric
+            location:
+              latitude: 10.5
+              longitude: -21.5
+            licenseTier: premier
+            telemetryCollection: false
+            management:
+              type: vxlanIbgp
+              bgpAsn: '65019'
+              fabricMtu: 9170
+              nxapiHttp: false
+              vrfLiteIpv6SubnetRange: 'fd00::a35:0/112'
+              vrfLiteIpv6SubnetTargetMask: 126
+            telemetrySettings:
+              analysisSettings:
+                isEnabled: true
+              microburst:
+                microburst: true
+                sensitivity: high
+              flowCollection:
+                trafficAnalytics: disabled
+                trafficAnalyticsScope: interFabric
+                udpCategorization: disabled
+                flowCollectionModes: {}
+            externalStreamingSettings:
+              email: []
+              messageBus: []
+              syslog:
+                facility: local5
+                servers: [synthetic-syslog]
+                collectionSettings:
+                  anomalies: []
+              webhooks:
+                - destination: synthetic-hook
+                  collectionSettings:
+                    anomalies: [critical]
+
+    - name: Exercise the modules through their normal Ansible entry points
+      environment:
+        PYTHONPATH: '{{ role_path }}/files'
+        PYTHONDONTWRITEBYTECODE: '1'
+        ND_SETTINGS_TEST_FIXTURE: '{{ nd_settings_test_dir.path }}/fixture.json'
+      block:
+        - name: Read the current telemetry settings
+          cisco.nd.nd_fabric_telemetry_settings:
+            fabric_name: ndit-settings
+            state: gathered
+          register: nd_settings_telemetry_before
+
+        - name: Preview a change to one telemetry field
+          cisco.nd.nd_fabric_telemetry_settings: &nd_settings_telemetry_merge
+            fabric_name: ndit-settings
+            state: merged
+            settings:
+              analysis_settings:
+                is_enabled: false
+          check_mode: true
+          register: nd_settings_telemetry_preview
+
+        - name: Apply the telemetry change
+          cisco.nd.nd_fabric_telemetry_settings:
+            <<: *nd_settings_telemetry_merge
+          register: nd_settings_telemetry_merge_result
+
+        - name: Repeat the telemetry change
+          cisco.nd.nd_fabric_telemetry_settings:
+            <<: *nd_settings_telemetry_merge
+          register: nd_settings_telemetry_merge_repeated
+
+        - name: Replace the public telemetry settings
+          cisco.nd.nd_fabric_telemetry_settings: &nd_settings_telemetry_replace
+            fabric_name: ndit-settings
+            state: replaced
+            settings:
+              analysis_settings:
+                is_enabled: true
+          register: nd_settings_telemetry_replace_result
+
+        - name: Repeat the telemetry replacement
+          cisco.nd.nd_fabric_telemetry_settings:
+            <<: *nd_settings_telemetry_replace
+          register: nd_settings_telemetry_replace_repeated
+
+        - name: Reset the public telemetry settings
+          cisco.nd.nd_fabric_telemetry_settings: &nd_settings_telemetry_delete
+            fabric_name: ndit-settings
+            state: deleted
+          register: nd_settings_telemetry_delete_result
+
+        - name: Repeat the telemetry reset
+          cisco.nd.nd_fabric_telemetry_settings:
+            <<: *nd_settings_telemetry_delete
+          register: nd_settings_telemetry_delete_repeated
+
+        - name: Read the current external streaming settings
+          cisco.nd.nd_fabric_external_streaming_settings:
+            fabric_name: ndit-settings
+            state: gathered
+          register: nd_settings_streaming_before
+
+        - name: Preview clearing the webhooks list explicitly
+          cisco.nd.nd_fabric_external_streaming_settings: &nd_settings_streaming_merge
+            fabric_name: ndit-settings
+            state: merged
+            settings:
+              webhooks: []
+          check_mode: true
+          register: nd_settings_streaming_preview
+
+        - name: Clear the webhooks list explicitly
+          cisco.nd.nd_fabric_external_streaming_settings:
+            <<: *nd_settings_streaming_merge
+          register: nd_settings_streaming_merge_result
+
+        - name: Repeat the external streaming change
+          cisco.nd.nd_fabric_external_streaming_settings:
+            <<: *nd_settings_streaming_merge
+          register: nd_settings_streaming_merge_repeated
+
+        - name: Replace the external streaming settings
+          cisco.nd.nd_fabric_external_streaming_settings: &nd_settings_streaming_replace
+            fabric_name: ndit-settings
+            state: replaced
+            settings:
+              webhooks:
+                - destination: synthetic-replacement
+                  collectionSettings:
+                    anomalies: [critical]
+          register: nd_settings_streaming_replace_result
+
+        - name: Repeat the external streaming replacement
+          cisco.nd.nd_fabric_external_streaming_settings:
+            <<: *nd_settings_streaming_replace
+          register: nd_settings_streaming_replace_repeated
+
+        - name: Reset the external streaming settings
+          cisco.nd.nd_fabric_external_streaming_settings: &nd_settings_streaming_delete
+            fabric_name: ndit-settings
+            state: deleted
+          register: nd_settings_streaming_delete_result
+
+        - name: Repeat the external streaming reset
+          cisco.nd.nd_fabric_external_streaming_settings:
+            <<: *nd_settings_streaming_delete
+          register: nd_settings_streaming_delete_repeated
+
+    - name: Read the synthetic controller state after the module runs
+      ansible.builtin.slurp:
+        src: '{{ nd_settings_test_dir.path }}/fixture.json'
+      register: nd_settings_test_result
+
+    - name: Verify scope, explicit values, replacement, deletion, and idempotence
+      ansible.builtin.assert:
+        that:
+          - nd_settings_telemetry_before is not changed
+          - nd_settings_telemetry_before.gathered.analysis_settings.is_enabled is true
+          - nd_settings_telemetry_preview is changed
+          - nd_settings_telemetry_merge_result is changed
+          - nd_settings_telemetry_merge_repeated is not changed
+          - nd_settings_telemetry_replace_result is changed
+          - nd_settings_telemetry_replace_repeated is not changed
+          - nd_settings_telemetry_delete_result is changed
+          - nd_settings_telemetry_delete_repeated is not changed
+          - nd_settings_streaming_before is not changed
+          - nd_settings_streaming_before.gathered.webhooks.0.destination == 'synthetic-hook'
+          - nd_settings_streaming_preview is changed
+          - nd_settings_streaming_merge_result is changed
+          - nd_settings_streaming_merge_repeated is not changed
+          - nd_settings_streaming_replace_result is changed
+          - nd_settings_streaming_replace_repeated is not changed
+          - nd_settings_streaming_delete_result is changed
+          - nd_settings_streaming_delete_repeated is not changed
+          - nd_settings_test_writes | length == 6
+          - nd_settings_test_writes.0.telemetrySettings.analysisSettings.isEnabled is false
+          - nd_settings_test_writes.0.telemetrySettings.microburst.sensitivity == 'high'
+          - nd_settings_test_writes.0.telemetrySettings.flowCollection.operatingMode is undefined
+          - nd_settings_test_writes.1.telemetrySettings.analysisSettings.isEnabled is true
+          - nd_settings_test_writes.1.telemetrySettings.microburst.microburst is false
+          - nd_settings_test_writes.2.telemetrySettings.analysisSettings.isEnabled is false
+          - nd_settings_test_writes.3.externalStreamingSettings.webhooks == []
+          - nd_settings_test_writes.3.externalStreamingSettings.syslog.facility == 'local5'
+          - nd_settings_test_writes.4.externalStreamingSettings.webhooks.0.destination == 'synthetic-replacement'
+          - nd_settings_test_writes.4.externalStreamingSettings.syslog.servers == []
+          - nd_settings_test_writes.5.externalStreamingSettings.webhooks == []
+      vars:
+        nd_settings_test_writes: '{{ (nd_settings_test_result.content | b64decode | from_json).writes }}'
+
+    - name: Simulate a fabric field that the applicable schema cannot classify
+      ansible.builtin.copy:
+        dest: '{{ nd_settings_test_dir.path }}/fixture.json'
+        mode: '0600'
+        content: >-
+          {{ (nd_settings_test_result.content | b64decode | from_json)
+             | combine({'fabric': {'management': {'unexpectedSetting': 'synthetic'}}}, recursive=true)
+             | to_json }}
+
+    - name: Refuse to update a fabric whose current configuration cannot be preserved
+      cisco.nd.nd_fabric_telemetry_settings:
+        <<: *nd_settings_telemetry_replace
+      environment:
+        PYTHONPATH: '{{ role_path }}/files'
+        PYTHONDONTWRITEBYTECODE: '1'
+        ND_SETTINGS_TEST_FIXTURE: '{{ nd_settings_test_dir.path }}/fixture.json'
+      ignore_errors: true
+      register: nd_settings_unclassifiable_result
+
+    - name: Read synthetic controller state after the refused update
+      ansible.builtin.slurp:
+        src: '{{ nd_settings_test_dir.path }}/fixture.json'
+      register: nd_settings_unclassifiable_state
+
+    - name: Verify the unclassifiable field stopped the update before PUT
+      ansible.builtin.assert:
+        that:
+          - nd_settings_unclassifiable_result is failed
+          - nd_settings_unclassifiable_result is not changed
+          - "'unexpectedSetting' in nd_settings_unclassifiable_result.msg"
+          - nd_settings_unclassifiable_writes | length == 6
+      vars:
+        nd_settings_unclassifiable_writes: '{{ (nd_settings_unclassifiable_state.content | b64decode | from_json).writes }}'
+
+  always:
+    - name: Remove only this run's synthetic controller state
+      ansible.builtin.file:
+        path: '{{ nd_settings_test_dir.path }}'
+        state: absent
+      when: nd_settings_test_dir.path is defined

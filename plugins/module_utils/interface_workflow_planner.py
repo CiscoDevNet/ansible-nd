@@ -15,6 +15,18 @@ import json
 import re
 from typing import Any
 
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import (
+    ai_ebgp_reset_target,
+    is_ai_vxlan_fabric_type,
+    matches_ai_ebgp_reset,
+)
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_member_retirement import (
+    InterfaceMemberRetirement,
+    is_ai_retirement_command,
+    is_staged_retirement,
+    preflight_member_retirements,
+    require_current_retirement_owner,
+)
 from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters import (
     INTERFACE_FAMILY_ADAPTERS,
     InterfaceDeleteStrategy,
@@ -322,6 +334,10 @@ class InterfaceWorkflowPlan:
     logical_staged_deletions: tuple[LogicalStagedDeletionProof, ...] = ()
     member_preparations: tuple[InterfaceMemberPreparation, ...] = field(default=(), repr=False, compare=False)
     missing_member_verifications: tuple[InterfaceMemberPreparation, ...] = field(default=(), repr=False, compare=False)
+    ai_ebgp_reset_replays: tuple[tuple[str, str], ...] = ()
+    ai_ebgp_member_retirements: tuple[InterfaceMemberRetirement, ...] = field(default=(), repr=False, compare=False)
+    ai_ebgp_retirement_peers: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+    ai_ebgp_retirement_orchestrator: EthernetBaseOrchestrator | None = field(default=None, repr=False, compare=False)
 
     @property
     def changed(self) -> bool:
@@ -383,6 +399,8 @@ class InterfaceWorkflowPlanner:
         self._staged_parent_member_cache: dict[tuple[str, str], set[str] | None] = {}
         self._staged_parent_member_commands_cache: dict[tuple[str, str], dict[str, set[str]]] = {}
         self._member_preparations: list[InterfaceMemberPreparation] = []
+        self._external_creates: set[tuple[int, str, str]] = set()
+        self._ai_ebgp_reset_replays: list[tuple[str, str]] = []
 
     def plan(self, resources: list[dict[str, Any]]) -> InterfaceWorkflowPlan:
         """Return a complete read-only plan or raise before any mutation method is called."""
@@ -398,6 +416,8 @@ class InterfaceWorkflowPlanner:
         self._staged_parent_member_cache = {}
         self._staged_parent_member_commands_cache = {}
         self._member_preparations = []
+        self._external_creates.clear()
+        self._ai_ebgp_reset_replays.clear()
 
         resource_plans: list[InterfaceResourcePlan] = []
         for resource_index, adapter, state, proposed in validated:
@@ -454,10 +474,12 @@ class InterfaceWorkflowPlanner:
         resource_plans, preparations = plan_missing_members(self, resource_plans)
         self._member_preparations.extend(preparations)
         missing_member_verifications = explicit_member_expectations(self, resource_plans)
-        auxiliary_orchestrators = ()
         conflicts = self._find_conflicts(resource_plans)
         if conflicts:
             raise InterfaceWorkflowConflictError(conflicts)
+
+        retirements, retirement_orchestrator = self._plan_ai_ebgp_member_retirements(resource_plans)
+        auxiliary_orchestrators = (retirement_orchestrator,) if retirement_orchestrator is not None else ()
 
         execution_layers = self._build_execution_layers(resource_plans)
         parent_deployment_barriers = self._parent_deployment_barriers(resource_plans, execution_layers)
@@ -478,6 +500,10 @@ class InterfaceWorkflowPlanner:
             member_preparations=tuple(self._member_preparations),
             missing_member_verifications=missing_member_verifications,
             parent_deployment_barriers=parent_deployment_barriers,
+            ai_ebgp_reset_replays=tuple(dict.fromkeys(self._ai_ebgp_reset_replays)),
+            ai_ebgp_member_retirements=retirements,
+            ai_ebgp_retirement_peers=self._shared_vpc_peer_serial_cache().copy() if retirements else {},
+            ai_ebgp_retirement_orchestrator=retirement_orchestrator,
         )
 
     def _validate_resource_groups(self, resources: list[dict[str, Any]]) -> list[tuple[int, InterfaceFamilyAdapter, str, NDConfigCollection]]:
@@ -1460,8 +1486,13 @@ class InterfaceWorkflowPlanner:
                 name,
                 primary_id,
                 next(switch_id for switch_id in scope if switch_id != primary_id),
+                verify_ai_ebgp_members=True,
             )
-        except RuntimeError:
+        except RuntimeError as error:
+            if is_ai_vxlan_fabric_type(self.fabric_context.get_cached_fabric_type()) or is_ai_vxlan_fabric_type(
+                (self.fabric_context.get_switch_record(primary_id) or {}).get("fabricType")
+            ):
+                raise InterfaceWorkflowValidationError(str(error)) from error
             return False
         self._staged_delete_targets.append((name, primary_id))
         self._vpc_staged_deletions.append(
@@ -1607,6 +1638,7 @@ class InterfaceWorkflowPlanner:
         member_interfaces: tuple[str, ...] = ()
         preview_member_interfaces: tuple[str, ...] = ()
         preview_member_running_commands: dict[str, set[str]] = {}
+        ai_reset = None
         if family == "svi":
             svi_id = re.fullmatch(r"vlan([0-9]+)", name, re.IGNORECASE)
             allowed = {"configure terminal"}
@@ -1618,6 +1650,7 @@ class InterfaceWorkflowPlanner:
             if any(line != "configure terminal" for line in pending_lines[1:]):
                 return False
         else:
+            ai_reset = ai_ebgp_reset_target(self.fabric_context, switch_id)
             parent_match = re.fullmatch(r"port-channel([0-9]+)", name, re.IGNORECASE)
             if parent_match is None:
                 return False
@@ -1669,6 +1702,8 @@ class InterfaceWorkflowPlanner:
                     continue
                 if current_member is None:
                     return False
+                if ai_reset is not None and line in {"switchport mode trunk", "switchport trunk allowed vlan none"}:
+                    raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN deletion replay still stages trunk mode on {switch_id}/{current_member}.")
                 if line.startswith("no channel-group "):
                     group = re.fullmatch(r"no channel-group ([0-9]+) force mode active", line)
                     if group is None:
@@ -1718,6 +1753,7 @@ class InterfaceWorkflowPlanner:
                 allowed_member_command = (
                     remove_known_member_setting
                     or routed_default_command
+                    or (ai_reset is not None and current_member in proven_members and is_ai_retirement_command(line, ai_reset[0], prior_commands))
                     or re.fullmatch(
                         r"no (?:storm-control (?:action .+|(?:broadcast|multicast|unicast) level .+)"
                         r"|switchport (?:access vlan|trunk native vlan) [0-9]+|switchport monitor"
@@ -1735,6 +1771,13 @@ class InterfaceWorkflowPlanner:
                     return False
             if seen_members != proven_members:
                 return False
+            if ai_reset is not None:
+                required_members = {member for member, group in running_member_groups.items() if group == own_po_id}
+                if not required_members <= seen_members or not all(
+                    is_staged_retirement(self._memberships(), inventory.get((switch_id, member)), ai_reset, switch_id, member, int(owner))
+                    for member, owner in pending_member_owners.items()
+                ):
+                    raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN deletion replay could not verify member defaults for {switch_id}/{name}.")
             # Publish only members independently named by BOTH this current
             # parent's running channel-group and its pending removal. A saved
             # historical member list is never authority for later correction.
@@ -1756,6 +1799,7 @@ class InterfaceWorkflowPlanner:
                     if commands is not None:
                         preview_member_running_commands[member] = commands
 
+        proof_count = len(self._logical_staged_deletions)
         self._record_current_logical_deletion(
             resource,
             current,
@@ -1766,6 +1810,8 @@ class InterfaceWorkflowPlanner:
             preview_member_interfaces=preview_member_interfaces,
             member_running_commands=preview_member_running_commands,
         )
+        if ai_reset is not None and preview_member_interfaces and len(self._logical_staged_deletions) == proof_count:
+            raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN deletion replay could not verify the exact removal scope for {switch_id}/{name}.")
         self._staged_delete_targets.append((name, switch_id))
         return True
 
@@ -1801,14 +1847,15 @@ class InterfaceWorkflowPlanner:
             current_type = self._canonical_interface_type(current_type)
             summary_policy_type = summary.get("policyType")
             current_network_os_type = self._wire_network_os_type(current)
-            if summary.get("switchId") not in (None, switch_id):
+            summary_switch_id = summary.get("switchId")
+            if summary_switch_id != switch_id and (action == "create" or summary_switch_id is not None):
                 errors.append(f"{label} cannot {action}: interfacesSummary returned the wrong switch identity for {switch_id}.")
             if summary_type != current_type or summary_policy_type != current_policy_type:
                 errors.append(
                     f"{label} cannot {action}: raw and summary records disagree on switch {switch_id} "
                     f"(interfaceType {current_type!r}/{summary_type!r}, policyType {current_policy_type!r}/{summary_policy_type!r})."
                 )
-            if current_policy_type is None:
+            if current_policy_type is None and action != "create":
                 errors.append(f"{label} cannot {action}: the current policy type is missing on switch {switch_id}.")
             if action == "transition" and current_network_os_type != desired_network_os_type:
                 errors.append(
@@ -1838,6 +1885,82 @@ class InterfaceWorkflowPlanner:
                 errors.append(f"{label} cannot {action} on switch {switch_id}: {', '.join(blockers)}{reason_suffix}.")
         return errors
 
+    def _is_external_ethernet_placeholder(self, resource: InterfaceResourcePlan, desired: NDBaseModel, current: Mapping[str, Any], switch_id: str) -> bool:
+        """Recognize the exact policyless NX-OS Ethernet shape from External imports."""
+        if (
+            resource.resource_type
+            not in {
+                "ethernet_access",
+                "ethernet_trunk_host",
+                "ethernet_routed",
+                "ethernet_dot1q_tunnel_host",
+            }
+            or self._desired_network_os_type(desired) != "nx-os"
+            or current.get("switchId") != switch_id
+            or current.get("primaryInterface") is not None
+            or current.get("configData") != {"mode": "unknown", "networkOS": {"networkOSType": "nx-os"}}
+        ):
+            return False
+        summary = self.fabric_context.fabric_summary or {}
+        management = summary.get("management")
+        management_type = management.get("type") if isinstance(management, dict) else None
+        return summary.get("type", management_type) == "externalConnectivity"
+
+    def _verify_external_ethernet_creates(self, candidates: list[_PolicyRewriteCandidate], resources: Mapping[int, InterfaceResourcePlan]) -> None:
+        """Check that the target switch and port can accept explicit External intent."""
+        details = self.fabric_context.fabric_details or {}
+        management = details.get("management")
+        fabric_name = self.fabric_context.fabric_name
+        if (
+            details.get("name") != fabric_name
+            or details.get("category") != "fabric"
+            or not isinstance(management, dict)
+            or management.get("type") != "externalConnectivity"
+            or management.get("monitoredMode") is not False
+        ):
+            raise InterfaceWorkflowValidationError("External Ethernet creation requires a verified managed External fabric.")
+
+        by_switch_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        by_ip: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in self.fabric_context.switches:
+            by_switch_id[row.get("switchId")].append(row)
+            by_ip[row.get("fabricManagementIp")].append(row)
+        for candidate in candidates:
+            resource = resources[candidate.resource_index]
+            ((switch_id, current),) = candidate.current_records
+            model = candidate.desired
+            name = getattr(model, "interface_name")
+            switch_ip = getattr(model, "switch_ip")
+            records = by_switch_id.get(switch_id, [])
+            rows_for_address = by_ip.get(switch_ip, [])
+            switch = records[0] if len(records) == 1 else {}
+            data = switch.get("additionalData")
+            if (
+                rows_for_address != records
+                or switch.get("fabricName") != fabric_name
+                or switch.get("fabricType") != "externalConnectivity"
+                or switch.get("serialNumber", switch_id) != switch_id
+                or not isinstance(data, dict)
+                or data.get("platformType") != "nx-os"
+                or data.get("configSyncStatus") == "notApplicable"
+            ):
+                raise InterfaceWorkflowValidationError(f"{switch_ip}/{name} does not resolve to one managed External NX-OS switch.")
+            state = current.get("operData")
+            member_id = state.get("portChannelId") if isinstance(state, Mapping) else None
+            # A boolean portChannelId does not prove that the port is standalone.
+            if (
+                type(member_id) is not int  # pylint: disable=unidiomatic-typecheck
+                or member_id not in (-1, 0)
+                or self._memberships().claiming_parents(switch_id, name)
+            ):
+                raise InterfaceWorkflowValidationError(f"{switch_ip}/{name} must be a standalone Ethernet port to create External intent.")
+            orchestrator = resource.orchestrator
+            if not isinstance(orchestrator, EthernetBaseOrchestrator):
+                raise AssertionError("External Ethernet creation requires an Ethernet orchestrator")
+            if (switch_id, name.lower()) in orchestrator._fabric_link_endpoints(include_discovered=True):
+                raise InterfaceWorkflowValidationError(f"{switch_ip}/{name} is an endpoint of an observed fabric link.")
+            self._external_creates.add((resource.resource_index, switch_id, name.lower()))
+
     def _rewrite_policy_operations(self, resources: list[InterfaceResourcePlan]) -> list[InterfaceResourcePlan]:
         """Plan implicit transitions and explicit policy-independent deletes."""
         inventory = self._inventory()
@@ -1848,6 +1971,7 @@ class InterfaceWorkflowPlanner:
         deploy_only_by_index: dict[int, list[NDBaseModel]] = defaultdict(list)
         transitions_by_index: dict[int, list[InterfacePolicyTransition]] = defaultdict(list)
         transition_candidates: list[_PolicyRewriteCandidate] = []
+        external_create_candidates: list[_PolicyRewriteCandidate] = []
         delete_candidates: list[_PolicyRewriteCandidate] = []
         summary_identities: set[tuple[str, str]] = set()
         structural_collisions: list[InterfaceWorkflowConflict] = []
@@ -1949,7 +2073,10 @@ class InterfaceWorkflowPlanner:
                         retained_creates.append(desired)
                         continue
                     candidate = _PolicyRewriteCandidate(resource.resource_index, desired, current_records)
-                    transition_candidates.append(candidate)
+                    if len(current_records) == 1 and self._is_external_ethernet_placeholder(resource, desired, current_records[0][1], current_records[0][0]):
+                        external_create_candidates.append(candidate)
+                    else:
+                        transition_candidates.append(candidate)
                     summary_identities.update((switch_id, getattr(desired, "interface_name")) for switch_id, _current in current_records)
                 creates_by_index[resource.resource_index] = retained_creates
 
@@ -1981,11 +2108,9 @@ class InterfaceWorkflowPlanner:
                         continue
                     structural_collisions.append(self._structural_collision(resource, desired, current_records))
                     continue
-                repair_reset = (
-                    isinstance(resource.orchestrator, EthernetBaseOrchestrator)
-                    and len(current_records) == 1
-                    and resource.orchestrator.requires_reset_auto_negotiation(desired, current_records[0][1])
-                )
+                ethernet_reset = isinstance(resource.orchestrator, EthernetBaseOrchestrator) and len(current_records) == 1
+                ai_target = ai_ebgp_reset_target(self.fabric_context, desired_target[1]) if ethernet_reset else None
+                repair_reset = ethernet_reset and resource.orchestrator.requires_reset_auto_negotiation(desired, current_records[0][1])
                 errors.extend(
                     self._dependency_errors(
                         resource=resource,
@@ -1995,10 +2120,14 @@ class InterfaceWorkflowPlanner:
                         action="delete or reset",
                     )
                 )
-                if self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset:
-                    # Nothing to reset, but a deploying workflow may still ship a reset an earlier run staged for this port. The
-                    # membership and child checks above and the delete preflight (`_run_preflights`) therefore apply to it as they do
-                    # to a planned reset; the coordinator deploys it only when the preview of this exact port reports pending lines.
+                if ai_target is not None:
+                    at_role_default = matches_ai_ebgp_reset(current_records[0][1], ai_target)
+                    if at_role_default:
+                        self._ai_ebgp_reset_replays.append(desired_target)
+                else:
+                    at_role_default = self._is_ethernet_role_default(resource.adapter, current_records) and not repair_reset
+                if at_role_default:
+                    # An earlier run may have staged the reset. Deploy only if the preview identifies pending lines for this port.
                     deploy_only_by_index[resource.resource_index].append(desired)
                     continue
                 current_policy_type = InterfaceStateSnapshot.policy_type(current_records[0][1])
@@ -2023,7 +2152,7 @@ class InterfaceWorkflowPlanner:
             raise InterfaceWorkflowValidationError("Interface policy operation validation failed: " + "; ".join(errors))
 
         summaries = self.snapshot.load_interface_summaries(summary_identities) if summary_identities else {}
-        for action, candidates in (("transition", transition_candidates), ("delete or reset", delete_candidates)):
+        for action, candidates in (("transition", transition_candidates), ("delete or reset", delete_candidates), ("create", external_create_candidates)):
             for candidate in candidates:
                 resource = resources_by_index[candidate.resource_index]
                 errors.extend(
@@ -2036,6 +2165,11 @@ class InterfaceWorkflowPlanner:
                 )
         if errors:
             raise InterfaceWorkflowValidationError("Interface policy safety validation failed: " + "; ".join(errors))
+
+        if external_create_candidates:
+            self._verify_external_ethernet_creates(external_create_candidates, resources_by_index)
+            for candidate in external_create_candidates:
+                creates_by_index[candidate.resource_index].append(candidate.desired)
 
         for candidate in transition_candidates:
             resource = resources_by_index[candidate.resource_index]
@@ -2720,6 +2854,8 @@ class InterfaceWorkflowPlanner:
                 switch_ip = getattr(item, "switch_ip")
                 switch_id = self.fabric_context.get_switch_id(switch_ip)
                 interface_name = getattr(item, "interface_name").lower()
+                if (resource.resource_index, switch_id, interface_name) in self._external_creates:
+                    continue  # Raw, summary, switch and topology checks already admitted this exact create.
                 if resource.adapter.ownership_domain == "vpc" and (interface_name, switch_id) in self._converged_vpc_delete_targets:
                     # The exact two-peer preview proved this policy-less raw
                     # echo is absent from both devices and has no pending CLI.
@@ -2892,6 +3028,69 @@ class InterfaceWorkflowPlanner:
             if claim.switch_id == owner_switch_id and claim.interface_name.casefold() == owner_name:
                 return owner_identity
         return None
+
+    def _plan_ai_ebgp_member_retirements(
+        self, resources: list[InterfaceResourcePlan]
+    ) -> tuple[tuple[InterfaceMemberRetirement, ...], EthernetBaseOrchestrator | None]:
+        """Capture only members that an exact AI VXLAN EVPN aggregate operation will retire."""
+        ai_fabric = is_ai_vxlan_fabric_type(self.fabric_context.get_cached_fabric_type())
+        ai_switch_ids = {
+            switch_id
+            for switch_id in self.snapshot.cached_switch_ids
+            if ai_fabric or is_ai_vxlan_fabric_type((self.fabric_context.get_switch_record(switch_id) or {}).get("fabricType"))
+        }
+        if not ai_switch_ids:
+            return (), None
+        claims_by_member = defaultdict(list)
+        explicit_members = set()
+        for resource in resources:
+            if resource.adapter.ownership_domain == "ethernet":
+                explicit_members.update(self._identity(resource.adapter, model) for model in resource.proposed)
+            for claim in self._aggregate_member_claims(resource):
+                if claim.member_identity.scope[0] in ai_switch_ids:
+                    claims_by_member[claim.member_identity].append(claim)
+
+        retirements = []
+        for identity, claims in claims_by_member.items():
+            removed = [claim for claim in claims if claim.current and not claim.final]
+            if not removed:
+                continue
+            if any(claim.final for claim in claims) or identity in explicit_members or len(removed) != 1:
+                raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN aggregate retirement conflicts with intent for {identity.label}")
+            claim = removed[0]
+            switch_id = identity.scope[0]
+            if claim.action not in {"delete", "update"} or self._validated_member_owner_identity(identity) != claim.owner_identity:
+                raise InterfaceWorkflowValidationError(f"AI VXLAN EVPN aggregate retirement needs exact current ownership for {identity.label}")
+            ownership = self._memberships().validate(switch_id, identity.interface_name)
+            require_current_retirement_owner(ownership.member, ownership.owner)
+            parent = claim.parent
+            parent_switch = self.fabric_context.get_switch_id(parent.switch_ip)
+            parent_key = (claim.resource.resource_index, claim.action, parent_switch, parent.interface_name.casefold())
+            retirements.append(
+                InterfaceMemberRetirement(
+                    parent_key,
+                    switch_id,
+                    ownership.member.interface_name,
+                    ownership.owner.interface_name,
+                    ownership.configured_port_channel_id,
+                    ai_ebgp_reset_target(self.fabric_context, switch_id),
+                )
+            )
+
+        if not retirements:
+            return (), None
+        adapter = get_interface_family_adapter("ethernet_access")
+        rest_send = self.rest_send_factory({"fabric_name": self.snapshot.fabric_name, "state": "deleted", "config": [], "check_mode": True})
+        results = Results()
+        results.state = "deleted"
+        results.check_mode = True
+        ethernet = adapter.build_orchestrator(rest_send=rest_send, snapshot=self.snapshot, results=results)
+        self._register_ethernet_orchestrator(ethernet)
+        try:
+            preflight_member_retirements(ethernet, retirements)
+        except RuntimeError as error:
+            raise InterfaceWorkflowValidationError(str(error)) from error
+        return tuple(retirements), ethernet
 
     def _ethernet_aggregate_interaction(
         self,

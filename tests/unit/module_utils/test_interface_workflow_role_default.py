@@ -20,10 +20,11 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from ansible_collections.cisco.nd.plugins.module_utils.interface_ai_ebgp_reset import ai_ebgp_reset_target
 from ansible_collections.cisco.nd.plugins.module_utils.interface_family_adapters import InterfaceWorkflowValidationError
-from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_planner import InterfaceWorkflowConflictError
 from ansible_collections.cisco.nd.plugins.module_utils.interface_observed_satisfaction import observed_satisfaction
 from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_coordinator import InterfaceWorkflowCoordinator
+from ansible_collections.cisco.nd.plugins.module_utils.interface_workflow_planner import InterfaceWorkflowConflictError
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base_interface import NDBaseInterfaceOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.ethernet_base import EthernetBaseOrchestrator
 from ansible_collections.cisco.nd.plugins.module_utils.rest.rest_send import RestSend
@@ -476,6 +477,73 @@ def test_interface_workflow_role_default_00210(monkeypatch, preview, expected) -
             InterfaceWorkflowCoordinator._pending_deployment_targets(plan)
     else:
         assert InterfaceWorkflowCoordinator._pending_deployment_targets(plan) == expected
+
+
+@pytest.mark.parametrize(
+    ("fabric_type", "switch_fabric_type", "switch_fabric_name", "platform"),
+    [
+        ("aimlVxlanEbgp", None, "fabric_1", "nx-os"),
+        ("aimlVxlanEbgp", "vxlanEbgp", "fabric_1", "nx-os"),
+        ("aimlVxlanIbgp", None, "fabric_1", "nx-os"),
+        ("aimlVxlanIbgp", "vxlanIbgp", "fabric_1", "nx-os"),
+        ("aimlVxlanIbgp", "aimlVxlanEbgp", "fabric_1", "nx-os"),
+        ("aimlVxlanIbgp", "aimlVxlanIbgp", "other_fabric", "nx-os"),
+        ("aimlVxlanIbgp", "aimlVxlanIbgp", "fabric_1", "ios-xe"),
+    ],
+)
+def test_ai_vxlan_reset_requires_same_fabric_and_platform(fabric_type, switch_fabric_type, switch_fabric_name, platform) -> None:
+    """Invalid inventory cannot cause a reset or fall back to the generic reset policy."""
+    planner, recorder = _planner()
+    context = planner.fabric_context
+    context._fabric_details = {"name": "fabric_1", "management": {"type": fabric_type, "l2HostInterfaceMtu": 9216}}
+    context._switch_records_by_id = {
+        SWITCH_ID: {
+            "switchId": SWITCH_ID,
+            "fabricManagementIp": SWITCH_IP,
+            "fabricName": switch_fabric_name,
+            "fabricType": switch_fabric_type,
+            "switchRole": "leaf",
+            "additionalData": {"platformType": platform},
+        }
+    }
+
+    with pytest.raises(RuntimeError, match="verified same-fabric NX-OS switch identity"):
+        ai_ebgp_reset_target(context, SWITCH_ID)
+
+    assert not recorder.calls
+
+
+@pytest.mark.parametrize(
+    ("role", "overrides", "message"),
+    [
+        ("leaf", {"hostInterfaceAdminState": False}, "enabled host interface default"),
+        ("tor", {"l2HostInterfaceMtu": 1500}, "9216-byte host MTU"),
+        ("borderGateway", {"fabricMtu": 1500}, "9216-byte fabric MTU"),
+    ],
+)
+def test_ai_ibgp_reset_rejects_unverified_custom_defaults(role, overrides, message) -> None:
+    """Keep a fabric's custom defaults away from the fixed role-specific reset."""
+    planner, recorder = _planner()
+    context = planner.fabric_context
+    context._fabric_details = {
+        "name": "fabric_1",
+        "management": {"type": "aimlVxlanIbgp", "l2HostInterfaceMtu": 9216, "fabricMtu": 9216, **overrides},
+    }
+    context._switch_records_by_id = {
+        SWITCH_ID: {
+            "switchId": SWITCH_ID,
+            "fabricManagementIp": SWITCH_IP,
+            "fabricName": "fabric_1",
+            "fabricType": "aimlVxlanIbgp",
+            "switchRole": role,
+            "additionalData": {"platformType": "nx-os"},
+        }
+    }
+
+    with pytest.raises(RuntimeError, match=message):
+        ai_ebgp_reset_target(context, SWITCH_ID)
+
+    assert not recorder.calls
 
 
 def _default_parent_plan(extra_resource: dict):

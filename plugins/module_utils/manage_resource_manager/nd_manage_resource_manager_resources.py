@@ -13,6 +13,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.nd_output import NDOutput
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum, OperationType
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_resource_manager.resource_manager_config_model import (
     ResourceManagerConfigModel,
+    split_shared_vtep_entity,
 )
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_resource_manager.resource_manager_response_model import ResourceManagerResponse
 from ansible_collections.cisco.nd.plugins.module_utils.models.manage_resource_manager.remove_resource_by_id_request_model import (
@@ -485,7 +486,7 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
     def _fetch_resources_paginated_once(self, pool_name=None, switch_id=None, filter_expr=None):
         """Fetch one complete pagination snapshot or raise an inconsistency error."""
         resources = []
-        seen_resource_keys = set()
+        seen_resources = {}
         offset = 0
         page_size = self.RESOURCE_PAGE_SIZE
         visited_offsets = set()
@@ -552,9 +553,11 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
             for resource in parsed_page:
                 resource_id = self._get_resource_id(resource)
                 resource_key = ("id", resource_id) if resource_id is not None else ("key", self._resource_unique_key(resource))
-                if resource_key in seen_resource_keys:
+                if resource_key in seen_resources:
+                    if resource_id is not None:
+                        self._check_shared_vtep_observations(resource_id, seen_resources[resource_key], resource)
                     continue
-                seen_resource_keys.add(resource_key)
+                seen_resources[resource_key] = resource
                 resources.append(resource)
             batch_count = len(raw_list)
             unique_added = len(resources) - unique_before
@@ -663,15 +666,17 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
         """Deduplicate resources returned by overlapping filtered API calls."""
         self.log.debug("_deduplicate_resources: starting with %s resource candidate(s)", len(resources))
         deduped = []
-        seen_ids = set()
+        seen_ids = {}
         seen_keys = set()
         for resource in resources:
             resource_id = self._get_resource_id(resource)
             if resource_id is not None:
-                if resource_id in seen_ids:
+                earlier = seen_ids.get(resource_id)
+                if earlier is not None:
+                    self._check_shared_vtep_observations(resource_id, earlier, resource)
                     self.log.debug("_deduplicate_resources: skipping duplicate resource_id=%s", resource_id)
                     continue
-                seen_ids.add(resource_id)
+                seen_ids[resource_id] = resource
                 deduped.append(resource)
                 continue
 
@@ -769,9 +774,17 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
         criteria = []
         for config_item in self.config:
             pool_name = config_item.get("pool_name")
-            if config_item.get("scope_type") == "link":
+            scope_type = config_item.get("scope_type")
+            if scope_type == "link":
                 criteria.append((None, None, None))
                 continue
+            if scope_type == "device_interface" and config_item.get("pool_type") == "IP":
+                peers = split_shared_vtep_entity(config_item.get("entity_name"), pool_name)
+                if peers is not None:
+                    # Either peer can be the recorded owner. Read both without
+                    # treating the second peer as a second write target.
+                    criteria.extend((pool_name, peer, None) for peer in peers)
+                    continue
             switches = config_item.get("switches") or [None]
             for switch_id in switches:
                 criteria.append((pool_name, switch_id, None))
@@ -909,6 +922,10 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
                 self.log.error("_resolve_switch_ids_in_config: %s", msg)
                 raise ValueError(msg)
 
+            if scope_type == "device_interface" and item.get("pool_type") == "IP" and self.state != "gathered":
+                peers = split_shared_vtep_entity(entity_name, item.get("pool_name"))
+                if peers is not None:
+                    self._validate_shared_vtep_targets(peers, resolved, switches_by_id)
             item["switches"] = resolved
             self.log.debug(
                 "_resolve_switch_ids_in_config: [%s] entity='%s' final switches list: %s -> %s",
@@ -923,6 +940,129 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
             len(config_copy),
         )
         return config_copy
+
+    def _validate_shared_vtep_targets(self, peers, selectors, switches_by_id):
+        owner, peer = peers
+        if selectors != [owner]:
+            raise ValueError("A shared VTEP allocation must select exactly its first chassis")
+        if owner not in switches_by_id or peer not in switches_by_id:
+            raise ValueError(f"Both shared VTEP chassis must be present in fabric '{self.fabric}': {owner}, {peer}")
+        for current, expected in (peers, peers[::-1]):
+            vpc = switches_by_id[current].vpc_data
+            if vpc is not None and vpc.peer_switch_id != expected:
+                raise ValueError(f"Switch '{current}' reports a different vPC peer than '{expected}'")
+
+    @staticmethod
+    def _shared_vtep_key(peers, pool_name, vrf_name):
+        return frozenset(peers), pool_name.upper(), vrf_name or "default"
+
+    def _check_shared_vtep_observations(self, resource_id, earlier, current):
+        if not self.proposed:
+            return
+
+        copies = (earlier, current)
+        for row in copies:
+            pool = self._get_pool_name(row)
+            peers = split_shared_vtep_entity(self._get_entity_name(row), pool)
+            if peers is None:
+                continue
+            key = self._shared_vtep_key(peers, pool, self._get_vrf_name(row))
+            if any(
+                cfg.shared_vtep_peers is not None and self._shared_vtep_key(cfg.shared_vtep_peers, cfg.pool_name, cfg.vrf_name) == key for cfg in self.proposed
+            ):
+                break
+        else:
+            return
+
+        identities = [
+            (
+                self._resource_unique_key(row),
+                self._get_is_pre_allocated(row),
+                self._attr(
+                    ResourceManagerDiffEngine._scope_details(row),
+                    "interface_name",
+                    "interfaceName",
+                ),
+            )
+            for row in copies
+        ]
+        if identities[0] != identities[1]:
+            raise ValueError(f"ND returned conflicting observations for shared VTEP resource ID {resource_id}")
+
+    def _match_shared_vtep_allocations(self):
+        """Find a single internally consistent ND reservation for each authored pair."""
+        requested = {}
+        for cfg in self.proposed:
+            peers = cfg.shared_vtep_peers
+            if peers is not None:
+                key = self._shared_vtep_key(peers, cfg.pool_name, cfg.vrf_name)
+                if key in requested:
+                    raise ValueError(f"Duplicate shared VTEP intent for '{cfg.entity_name}'")
+                requested[key] = cfg
+        matched = {}
+        if not requested:
+            return requested, matched
+
+        for resource in self.existing:
+            entity_name = self._get_entity_name(resource)
+            pool_name = self._get_pool_name(resource)
+            peers = split_shared_vtep_entity(entity_name, pool_name)
+            if peers is None:
+                continue
+            key = self._shared_vtep_key(peers, pool_name, self._get_vrf_name(resource))
+            if key not in requested:
+                continue
+            scope = ResourceManagerDiffEngine._scope_details(resource)
+            owner, peer = peers
+            resource_id = self._get_resource_id(resource)
+            if (
+                self._get_scope_type(resource) != "device_interface"
+                or self._get_switch_id(resource) != owner
+                or self._attr(scope, "interface_name", "interfaceName") != peer
+                or not isinstance(resource_id, int)
+                or isinstance(resource_id, bool)
+                or resource_id <= 0
+            ):
+                raise ValueError(f"ND returned contradictory shared VTEP allocation identity for '{entity_name}'")
+            if key in matched:
+                raise ValueError(f"ND returned more than one shared VTEP allocation for '{entity_name}'")
+            matched[key] = resource
+        return requested, matched
+
+    def _with_shared_vtep_owner(self, cfg, resource):
+        # Keep the recorded owner and wire order even if the model reverses
+        # the two peers or the operational primary changes.
+        return cfg.model_copy(
+            update={
+                "entity_name": self._get_entity_name(resource),
+                "pool_name": self._get_pool_name(resource),
+                "switches": [self._get_switch_id(resource)],
+            }
+        )
+
+    def _align_shared_vtep_owners(self):
+        _, matched = self._match_shared_vtep_allocations()
+        if not matched:
+            return
+        for index, cfg in enumerate(self.proposed):
+            peers = cfg.shared_vtep_peers
+            if peers is not None:
+                resource = matched.get(self._shared_vtep_key(peers, cfg.pool_name, cfg.vrf_name))
+                if resource is not None:
+                    self.proposed[index] = self._with_shared_vtep_owner(cfg, resource)
+
+    def _verify_shared_vtep_readback(self):
+        requested, matched = self._match_shared_vtep_allocations()
+        for key, cfg in requested.items():
+            resource = matched.get(key)
+            if self.state == "deleted":
+                if resource is not None:
+                    raise ValueError(f"Deleted shared VTEP allocation '{cfg.entity_name}' remains in ND")
+                continue
+            if resource is None:
+                raise ValueError(f"ND did not return the shared VTEP allocation '{cfg.entity_name}' after creation")
+            exact = self._with_shared_vtep_owner(cfg, resource)
+            ResourceManagerDiffEngine.validate_resource_api_fields(self.nd, exact, resource, "Shared VTEP allocation", log=self.log)
 
     def _validate_batch_create_response_for_failures(self, batch_response, pending_count):
         """Validate batch response for any failed resource creation items.
@@ -1120,6 +1260,9 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
         # Resources that need to be created: new (to_add) or replacement after delete (to_update).
         to_add_items: list[tuple[ResourceManagerConfigModel, str, ResourceManagerResponse]] = changes["to_add"]
         to_update_items: list[tuple[ResourceManagerConfigModel, str, ResourceManagerResponse]] = changes["to_update"]
+        shared_replacement = next((cfg.entity_name for cfg, _, _ in to_update_items if cfg.shared_vtep_peers is not None), None)
+        if shared_replacement is not None:
+            raise ValueError(f"Replacing the existing shared VTEP allocation '{shared_replacement}' is not qualified")
         pending_items: list[tuple[ResourceManagerConfigModel, str, ResourceManagerResponse]] = to_add_items + to_update_items
 
         if not pending_items:
@@ -1587,6 +1730,8 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
             raise ValueError("Unsupported state '{0}'".format(self.state))
 
         self._refresh_existing_resources(update_previous=True)
+        if self.state != "gathered":
+            self._align_shared_vtep_owners()
 
         self.log.info("manage_state: Dispatching to %s()", handler.__name__)
         handler()
@@ -1635,6 +1780,7 @@ class NDResourceManagerModule(ResourceManagerResourceHelpersMixin):
         # Re-query to capture post-operation state for current snapshot
         if not self.nd.module.check_mode and changed:
             self._refresh_existing_resources(update_previous=False)
+            self._verify_shared_vtep_readback()
 
         final_results_data = {
             "changed": changed,

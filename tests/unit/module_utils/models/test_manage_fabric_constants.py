@@ -46,6 +46,11 @@ class TestFabricTypeStringMap(unittest.TestCase):
         """Test FABRIC_TYPE_STRING_MAP maps 'externalConnectivity' to EXTERNAL_CONNECTIVITY enum."""
         assert FABRIC_TYPE_STRING_MAP["externalConnectivity"] == FabricTypeEnum.EXTERNAL_CONNECTIVITY
 
+    def test_fabric_type_string_map_ai_vxlan(self):
+        """The controller's two AI VXLAN types map to separate fabric enums."""
+        assert FABRIC_TYPE_STRING_MAP["aimlVxlanIbgp"] == FabricTypeEnum.AIML_VXLAN_IBGP
+        assert FABRIC_TYPE_STRING_MAP["aimlVxlanEbgp"] == FabricTypeEnum.AIML_VXLAN_EBGP
+
 
 class TestFabricSupportedPools(unittest.TestCase):
     """Tests for FABRIC_SUPPORTED_POOLS constant."""
@@ -159,9 +164,9 @@ class TestFabricSupportedPools(unittest.TestCase):
 class TestFabricDynamicPoolPatterns(unittest.TestCase):
     """Tests for FABRIC_DYNAMIC_POOL_PATTERNS constant."""
 
-    def test_vxlan_ibgp_has_no_dynamic_patterns(self):
-        """Test VXLAN_IBGP has no dynamic pool patterns."""
-        assert FABRIC_DYNAMIC_POOL_PATTERNS[FabricTypeEnum.VXLAN_IBGP] == ()
+    def test_vxlan_ibgp_has_cidr_patterns(self):
+        """iBGP uses CIDR-named pools for numbered link endpoints."""
+        assert len(FABRIC_DYNAMIC_POOL_PATTERNS[FabricTypeEnum.VXLAN_IBGP]) == 2
 
     def test_vxlan_ebgp_has_two_patterns(self):
         """Test VXLAN_EBGP has 2 dynamic pool patterns (IPv4 and IPv6)."""
@@ -261,7 +266,7 @@ class TestGetDynamicPatternsFunction(unittest.TestCase):
     def test_get_dynamic_patterns_with_enum_vxlan_ibgp(self):
         """Test get_dynamic_patterns with FabricTypeEnum.VXLAN_IBGP."""
         patterns = get_dynamic_patterns(FabricTypeEnum.VXLAN_IBGP)
-        assert patterns == ()
+        assert len(patterns) == 2
 
     def test_get_dynamic_patterns_with_enum_vxlan_ebgp(self):
         """Test get_dynamic_patterns with FabricTypeEnum.VXLAN_EBGP."""
@@ -345,6 +350,13 @@ class TestIsPoolSupportedFunction(unittest.TestCase):
         assert is_pool_supported(FabricTypeEnum.VXLAN_EBGP, "SUBNET")
         assert is_pool_supported("vxlanEbgp", "SUBNET")
 
+    def test_ai_vxlan_named_pools_are_limited_to_manual_underlay(self):
+        """Both AI fabric types recognize the named pools used by manual underlay."""
+        expected = {"ANYCAST_RP_IP_POOL", "LOOPBACK0_IP_POOL", "LOOPBACK1_IP_POOL", "SUBNET"}
+        for fabric_type in ("aimlVxlanIbgp", "aimlVxlanEbgp"):
+            with self.subTest(fabric_type=fabric_type):
+                assert get_supported_pools(fabric_type) == expected
+
     def test_is_pool_supported_exact_not_supported(self):
         """Test is_pool_supported returns False for unsupported exact-match pool."""
         assert not is_pool_supported(FabricTypeEnum.VXLAN_IBGP, "INVALID_POOL")
@@ -374,11 +386,22 @@ class TestIsPoolSupportedFunction(unittest.TestCase):
         assert is_pool_supported("vxlanEbgp", "fe:80:505::5/64")
         assert is_pool_supported("vxlanEbgp", "2001:db8::/32")
 
-    def test_is_pool_supported_dynamic_not_for_other_types(self):
-        """Test is_pool_supported rejects dynamic pools for non-EBGP fabric types."""
-        assert not is_pool_supported(FabricTypeEnum.VXLAN_IBGP, "10.4.0.0/30")
+    def test_is_pool_supported_dynamic_vxlan_numbered_links(self):
+        """The other VXLAN types accept valid numbered-link subnet names."""
+        for fabric_type in ("vxlanIbgp", "aimlVxlanIbgp", "aimlVxlanEbgp"):
+            with self.subTest(fabric_type=fabric_type):
+                assert is_pool_supported(fabric_type, "10.4.0.8/30")
+                assert is_pool_supported(fabric_type, "2001:db8::/126")
+
+    def test_is_pool_supported_rejects_invalid_cidr_names(self):
+        """Address and prefix bounds are checked in addition to CIDR syntax."""
+        for pool_name in ("10.4.300.0/30", "10.4.0.8/33", "2001:db8::/129", "2001:::8/64", "10.4.0.8/30\n"):
+            with self.subTest(pool_name=pool_name):
+                assert not is_pool_supported("vxlanIbgp", pool_name)
+
+    def test_is_pool_supported_dynamic_not_for_external(self):
+        """External remains restricted to named pools."""
         assert not is_pool_supported(FabricTypeEnum.EXTERNAL_CONNECTIVITY, "10.4.0.0/30")
-        assert not is_pool_supported("vxlanIbgp", "fe:80:505::5/64")
         assert not is_pool_supported("externalConnectivity", "fe:80:505::5/64")
 
     # ========================================================================
