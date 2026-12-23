@@ -6,6 +6,7 @@
 # This file handles replacement scenarios for BGP subinterface L3Out:
 # - Link creation (subinterface type)
 # - Create source configuration (BGP L3Out)
+# - Optional BGP settings: merged preserves omissions; replaced removes them idempotently
 # - Replace to BGP subinterface L3Out
 # - Idempotency verification
 # - Cleanup (detach and delete L3Out, delete links)
