@@ -1,0 +1,69 @@
+---
+l3out_bgp_routed:
+  attach: true
+  name: ansible-test-l3out-bgp-routed
+  fabric1_name: '{{ test_fabric1_name }}'
+  fabric2_name: '{{ test_fabric2_name }}'
+  vrf1_name: '{{ test_vrf1_name }}'
+  vrf2_name: '{{ test_vrf2_name }}'
+  tenant1_name: '{{ test_tenant1_name }}'
+  tenant2_name: '{{ test_tenant2_name }}'
+  configured_fabrics: both
+  ip_version: ipv4
+  connectivity_details:
+    routing_interface_type: routed
+    links:
+    - mtu: 9216
+      ipv4_mask_length: 24
+      switch1_details:
+        switch_id: '{{ test_switch1_id }}'
+        interface_name: '{{ test_switch1_interface }}'
+        interface_ipv4_address: 192.168.100.1
+      switch2_details:
+        switch_id: '{{ test_switch2_id }}'
+        interface_name: '{{ test_switch2_interface }}'
+        interface_ipv4_address: 192.168.100.2
+  routing_details:
+    routing_protocol: bgp
+    bgp:
+      bfd: false
+      hold_interval: 180
+      keep_alive_interval: 60
+      fabric1_details:
+        advertise_default_route: true
+      fabric2_details:
+        advertise_default_route: false
+l3out_bgp_routed_updated:
+  attach: true
+  name: ansible-test-l3out-bgp-routed
+  fabric1_name: '{{ test_fabric1_name }}'
+  fabric2_name: '{{ test_fabric2_name }}'
+  vrf1_name: '{{ test_vrf1_name }}'
+  vrf2_name: '{{ test_vrf2_name }}'
+  tenant1_name: '{{ test_tenant1_name }}'
+  tenant2_name: '{{ test_tenant2_name }}'
+  configured_fabrics: both
+  ip_version: ipv4
+  connectivity_details:
+    routing_interface_type: routed
+    links:
+    - mtu: 9216
+      ipv4_mask_length: 24
+      switch1_details:
+        switch_id: '{{ test_switch1_id }}'
+        interface_name: '{{ test_switch1_interface }}'
+        interface_ipv4_address: 192.168.100.1
+      switch2_details:
+        switch_id: '{{ test_switch2_id }}'
+        interface_name: '{{ test_switch2_interface }}'
+        interface_ipv4_address: 192.168.100.2
+  routing_details:
+    routing_protocol: bgp
+    bgp:
+      bfd: false
+      hold_interval: 240
+      keep_alive_interval: 60
+      fabric1_details:
+        advertise_default_route: true
+      fabric2_details:
+        advertise_default_route: false

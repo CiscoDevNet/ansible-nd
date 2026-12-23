@@ -1,0 +1,166 @@
+---
+# BGP Subinterface L3Out - Create, Update, and Cleanup
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+#
+# This file handles the complete lifecycle for BGP subinterface L3Out testing:
+# - Pre-cleanup: Detach, delete L3Out, and delete links (if they exist from previous runs)
+# - Link creation (subinterface type)
+# - L3Out create, idempotency, and update
+# - Post-cleanup: Detach and delete L3Out, delete links
+
+# --- PHASE 1: PRE-CLEANUP - Ensure clean state ---
+- name: "PRE-CLEANUP: Detach BGP subif L3Out (if it exists)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_bgp_subif.name }}"
+        attach: false
+        fabric1_name: "{{ l3out_bgp_subif.fabric1_name }}"
+        fabric2_name: "{{ l3out_bgp_subif.fabric2_name }}"
+        vrf1_name: "{{ l3out_bgp_subif.vrf1_name }}"
+        vrf2_name: "{{ l3out_bgp_subif.vrf2_name }}"
+        tenant1_name: "{{ l3out_bgp_subif.tenant1_name }}"
+        tenant2_name: "{{ l3out_bgp_subif.tenant2_name }}"
+        configured_fabrics: "{{ l3out_bgp_subif.configured_fabrics }}"
+        ip_version: "{{ l3out_bgp_subif.ip_version }}"
+        connectivity_details: "{{ l3out_bgp_subif.connectivity_details }}"
+        routing_details: "{{ l3out_bgp_subif.routing_details }}"
+    state: merged
+  register: pre_cleanup_detach_result
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Delete BGP subif L3Out (if it exists)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_bgp_subif.name }}"
+    state: deleted
+  register: pre_cleanup_delete_l3out_result
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Delete subinterface links (if they exist)"
+  ansible.builtin.include_tasks: ../links/delete_links_subinterface.yaml
+  ignore_errors: true
+
+# --- PHASE 2: CREATE - Setup resources for testing ---
+- name: "SETUP: Create prerequisite subinterface links for BGP subinterface L3Out"
+  ansible.builtin.include_tasks: ../links/create_link_subinterface.yaml
+
+- name: "MERGED BGP subif: create (check mode)"
+  cisco.nd.nd_manage_l3out: &merge_bgp_subif
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_bgp_subif }}"
+    state: merged
+  check_mode: true
+  register: cm_merged_bgp_subif_create
+
+- name: "MERGED BGP subif: create (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_subif
+  register: nm_merged_bgp_subif_create
+
+- name: "MERGED BGP subif: verify create changed"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_bgp_subif_create is changed
+      - nm_merged_bgp_subif_create is changed
+
+- name: "MERGED BGP subif: idempotent create (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_subif
+  check_mode: true
+  register: cm_merged_bgp_subif_create_idem
+
+- name: "MERGED BGP subif: idempotent create (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_subif
+  register: nm_merged_bgp_subif_create_idem
+
+- name: "MERGED BGP subif: verify idempotent create"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_bgp_subif_create_idem is not changed
+      - nm_merged_bgp_subif_create_idem is not changed
+
+- name: "MERGED BGP subif: update (check mode)"
+  cisco.nd.nd_manage_l3out: &merge_bgp_subif_updated
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_bgp_subif_updated }}"
+    state: merged
+  check_mode: true
+  register: cm_merged_bgp_subif_update
+
+- name: "MERGED BGP subif: update (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_subif_updated
+  register: nm_merged_bgp_subif_update
+
+- name: "MERGED BGP subif: verify update changed"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_bgp_subif_update is changed
+      - nm_merged_bgp_subif_update is changed
+
+- name: "MERGED BGP subif: idempotent update (check mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_subif_updated
+  check_mode: true
+  register: cm_merged_bgp_subif_update_idem
+
+- name: "MERGED BGP subif: idempotent update (normal mode)"
+  cisco.nd.nd_manage_l3out: *merge_bgp_subif_updated
+  register: nm_merged_bgp_subif_update_idem
+
+- name: "MERGED BGP subif: verify idempotent update"
+  ansible.builtin.assert:
+    that:
+      - cm_merged_bgp_subif_update_idem is not changed
+      - nm_merged_bgp_subif_update_idem is not changed
+
+# --- PHASE 3: POST-CLEANUP - Teardown resources ---
+- name: "POST-CLEANUP: Detach BGP subif L3Out (prerequisite for deletion)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_bgp_subif.name }}"
+        attach: false
+        fabric1_name: "{{ l3out_bgp_subif.fabric1_name }}"
+        fabric2_name: "{{ l3out_bgp_subif.fabric2_name }}"
+        vrf1_name: "{{ l3out_bgp_subif.vrf1_name }}"
+        vrf2_name: "{{ l3out_bgp_subif.vrf2_name }}"
+        tenant1_name: "{{ l3out_bgp_subif.tenant1_name }}"
+        tenant2_name: "{{ l3out_bgp_subif.tenant2_name }}"
+        configured_fabrics: "{{ l3out_bgp_subif.configured_fabrics }}"
+        ip_version: "{{ l3out_bgp_subif.ip_version }}"
+        connectivity_details: "{{ l3out_bgp_subif.connectivity_details }}"
+        routing_details: "{{ l3out_bgp_subif.routing_details }}"
+    state: merged
+  register: post_cleanup_detach_result
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Verify BGP subif L3Out detach"
+  ansible.builtin.debug:
+    msg: "L3Out detach result: {{ post_cleanup_detach_result }}"
+  when: post_cleanup_detach_result.failed | default(false)
+
+- name: "POST-CLEANUP: Delete BGP subif L3Out"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_bgp_subif.name }}"
+    state: deleted
+  register: post_cleanup_delete_result
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Verify BGP subif L3Out delete"
+  ansible.builtin.debug:
+    msg: "L3Out delete result: {{ post_cleanup_delete_result }}"
+  when: post_cleanup_delete_result.failed | default(false)
+
+- name: "POST-CLEANUP: Delete subinterface links used by BGP subif L3Out"
+  ansible.builtin.include_tasks: ../links/delete_links_subinterface.yaml
+  ignore_errors: true

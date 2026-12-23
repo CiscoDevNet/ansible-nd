@@ -1,0 +1,325 @@
+---
+# Static SVI L3Out - Deletion Tests
+# Copyright: (c) 2026, Cisco Systems, Inc.
+# GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
+#
+# This file handles deletion test scenarios for static SVI L3Out:
+# - Deletion after detach
+# - Deletion after detach operation
+# - Idempotent deletion verification
+# - Bulk deletion with multiple L3Outs
+# - Complete link setup and cleanup
+
+# --- PHASE 1: PRE-CLEANUP - Ensure clean state ---
+- name: "PRE-CLEANUP: Inspect test L3Outs"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi.name }}"
+      - name: "{{ l3out_bgp_svi.name }}"
+    state: deleted
+  check_mode: true
+  register: pre_cleanup_existing
+
+- name: "PRE-CLEANUP: Detach existing test L3Outs"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ item | combine({'attach': false}) }}"
+    state: merged
+  loop: "{{ pre_cleanup_existing.before | selectattr('name', 'in', [l3out_static_svi.name, l3out_bgp_svi.name]) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.attach is not defined or item.attach is none or item.attach | bool
+  register: pre_cleanup_detach
+  failed_when: >-
+    pre_cleanup_detach is failed or
+    (pre_cleanup_detach.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
+
+- name: "PRE-CLEANUP: Delete all Static SVI L3Outs (if they exist)"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi.name }}"
+      - name: "{{ l3out_bgp_svi.name }}"
+    state: deleted
+  register: pre_cleanup_delete_l3out_result
+
+- name: "PRE-CLEANUP: Delete SVI links (if they exist)"
+  ansible.builtin.include_tasks: ../links/delete_links_svi.yaml
+  ignore_errors: true
+
+- name: "PRE-CLEANUP: Verify SVI link deletion"
+  ansible.builtin.assert:
+    that: nm_delete_svi_link is not failed
+
+# --- PHASE 2: CREATE - Setup resources for testing ---
+- name: "SETUP: Create prerequisite SVI links for deletion tests"
+  ansible.builtin.include_tasks: ../links/create_link_svi.yaml
+
+# ============================================================================
+# SCENARIO 1: Deletion after detach
+# ============================================================================
+
+- name: "DELETED Static SVI: Create attached L3Out for deletion test"
+  cisco.nd.nd_manage_l3out: &delete_static_svi_create
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_svi | combine({'attach': true}) }}"
+    state: merged
+  register: nm_deleted_static_svi_create
+  failed_when: >-
+    nm_deleted_static_svi_create is failed or
+    (nm_deleted_static_svi_create.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
+
+- name: "DELETED Static SVI: Detach before deletion"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_svi | combine({'attach': false}) }}"
+    state: merged
+  register: nm_deleted_static_svi_initial_detach
+  failed_when: >-
+    nm_deleted_static_svi_initial_detach is failed or
+    (nm_deleted_static_svi_initial_detach.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
+
+- name: "DELETED Static SVI: Delete after detach (check mode)"
+  cisco.nd.nd_manage_l3out: &delete_static_svi_unattached
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi.name }}"
+    state: deleted
+  check_mode: true
+  register: cm_deleted_static_svi_unattached
+
+- name: "DELETED Static SVI: Delete after detach (normal mode)"
+  cisco.nd.nd_manage_l3out: *delete_static_svi_unattached
+  register: nm_deleted_static_svi_unattached
+
+- name: "DELETED Static SVI: Verify deletion after detach"
+  ansible.builtin.assert:
+    that:
+      - nm_deleted_static_svi_create is changed
+      - nm_deleted_static_svi_initial_detach is changed
+      - cm_deleted_static_svi_unattached is changed
+      - nm_deleted_static_svi_unattached is changed
+
+# --- Idempotent deletion verification ---
+
+- name: "DELETED IDEMPOTENT Static SVI: Re-delete already deleted (check mode)"
+  cisco.nd.nd_manage_l3out: *delete_static_svi_unattached
+  check_mode: true
+  register: cm_deleted_static_svi_idem
+
+- name: "DELETED IDEMPOTENT Static SVI: Re-delete already deleted (normal mode)"
+  cisco.nd.nd_manage_l3out: *delete_static_svi_unattached
+  register: nm_deleted_static_svi_idem
+
+- name: "DELETED IDEMPOTENT Static SVI: Verify no change on re-delete"
+  ansible.builtin.assert:
+    that:
+      - cm_deleted_static_svi_idem is not changed
+      - nm_deleted_static_svi_idem is not changed
+
+# ============================================================================
+# SCENARIO 2: Deletion with Detach (Attached)
+# ============================================================================
+
+- name: "DELETED WITH DETACH Static SVI: Recreate for detach test"
+  cisco.nd.nd_manage_l3out: &delete_static_svi_create_for_detach
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_svi | combine({'attach': true}) }}"
+    state: merged
+  register: nm_deleted_static_svi_create_for_detach
+  failed_when: >-
+    nm_deleted_static_svi_create_for_detach is failed or
+    (nm_deleted_static_svi_create_for_detach.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
+
+- name: "DELETED WITH DETACH Static SVI: Detach before deletion"
+  cisco.nd.nd_manage_l3out: &delete_static_svi_detach
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi.name }}"
+        attach: false
+        fabric1_name: "{{ l3out_static_svi.fabric1_name }}"
+        fabric2_name: "{{ l3out_static_svi.fabric2_name }}"
+        vrf1_name: "{{ l3out_static_svi.vrf1_name }}"
+        vrf2_name: "{{ l3out_static_svi.vrf2_name }}"
+        tenant1_name: "{{ l3out_static_svi.tenant1_name }}"
+        tenant2_name: "{{ l3out_static_svi.tenant2_name }}"
+        configured_fabrics: "{{ l3out_static_svi.configured_fabrics }}"
+        ip_version: "{{ l3out_static_svi.ip_version }}"
+        connectivity_details: "{{ l3out_static_svi.connectivity_details }}"
+        routing_details: "{{ l3out_static_svi.routing_details }}"
+    state: merged
+  register: nm_deleted_static_svi_detach
+  failed_when: >-
+    nm_deleted_static_svi_detach is failed or
+    (nm_deleted_static_svi_detach.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
+
+- name: "DELETED WITH DETACH Static SVI: Verify detach changed"
+  ansible.builtin.assert:
+    that:
+      - nm_deleted_static_svi_create_for_detach is changed
+      - nm_deleted_static_svi_detach is changed
+
+- name: "DELETED WITH DETACH Static SVI: Delete after detach (check mode)"
+  cisco.nd.nd_manage_l3out: &delete_static_svi_after_detach
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi.name }}"
+    state: deleted
+  check_mode: true
+  register: cm_deleted_static_svi_after_detach
+
+- name: "DELETED WITH DETACH Static SVI: Delete after detach (normal mode)"
+  cisco.nd.nd_manage_l3out: *delete_static_svi_after_detach
+  register: nm_deleted_static_svi_after_detach
+
+- name: "DELETED WITH DETACH Static SVI: Verify deletion after detach"
+  ansible.builtin.assert:
+    that:
+      - cm_deleted_static_svi_after_detach is changed
+      - nm_deleted_static_svi_after_detach is changed
+
+# ============================================================================
+# SCENARIO 3: Bulk Deletion (Static + BGP SVI)
+# ============================================================================
+
+- name: "DELETED BULK Static/BGP SVI: Verify distinct VLANs"
+  ansible.builtin.assert:
+    that:
+      - test_vlan_id_svi_alt | int != l3out_static_svi.connectivity_details.links[0].vlan_id | int
+    fail_msg: "Bulk SVI deletion requires a different VLAN for each L3Out."
+
+- name: "DELETED BULK Static/BGP SVI: Configure BGP L3Out on alternate VLAN"
+  ansible.builtin.set_fact:
+    bulk_bgp_svi: >-
+      {{ l3out_bgp_svi | combine({
+        'connectivity_details': {'links': [
+          l3out_bgp_svi.connectivity_details.links[0] | combine({
+            'vlan_id': test_vlan_id_svi_alt,
+            'switch1_details': {'interface_ipv4_address': '10.201.0.1'},
+            'switch2_details': {'interface_ipv4_address': '10.201.0.2'}
+          }, recursive=true)
+        ]}
+      }, recursive=true) }}
+
+- name: "DELETED BULK Static/BGP SVI: Create both for bulk deletion test"
+  cisco.nd.nd_manage_l3out: &delete_bulk_svi_create
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_svi | combine({'attach': true}) }}"
+      - "{{ bulk_bgp_svi | combine({'attach': true}) }}"
+    state: merged
+  register: nm_deleted_bulk_svi_create
+  failed_when: >-
+    nm_deleted_bulk_svi_create is failed or
+    (nm_deleted_bulk_svi_create.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
+
+- name: "DELETED BULK Static/BGP SVI: Detach both before deletion"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ l3out_static_svi | combine({'attach': false}) }}"
+      - "{{ bulk_bgp_svi | combine({'attach': false}) }}"
+    state: merged
+  register: nm_deleted_bulk_svi_detach
+  failed_when: >-
+    nm_deleted_bulk_svi_detach is failed or
+    (nm_deleted_bulk_svi_detach.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
+
+- name: "DELETED BULK Static/BGP SVI: Delete both (check mode)"
+  cisco.nd.nd_manage_l3out: &delete_bulk_svi
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi.name }}"
+      - name: "{{ l3out_bgp_svi.name }}"
+    state: deleted
+  check_mode: true
+  register: cm_deleted_bulk_svi
+
+- name: "DELETED BULK Static/BGP SVI: Delete both (normal mode)"
+  cisco.nd.nd_manage_l3out: *delete_bulk_svi
+  register: nm_deleted_bulk_svi
+
+- name: "DELETED BULK Static/BGP SVI: Verify bulk deletion"
+  ansible.builtin.assert:
+    that:
+      - nm_deleted_bulk_svi_create is changed
+      - nm_deleted_bulk_svi_detach is changed
+      - cm_deleted_bulk_svi is changed
+      - nm_deleted_bulk_svi is changed
+
+- name: "DELETED BULK IDEMPOTENT Static/BGP SVI: Re-delete both"
+  cisco.nd.nd_manage_l3out: *delete_bulk_svi
+  register: nm_deleted_bulk_svi_idem
+
+- name: "DELETED BULK IDEMPOTENT Static/BGP SVI: Verify no change"
+  ansible.builtin.assert:
+    that:
+      - nm_deleted_bulk_svi_idem is not changed
+
+# --- PHASE 3: POST-CLEANUP - Teardown resources ---
+- name: "POST-CLEANUP: Inspect test L3Outs"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi.name }}"
+      - name: "{{ l3out_bgp_svi.name }}"
+    state: deleted
+  check_mode: true
+  register: post_cleanup_existing
+
+- name: "POST-CLEANUP: Detach existing test L3Outs"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - "{{ item | combine({'attach': false}) }}"
+    state: merged
+  loop: "{{ post_cleanup_existing.before | selectattr('name', 'in', [l3out_static_svi.name, l3out_bgp_svi.name]) | list }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.attach is not defined or item.attach is none or item.attach | bool
+  register: post_cleanup_detach
+  failed_when: >-
+    post_cleanup_detach is failed or
+    (post_cleanup_detach.warnings | default([]) | select('search', 'Attachment operation failed') | list | length > 0)
+
+- name: "POST-CLEANUP: Delete all Static SVI L3Outs"
+  cisco.nd.nd_manage_l3out:
+    output_level: "{{ nd_info.output_level }}"
+    fabric_name: "{{ test_fabric_name }}"
+    config:
+      - name: "{{ l3out_static_svi.name }}"
+      - name: "{{ l3out_bgp_svi.name }}"
+    state: deleted
+  register: post_cleanup_delete_result
+
+- name: "POST-CLEANUP: Verify Static SVI L3Out delete"
+  ansible.builtin.debug:
+    msg: "L3Out delete result: {{ post_cleanup_delete_result }}"
+  when: post_cleanup_delete_result.failed | default(false)
+
+- name: "POST-CLEANUP: Delete SVI links used by deletion tests"
+  ansible.builtin.include_tasks: ../links/delete_links_svi.yaml
+  ignore_errors: true
+
+- name: "POST-CLEANUP: Verify SVI link deletion"
+  ansible.builtin.assert:
+    that: nm_delete_svi_link is not failed
