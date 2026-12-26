@@ -1,0 +1,13 @@
+---
+- name: Reset VRF cleanup before each case
+  ansible.builtin.set_fact:
+    nd_vrf_setup_complete: false
+
+- name: Run one VRF test case
+  block:
+    - name: Run selected VRF tasks
+      ansible.builtin.include_tasks: "{{ nd_vrf_test_case_to_run }}"
+  always:
+    - name: Release this case's VRFs even if a test failed
+      ansible.builtin.include_tasks: cleanup.yaml
+      when: nd_vrf_setup_complete | bool
