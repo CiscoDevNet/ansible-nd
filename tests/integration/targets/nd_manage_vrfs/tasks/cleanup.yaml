@@ -1,0 +1,11 @@
+---
+# An empty deleted config removes every VRF in the fabric. An empty loop must do nothing.
+- name: Remove named VRF test fixtures
+  cisco.nd.nd_manage_vrfs:
+    fabric_name: "{{ target_fabric }}"
+    state: deleted
+    config:
+      - vrf_name: "{{ nd_vrf_test_name }}"
+  loop: "{{ target_vrf_names }}"
+  loop_control:
+    loop_var: nd_vrf_test_name

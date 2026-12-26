@@ -12,7 +12,7 @@
     nd_vrf_test_items: "{{ nd_vrf_testcases.files | map(attribute='path') | list }}"
 
 - name: Run ND VRF Test Cases
-  ansible.builtin.include_tasks: "{{ nd_vrf_test_case_to_run }}"
+  ansible.builtin.include_tasks: run_case.yaml
   with_items: "{{ nd_vrf_test_items }}"
   loop_control:
     loop_var: nd_vrf_test_case_to_run

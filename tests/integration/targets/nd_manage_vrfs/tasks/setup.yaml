@@ -18,12 +18,33 @@
     - target_fabric is defined
     - target_fabric | length > 0
 
-- name: VRF Setup - Delete All VRFs
-  cisco.nd.nd_manage_vrfs:
-    fabric_name: "{{ target_fabric }}"
-    state: deleted
-    config: []
-  register: nd_vrf_cleanup_result
+- name: VRF Setup - Check for unrelated VRFs before fabric-wide changes
   when:
     - target_fabric is defined
     - target_fabric | length > 0
+    - (nd_vrf_test_case_to_run | basename) in ['overridden.yaml', 'sanity.yaml', 'staged.yaml']
+  block:
+    - name: Gather existing VRFs
+      cisco.nd.nd_manage_vrfs:
+        fabric_name: "{{ target_fabric }}"
+        state: gathered
+        config: []
+      register: nd_vrf_before_setup
+
+    - name: Refuse to change unrelated VRFs
+      ansible.builtin.assert:
+        that:
+          - nd_vrf_before_setup.gathered | map(attribute='vrf_name') | difference(target_vrf_names) | length == 0
+        fail_msg: "This test can delete unrelated VRFs or stage their detachment. Run it on a dedicated fabric without unrelated VRFs."
+
+- name: VRF Setup - Remove stale fixtures and record the case for cleanup
+  when:
+    - target_fabric is defined
+    - target_fabric | length > 0
+  block:
+    - name: Remove only this case's VRFs
+      ansible.builtin.include_tasks: "{{ role_path }}/tasks/cleanup.yaml"
+
+    - name: Enable cleanup after successful setup
+      ansible.builtin.set_fact:
+        nd_vrf_setup_complete: true
