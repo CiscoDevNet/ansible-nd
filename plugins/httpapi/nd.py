@@ -83,6 +83,7 @@ class HttpApi(HttpApiBase):
         self._nd_product_version: Optional[str] = None
         self._nd_version_controller = None
         self._nd_version_resolved = False
+        self._session_endpoint = None
 
         # Cached auth endpoint base path, set after first successful login to new endpoint.
         # "" (default) means not yet detected or legacy, "/api/v1/infra" means ND 4.2.1+.
@@ -128,16 +129,44 @@ class HttpApi(HttpApiBase):
         self._resolve_nd_versions()
         return self._nd_build_version
 
+    def _effective_endpoint(self):
+        """Return the effective (host, port, use_ssl) endpoint for this request."""
+        return tuple(self.connection.get_option(option) if self.params.get(option) is None else self.params[option] for option in ("host", "port", "use_ssl"))
+
+    def _reset_nd_version_cache(self, controller):
+        self._nd_version_controller = controller
+        self._nd_product_version = None
+        self._nd_build_version = None
+        self._nd_version_resolved = False
+
+    def _sync_session_endpoint(self):
+        """Reset the authenticated session and endpoint caches when the effective endpoint changes."""
+        endpoint = self._effective_endpoint()
+        if endpoint == self._session_endpoint:
+            return
+        previous_endpoint = self._session_endpoint
+        if previous_endpoint is None:
+            self._session_endpoint = endpoint
+            return
+        self.connection.queue_message(
+            "info",
+            "send_request() - endpoint changed from {0} to {1}, resetting session".format(previous_endpoint, endpoint),
+        )
+        self.connection._auth = None
+        self.auth_base_path = ""
+        self._reset_nd_version_cache(endpoint)
+        session_key = self.connection.get_option("session_key")
+        if session_key:
+            self.connection._auth = session_key
+        elif self.connection._connected:
+            self.login(self.connection.get_option("remote_user"), self.connection.get_option("password"))
+        self._session_endpoint = endpoint
+
     def _resolve_nd_versions(self):
         """Fetch and cache ND product and build versions for the effective controller."""
-        controller = tuple(
-            self.connection.get_option(option) if self.params.get(option) is None else self.params[option] for option in ("host", "port", "use_ssl")
-        )
+        controller = self._effective_endpoint()
         if controller != self._nd_version_controller:
-            self._nd_version_controller = controller
-            self._nd_product_version = None
-            self._nd_build_version = None
-            self._nd_version_resolved = False
+            self._reset_nd_version_cache(controller)
         if self._nd_version_resolved:
             return
         response_json = self._send_nd_request("GET", "/api/v1/infra/about", self.headers)
@@ -316,14 +345,6 @@ class HttpApi(HttpApiBase):
         # if not self.backup_hosts:
 
         if self.params.get("host") is not None:
-            if self.connection._connected is True and self.params.get("host") != self.connection.get_option("host"):
-                self.connection._connected = False
-                self.connection.queue_message(
-                    "info",
-                    "send_request() - reseting connection as host has changed from {0} to {1}".format(
-                        self.connection.get_option("host"), self.params.get("host")
-                    ),
-                )
             self.connection.set_option("host", self.params.get("host"))
 
         if self.params.get("login_domain") is not None:
@@ -374,6 +395,7 @@ class HttpApi(HttpApiBase):
         if path[0] != "/":
             self.error = dict(code=self.status, message="Value of <path> does not appear to be formated properly")
             raise ConnectionError(json.dumps(self._verify_response(None, method, path, None)))
+        self._sync_session_endpoint()
         full_path = self.connection.get_option("host") + path
         if sensitive_payload:
             self.connection.queue_message("info", "send_request() - {0} {1}".format(method, path))

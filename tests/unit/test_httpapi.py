@@ -5,6 +5,7 @@
 # GNU General Public License v3.0+ (see LICENSE or https://www.gnu.org/licenses/gpl-3.0.txt)
 
 from http.client import HTTPMessage
+from io import StringIO
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,6 +14,27 @@ from ansible.module_utils.connection import ConnectionError
 from ansible_collections.cisco.nd.plugins.httpapi.nd import HttpApi
 from ansible_collections.cisco.nd.plugins.module_utils.enums import HttpVerbEnum
 from ansible_collections.cisco.nd.plugins.module_utils.rest.response_handler_nd import ResponseHandler
+
+
+def _endpoint_connection(options, auth):
+    connection = MagicMock()
+    connection._connected = True
+    connection._auth = auth
+    connection.get_option.side_effect = options.get
+    connection.set_option.side_effect = options.__setitem__
+    httpapi = HttpApi(connection)
+    httpapi.get_option = MagicMock(return_value="DefaultAuth")
+    return connection, httpapi
+
+
+def _response(status, url):
+    response = MagicMock()
+    response.getcode.return_value = status
+    response.geturl.return_value = url
+    response.msg = "OK"
+    response.headers = {}
+    response.info.return_value = {}
+    return response
 
 
 @pytest.mark.parametrize("connected", [False, True])
@@ -137,6 +159,156 @@ def test_nd_version_cache_reloads_for_effective_controller_changes(option, value
     assert httpapi.get_version("nd") == "4.3.1.175"
     assert httpapi.get_product_version() == "4.3.1a"
     assert httpapi._send_nd_request.call_count == 4
+
+
+@pytest.mark.parametrize(("option", "value"), [("host", "https://nd-b.example"), ("port", 8443), ("use_ssl", False)])
+@pytest.mark.parametrize("module_override", [False, True])
+def test_send_request_reauthenticates_when_effective_endpoint_changes(option, value, module_override):
+    initial = {"host": "https://nd-a.example", "port": 443, "use_ssl": True}
+    options = {**initial, "session_key": None, "remote_user": "admin", "password": "secret"}
+    connection, httpapi = _endpoint_connection(options, {"Authorization": "Bearer token-a", "Cookie": "AuthCookie=token-a"})
+    httpapi.auth_base_path = "/api/v1/infra"
+    httpapi._nd_version_controller = (initial["host"], initial["port"], initial["use_ssl"])
+    httpapi._nd_product_version = "4.2.1"
+    httpapi._nd_build_version = "4.2.1.10"
+    httpapi._nd_version_resolved = True
+
+    sent = []
+
+    def send(path, data=None, method=None, headers=None):
+        sent.append((method, path, connection._auth))
+        if path == "/api/v1/infra/login":
+            return _response(200, options["host"] + path), StringIO('{"jwttoken": "token-b"}')
+        return _response(200, options["host"] + path), StringIO('{"ok": true}')
+
+    connection.send.side_effect = send
+
+    httpapi.send_request("GET", "/api/v1/test")
+    assert sent == [("GET", "/api/v1/test", {"Authorization": "Bearer token-a", "Cookie": "AuthCookie=token-a"})]
+
+    if module_override:
+        httpapi.set_params({option: value})
+    else:
+        httpapi.set_params({option: None})
+        options[option] = value
+
+    httpapi.send_request("GET", "/api/v1/test")
+
+    expected = {**initial, option: value}
+    assert (options["host"], options["port"], options["use_ssl"]) == (expected["host"], expected["port"], expected["use_ssl"])
+    assert [entry[:2] for entry in sent] == [
+        ("GET", "/api/v1/test"),
+        ("POST", "/api/v1/infra/login"),
+        ("GET", "/api/v1/test"),
+    ]
+    assert sent[0][2] == {"Authorization": "Bearer token-a", "Cookie": "AuthCookie=token-a"}
+    assert sent[1][2] is None
+    assert sent[2][2] == {"Authorization": "Bearer token-b", "Cookie": "AuthCookie=token-b"}
+    assert connection._auth == {"Authorization": "Bearer token-b", "Cookie": "AuthCookie=token-b"}
+    assert httpapi._nd_version_controller == (expected["host"], expected["port"], expected["use_ssl"])
+    assert httpapi._nd_product_version is None
+    assert httpapi._nd_build_version is None
+    assert httpapi._nd_version_resolved is False
+    assert httpapi.auth_base_path == "/api/v1/infra"
+
+
+def test_send_request_reuses_session_for_same_effective_endpoint():
+    options = {"host": "https://nd-a.example", "port": 443, "use_ssl": True, "session_key": None, "remote_user": "admin", "password": "secret"}
+    connection, httpapi = _endpoint_connection(options, {"Authorization": "Bearer token-a"})
+    httpapi.login = MagicMock()
+    httpapi.auth_base_path = "/api/v1/infra"
+    httpapi._nd_version_controller = (options["host"], options["port"], options["use_ssl"])
+    httpapi._nd_product_version = "4.2.1"
+    httpapi._nd_build_version = "4.2.1.10"
+    httpapi._nd_version_resolved = True
+    connection.send.return_value = (_response(200, "https://nd-a.example/api/v1/test"), StringIO('{"ok": true}'))
+
+    httpapi.send_request("GET", "/api/v1/test")
+    httpapi.set_params({"host": options["host"], "port": options["port"], "use_ssl": options["use_ssl"], "fabric": "dc1"})
+    httpapi.send_request("GET", "/api/v1/test")
+
+    assert connection._auth == {"Authorization": "Bearer token-a"}
+    assert httpapi.login.call_count == 0
+    assert [call.args[0] for call in connection.send.call_args_list] == ["/api/v1/test", "/api/v1/test"]
+    assert httpapi.auth_base_path == "/api/v1/infra"
+    assert httpapi._nd_version_resolved is True
+
+
+def test_nd_version_lookup_reauthenticates_after_endpoint_change():
+    options = {"host": "https://nd-a.example", "port": 443, "use_ssl": True, "session_key": None, "remote_user": "admin", "password": "secret"}
+    connection, httpapi = _endpoint_connection(options, {"Authorization": "Bearer token-a"})
+    sent = []
+
+    def send(path, data=None, method=None, headers=None):
+        sent.append((method, path, connection._auth))
+        if path == "/api/v1/infra/login":
+            return _response(200, options["host"] + path), StringIO('{"jwttoken": "token-b"}')
+        if options["host"] == "https://nd-a.example":
+            body = '{"buildVersion": "4.2.1.10", "productVersion": "4.2.1"}'
+        else:
+            body = '{"buildVersion": "4.3.1.175", "productVersion": "4.3.1a"}'
+        return _response(200, options["host"] + path), StringIO(body)
+
+    connection.send.side_effect = send
+
+    assert httpapi.get_product_version() == "4.2.1"
+    assert httpapi.get_build_version() == "4.2.1.10"
+    assert [entry[:2] for entry in sent] == [("GET", "/api/v1/infra/about")]
+
+    httpapi.set_params({"host": "https://nd-b.example"})
+
+    assert httpapi.get_product_version() == "4.3.1a"
+    assert httpapi.get_build_version() == "4.3.1.175"
+    assert [entry[:2] for entry in sent] == [
+        ("GET", "/api/v1/infra/about"),
+        ("POST", "/api/v1/infra/login"),
+        ("GET", "/api/v1/infra/about"),
+    ]
+    assert sent[0][2] == {"Authorization": "Bearer token-a"}
+    assert sent[1][2] is None
+    assert sent[2][2] == {"Authorization": "Bearer token-b", "Cookie": "AuthCookie=token-b"}
+    assert connection._auth == {"Authorization": "Bearer token-b", "Cookie": "AuthCookie=token-b"}
+
+
+def test_endpoint_change_resets_cached_login_route():
+    options = {"host": "https://nd-a.example", "port": 443, "use_ssl": True, "session_key": None, "remote_user": "admin", "password": "secret"}
+    connection, httpapi = _endpoint_connection(options, {"Authorization": "Bearer token-a"})
+    httpapi.auth_base_path = "/api/v1/infra"
+    paths = []
+
+    def send(path, data=None, method=None, headers=None):
+        paths.append(path)
+        if path == "/api/v1/infra/login":
+            return _response(404, options["host"] + path), StringIO("")
+        if path == "/login":
+            return _response(200, options["host"] + path), StringIO('{"token": "legacy-token"}')
+        return _response(200, options["host"] + path), StringIO('{"ok": true}')
+
+    connection.send.side_effect = send
+
+    httpapi.send_request("GET", "/api/v1/test")
+    httpapi.set_params({"host": "https://legacy-nd.example"})
+    httpapi.send_request("GET", "/api/v1/test")
+
+    assert paths == ["/api/v1/test", "/api/v1/infra/login", "/login", "/api/v1/test"]
+    assert httpapi.auth_base_path == ""
+    assert connection._auth == {"Authorization": "Bearer legacy-token", "Cookie": "AuthCookie=legacy-token"}
+
+
+def test_endpoint_change_reuses_session_key_without_login():
+    session_key = {"X-Nd-Username": "admin", "X-Nd-Apikey": "api-key"}
+    options = {"host": "https://nd-a.example", "port": 443, "use_ssl": True, "session_key": session_key, "remote_user": "admin", "password": "secret"}
+    connection, httpapi = _endpoint_connection(options, dict(session_key))
+    httpapi.login = MagicMock()
+    connection.send.return_value = (_response(200, "https://nd-b.example/api/v1/test"), StringIO('{"ok": true}'))
+
+    httpapi.send_request("GET", "/api/v1/test")
+    httpapi.set_params({"host": "https://nd-b.example"})
+    httpapi.send_request("GET", "/api/v1/test")
+
+    assert httpapi.login.call_count == 0
+    assert connection._auth == session_key
+    assert connection.send.call_count == 2
 
 
 @pytest.mark.parametrize(
