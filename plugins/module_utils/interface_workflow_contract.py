@@ -154,6 +154,7 @@ def desired_equality(*, params, plan, snapshot, rest_send_factory, _physical_def
 
     context = frozen_context(snapshot.fabric_context)
     observed = InterfaceStateSnapshot(fabric_name=plan.fabric_name, fabric_context=context, request=blocked)
+    observed.policy_defaults = snapshot.policy_defaults.cached_copy(blocked)
     observed._interfaces_by_switch = deepcopy(snapshot.clean_interfaces_by_switch)
     observed._original_interfaces_by_switch = deepcopy(observed._interfaces_by_switch)
     observed._revisions_by_switch = dict(snapshot._revisions_by_switch)

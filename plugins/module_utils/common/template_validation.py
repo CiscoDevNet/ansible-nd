@@ -93,11 +93,12 @@ def _parameter_is_required(parameter: dict[str, Any]) -> bool:
     return mandatory is True
 
 
-def _parameter_default(parameter: dict[str, Any]) -> Any:
+def parameter_default(parameter: dict[str, Any]) -> Any:
     """Return a default from either supported parameter-schema shape."""
     if "defaultValue" in parameter:
         return parameter.get("defaultValue")
-    return (parameter.get("metaProperties") or {}).get("defaultValue")
+    metadata = parameter.get("metaProperties")
+    return metadata.get("defaultValue") if isinstance(metadata, dict) else None
 
 
 def _value_is_unset(value: Any) -> bool:
@@ -371,7 +372,7 @@ def validate_template_inputs(
     # ------------------------------------------------------------------
     for pname, pdef in param_map.items():
         is_required = _parameter_is_required(pdef)
-        default_val = _parameter_default(pdef)
+        default_val = parameter_default(pdef)
         has_default = not _value_is_unset(default_val)
         supplied_value = template_inputs.get(pname)
         has_supplied_value = pname in template_inputs and not _value_is_unset(supplied_value)
@@ -515,6 +516,7 @@ __all__ = (
     "_IPV4_SUBNET_RE",
     "_MAC_RE",
     "fetch_template_params",
+    "parameter_default",
     "validate_template_inputs",
     "strip_system_injected_keys",
 )

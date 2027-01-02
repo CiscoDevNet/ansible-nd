@@ -157,6 +157,18 @@ ansible_httpapi_use_ssl=True
 ansible_httpapi_use_proxy=True
 ```
 
+### Interface template defaults
+
+In `replaced` and `overridden`, a managed interface can have settings that Nexus Dashboard
+returns even when the playbook omits them. To distinguish these defaults from settings
+that need resetting, the collection reads `/api/v1/manage/configTemplates/{templateName}/parameters`
+when comparing a matching policy with omitted fields. Interfaces sharing a policy type
+reuse one lookup per module run, including in check mode.
+
+If a template or a field's default is unavailable, the comparison keeps the omitted value
+visible. This can report a change and cause an extra update, but preserves an intended reset
+after a controller upgrade. The `merged` state does not need this lookup.
+
 ## Testing
 
 Testing is currently done manually during the development of each module.

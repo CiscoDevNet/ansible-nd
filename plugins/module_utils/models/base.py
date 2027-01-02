@@ -11,6 +11,7 @@ from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Tuple, Uni
 from ansible_collections.cisco.nd.plugins.module_utils.common.pydantic_compat import (
     BaseModel,
     ConfigDict,
+    PrivateAttr,
     SerializationInfo,
     model_serializer,
     model_validator,
@@ -150,6 +151,9 @@ class NDBaseModel(BaseModel, ABC):
     # bidirectionally, so a default ND injects into an item would never match the item the user wrote without it.
     # Item values equal to their entry are therefore normalized to absent on BOTH sides, on the forward pass too.
     reverse_diff_defaults: ClassVar[Dict[str, Any]] = {}
+    # Runtime template defaults belong to this comparison, never to the model class or wire payload.
+    # An empty mapping explicitly disables the pinned defaults when no reliable value is available.
+    _runtime_reverse_diff_defaults: Optional[Dict[str, Any]] = PrivateAttr(default=None)
 
     # Keys (field ALIASES / wire keys) stripped from this model's level of the reverse-pass dump regardless of
     # value. For server-populated fields the proposed config can never express (e.g. the orchestrator-injected
@@ -627,6 +631,10 @@ class NDBaseModel(BaseModel, ABC):
             data.pop(field_info.alias if field_info is not None and field_info.alias else field_name, None)
         self._scrub_reverse_diff_dict(data)
 
+    def set_reverse_diff_defaults(self, defaults: Dict[str, Any]) -> None:
+        """Use the controller's normalized defaults for removal detection on this instance."""
+        self._runtime_reverse_diff_defaults = defaults
+
     def _scrub_reverse_diff_dict(self, data: Dict[str, Any]) -> None:
         """
         # Summary
@@ -645,7 +653,10 @@ class NDBaseModel(BaseModel, ABC):
         # `model_extra` keys are stored under their wire spelling, matching the aliased dump.
         for extra_key in getattr(self, "model_extra", None) or {}:
             data.pop(extra_key, None)
-        for alias, default in self.reverse_diff_defaults.items():
+        defaults = self._runtime_reverse_diff_defaults
+        if defaults is None:
+            defaults = self.reverse_diff_defaults
+        for alias, default in defaults.items():
             if alias in data and data[alias] == default:
                 del data[alias]
         for field_name, field_info in type(self).model_fields.items():

@@ -422,6 +422,7 @@ class InterfaceWorkflowPlanner:
                     self._register_ethernet_orchestrator(orchestrator)
                 before = self._existing_collection(adapter, orchestrator, proposed)
                 planning_before = self._planning_before_for_policy_transitions(adapter=adapter, before=before, proposed=proposed, state=state)
+                orchestrator.prepare_diff(planning_before, proposed, state)
                 operations = adapter.plan(before=planning_before, proposed=proposed, state=state)
                 if planning_before is not before:
                     operations = replace(operations, before=before)

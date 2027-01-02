@@ -4332,6 +4332,25 @@ def test_check_mode_planning_rejects_mpls_conversion_when_handoff_is_disabled() 
     assert {getattr(call["verb"], "value", call["verb"]) for call in recorder.calls} == {"GET"}
 
 
+@pytest.mark.parametrize("state", ["merged", "replaced"])
+def test_workflow_uses_one_template_read_only_for_replacement(state) -> None:
+    rows = [_wire_loopback(f"loopback{i}", "loopback", ip=f"198.51.100.{i}/32", routeMapTag=tag) for i, tag in [(10, 45678), (11, 12345)]]
+    config = [_loopback("192.0.2.1", f"loopback{i}", policy={"ip": f"198.51.100.{i}/32"}) for i in (10, 11)]
+    schema = {"parameters": [{"name": "ROUTE_MAP_TAG", "metaProperties": {"defaultValue": "45678"}}]}
+    planner, recorder = _planner(switches={"192.0.2.1": "SERIAL1"}, responses=[{"interfaces": rows}, schema])
+
+    plan = planner.plan([{"type": "loopback", "state": state, "config": config}])
+
+    if state == "merged":
+        assert not plan.changed
+        assert len(recorder.calls) == 1
+        return
+    assert [item.interface_name for item in plan.resources[0].operations.updates] == ["loopback11"]
+    assert len(recorder.calls) == 2
+    assert recorder.calls[1]["verb"] == HttpVerbEnum.GET
+    assert recorder.calls[1]["path"] == "/api/v1/manage/configTemplates/int_loopback/parameters"
+
+
 def test_check_mode_planning_keeps_an_unchanged_mpls_loopback_a_no_op() -> None:
     """An `mplsLoopback` that already is one plans as unchanged and never fetches the fabric body (the recorder holds no such response)."""
     current = _wire_loopback("loopback207", "mplsLoopback", ip="10.3.3.1/32", adminState=True, dciRoutingProtocol="isis", dciRoutingTag="MPLS_UNDERLAY")

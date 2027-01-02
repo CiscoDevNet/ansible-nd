@@ -58,6 +58,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.interface_state_snapshot 
 from ansible_collections.cisco.nd.plugins.module_utils.models.interfaces.ethernet_member_interface import (
     get_member_policy_descriptor,
 )
+from ansible_collections.cisco.nd.plugins.module_utils.nd_config_collection import NDConfigCollection
 from ansible_collections.cisco.nd.plugins.module_utils.orchestrators.base import (
     ModelType,
     NDBaseOrchestrator,
@@ -293,6 +294,11 @@ class NDBaseInterfaceOrchestrator(NDBaseOrchestrator[ModelType]):
                 request=self._request,
             )
         return self.interface_state_snapshot
+
+    def prepare_diff(self, before: NDConfigCollection, proposed: NDConfigCollection, state: str) -> None:
+        """Resolve template defaults only for states that detect omitted fields."""
+        if state in ("replaced", "overridden"):
+            self.state_snapshot.policy_defaults.prepare(before, proposed)
 
     def _resolve_switch_id(self, switch_ip: str) -> str:
         """
