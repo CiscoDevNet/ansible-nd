@@ -140,7 +140,21 @@ def test_actual_absent_description_echo_matches_explicit_clear():
 def _actual_noop_result(monkeypatch):
     raw = _observed_po501()
     resources = [{"type": "port_channel_trunk_host", "state": "replaced", "config": [_model("").to_config()]}]
-    planner, recorder = _planner(switches={"10.122.84.181": "99TRB2TMZYJ"}, responses=[{"interfaces": [raw]}])
+    # The captured inventory includes these template defaults omitted by the playbook.
+    defaults = {
+        "bpduFilter": "default",
+        "cdp": True,
+        "copyDescription": False,
+        "linkType": "auto",
+        "negotiateAuto": True,
+        "netflow": False,
+        "pfc": False,
+        "stormControl": False,
+        "stormControlAction": "default",
+        "vlanMapping": False,
+    }
+    schema = {"parameters": [{"name": name, "defaultValue": value} for name, value in defaults.items()]}
+    planner, recorder = _planner(switches={"10.122.84.181": "99TRB2TMZYJ"}, responses=[{"interfaces": [raw]}, schema])
     params = {
         "fabric_name": "fabric_1",
         "resources": resources,
@@ -154,7 +168,8 @@ def _actual_noop_result(monkeypatch):
     monkeypatch.setattr(coordinator, "_new_rest_send", lambda params=None, **_kwargs: RestSend(params or {}))
     coordinator.executor_factory = lambda **_kwargs: pytest.fail("Actual cleared Po must not construct a write executor")
     result = coordinator.run()
-    assert len(recorder.calls) == 1
+    assert len(recorder.calls) == 2
+    assert recorder.calls[1]["path"] == "/api/v1/manage/configTemplates/int_port_channel_trunk_host/parameters"
     return result, resources
 
 

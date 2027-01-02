@@ -25,6 +25,7 @@ from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.manag
 from ansible_collections.cisco.nd.plugins.module_utils.endpoints.v1.manage.interface_pagination import InterfaceOffsetPaginator
 from ansible_collections.cisco.nd.plugins.module_utils.fabric_context import FabricContext
 from ansible_collections.cisco.nd.plugins.module_utils.interface_performance_profile import InterfacePerformanceProfile
+from ansible_collections.cisco.nd.plugins.module_utils.interface_policy_defaults import InterfacePolicyDefaults
 
 
 class _InterfaceSwitchIdentityMismatch(ValueError):
@@ -69,6 +70,7 @@ class InterfaceStateSnapshot:
         self.fabric_name = fabric_name
         self.fabric_context = fabric_context
         self._request = request
+        self.policy_defaults = InterfacePolicyDefaults(request)
         self.page_size = page_size
         self.max_pages = max_pages
         self.performance_profile = performance_profile

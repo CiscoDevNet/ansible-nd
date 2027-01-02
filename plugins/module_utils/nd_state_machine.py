@@ -172,6 +172,9 @@ class NDStateMachine:
             # are preserved as opaque read-only records (see the links tolerant read
             # path) and are protected from implicit/explicit modification below.
             self._warn_unsupported(self.before)
+            prepare_diff = getattr(self.model_orchestrator, "prepare_diff", None)
+            if callable(prepare_diff):
+                prepare_diff(self.before, self.proposed, self.state)
             # State of current configuration objects in ND during change execution
             self.existing = self.before.copy()
             # Ongoing collection of configuration objects that were changed

@@ -768,6 +768,33 @@ def test_replaced_update_forwards_previous_model() -> None:
     assert previous_model.config_data.network_os.policy.description == "stale description"
 
 
+@pytest.mark.parametrize("state", ["replaced", "overridden"])
+@pytest.mark.parametrize("tag, default, update", [(12345, "12345", False), (45678, "+45678", False), (12345, 45678, True)])
+def test_loopback_template_default_change(state, tag, default, update):
+    """Omitting a tag resets an old value but ignores an echo of the running template's default."""
+    requests = []
+
+    class LoopbackSpy(_SpyLoopbackOrchestrator):
+        def query_all(self, model_instance=None, **kwargs):
+            row = _loopback_wire("loopback10", "unchanged")
+            row["configData"]["networkOS"]["policy"]["routeMapTag"] = tag
+            return [row]
+
+        def _request(self, path, verb, **kwargs):
+            requests.append(path)
+            return {"parameters": [{"name": "routeMapTag", "defaultValue": default}]}
+
+    spy = LoopbackSpy(rest_send=_build_rest_send())
+    module = _build_module(state=state, check_mode=False, config=[_loopback_config("loopback10", "unchanged")])
+    machine = NDStateMachine(module=module, model_orchestrator=spy)
+    machine.manage_state()
+    updates = [item for name, item in spy._calls if name == "update"]
+    assert len(updates) == int(update)
+    if update:
+        assert updates[0].config_data.network_os.policy.route_map_tag is None
+    assert requests == ["/api/v1/manage/configTemplates/int_loopback/parameters"]
+
+
 class _BulkConfiguredLoopbackSpy(_ExistingConfiguredLoopbackSpy):
     """Exercise the standalone state-machine bulk seam with two existing rows."""
 
